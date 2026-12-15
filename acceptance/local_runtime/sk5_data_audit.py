@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 from dataclasses import dataclass
 from decimal import Decimal
@@ -22,6 +23,8 @@ from acceptance.compare_pc_live_probes import (
     _same, _verify_terminal, _verify_terminal_archive, _verify_terminal_response, _verify_terminal_tail,
 )
 from battle_lifecycle import BattleRuntime
+from capture_battles import replay_journal
+from damage_settlement import DamageSettlement
 from deployment_lifecycle import lifecycle_proof
 from event_probe import NATIVE_PC_CONTRACT, _native_pc_mark_binding_valid, verified_native_battle_start
 from event_stream import baseline_barrier
@@ -305,37 +308,60 @@ def physical_damage(values, amount):
             and all(numeq(values[k], 0) for k in ("arts", "true", "elemental") if k in values))
 
 
-def check_damage(row, losses, reason):
-    """In this fixed scene every verified hit removes 153 HP without shield or overkill."""
-    settled = row.get("settled_damage")
-    # Statistics._partial_row copies the entire settlement, then adds other observations.
-    partial = row.get("partial_damage")
-    require(isinstance(settled, dict) and isinstance(partial, dict)
-            and _same(settled, {k: partial[k] for k in settled if k in partial}), reason)
-    count = len(losses)
-    amount = DAMAGE * count
-    require(settled.get("complete") is True
-            and numeq(settled.get("known_shield_damage"), 0)
-            and numeq(settled.get("unverified_hits"), 0)
-            and all(numeq(settled.get(k), count) for k in ("nominal_hits", "observed_hits"))
-            and numeq(settled.get("known_hp_damage"), amount)
-            and numeq(settled.get("effective_damage"), amount)
-            and numeq(row.get("effective_damage"), amount), reason)
-    totals = (row.get("damage"), row.get("observed_damage"), settled.get("observed_damage"))
-    if count:
-        require(settled.get("observed_damage_complete") is True
-                and all(numeq(value, amount) for value in totals)
-                and physical_damage(row.get("damage_by_type"), amount)
-                and physical_damage(settled.get("effective_damage_by_type"), amount)
-                and settled.get("overkill_coverage_complete") is True
-                and numeq(settled.get("overkill_damage"), 0)
-                and numeq(settled.get("overkill_matched_hits"), count), reason)
-        require(all(number(e.get("mitigation_before")) and e["mitigation_before"] >= 0
-                    and numeq(e.get("mitigation_after"), DAMAGE) for e in losses), "damage_not_reconciled")
-        require(settled.get("mitigation_complete") is True
-                and numeq(settled.get("mitigation_matched_hits"), count)
-                and numeq(settled.get("observed_mitigation_before"), sum(e["mitigation_before"] for e in losses))
-                and numeq(settled.get("observed_mitigation_after"), amount), reason)
+def expected_settlement(stats, losses):
+    """Use the production v7 ledger at this publication or archive clock."""
+    meter = DamageSettlement()
+    for hit in losses:
+        before = hit.get("mitigation_before")
+        require(number(before) and before > 0 and numeq(hit.get("mitigation_after"), DAMAGE),
+                "damage_not_reconciled")
+        # check_events binds the fixed scene's nonlethal physical hits to the
+        # HP chain and rejects any skill, shield or other event outside the plan.
+        meter.hit(hit["game_time"], hp=DAMAGE, shield=0, kind="physical", complete=True,
+                  skill=False, nominal=DAMAGE, before=before, after=DAMAGE, overkill=0)
+    now = stats["game_time"]
+    return meter.result(stats["coverage_start"], now, now, stream_complete=True,
+                        live=not stats["ended"], include_overkill=True)
+
+
+def check_damage(stats, losses, reason):
+    row = stats["rows"][ACTOR]
+    settled = expected_settlement(stats, losses)
+    require(settled["mitigation_complete"] is bool(losses), reason)
+    start = stats["coverage_start"]
+    end = stats["game_time"] if stats["ended"] else None
+    overkill = dict(overkill_damage=settled["overkill_damage"],
+                    overkill_coverage_complete=settled["overkill_coverage_complete"],
+                    overkill_coverage_start=start, overkill_coverage_end=end)
+    require(_same({k: stats[k] for k in overkill if k in stats}, overkill), reason)
+
+    # Statistics._partial_row has no provider observation without a separate
+    # shield event. The zero absorption on the target only proves the hit.
+    projected = dict(
+        settled_damage=settled,
+        partial_damage=dict(settled, observed_shield_absorbed=None, shield_observation_window=None),
+        shield_absorbed=0, shield_unknown=False, shield_coverage_start=start,
+        event_coverage_complete=True, event_coverage_end=end,
+        mitigation_unknown_reason=settled["mitigation_reason"],
+        overkill_type_complete=settled["overkill_coverage_complete"], recent_overkill_damage=None,
+        **overkill,
+    )
+    for key in ("mitigation_matched_hits", "overkill_damage_by_type", "overkill_unknown_reason",
+                "engagement_damage", "active_damage", "skill_split_complete", "skill_split_effective_complete"):
+        projected[key] = settled[key]
+    # The first paired hit establishes the mitigation values. Until then the
+    # observed and complete values must both be explicitly unknown.
+    for key in ("mitigation_before", "mitigation_after", "mitigation_rate", "skill_damage",
+                "non_skill_damage", "skill_damage_effective", "non_skill_damage_effective"):
+        projected[key] = projected["observed_" + key] = settled["observed_" + key]
+    require(_same({k: row[k] for k in projected if k in row}, projected), reason)
+
+    amount = DAMAGE * len(losses)
+    require(numeq(row.get("effective_damage"), amount), reason)
+    totals = (row.get("damage"), row.get("observed_damage"))
+    if losses:
+        require(all(numeq(value, amount) for value in totals)
+                and physical_damage(row.get("damage_by_type"), amount), reason)
     else:
         # Before the first counter snapshot the native and observed totals may be unknown.
         require(all(value is None or numeq(value, 0) for value in totals), reason)
@@ -360,7 +386,7 @@ def check_published_damage(publication, sample, losses):
     if count or sample.get("sum_damage") is not None:
         require(_same(sample.get("sum_damage"), publication["sum_damage"]), reason)
     if rows:
-        check_damage(rows[ACTOR], losses, reason)
+        check_damage(stats, losses, reason)
     # Reuse the window's projection, including rates and the distinction between zero and unknown.
     display, total, complete = BattleRuntime.display_damage_rows(stats)
     require(_same(publication.get("rows"), display) and total == publication["sum_damage"]
@@ -396,7 +422,7 @@ def check_archive(arc, hist, final, ordinal, root, hit, leave, losses, sequence)
     require(row["counter_snapshot_complete"] is True and row["event_coverage_complete"] is True
             and row["lifecycle_presence_complete"] is True and row["lifecycle_terminal_complete"] is True
             and row["presence_complete"] is True, "archive_lifecycle")
-    check_damage(row, losses, "archive_damage")
+    check_damage(st, losses, "archive_damage")
     meta = arc["metadata"]
     require(meta["event_source_prefix_complete"] is True and meta["stage_id"] == LEVEL
             and meta["final_counter_status"] == "verified_at_final_watermark"
@@ -790,7 +816,14 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             require(dr["native_session"] == nkeys[n] and dr["native_process_pid"] == root["pid"]
                     and dr["native_generation"] == n + 1 and dr["native_stage_id"] == LEVEL,
                     "drain_binding")
-            require(not dr["retry"] and not dr["error"] and dr["damage_unknown"] is False
+            try:
+                quality = NATIVE_PC_CONTRACT.normalize_quality(dr)
+            except ValueError as error:
+                raise Refused("event_diagnostic") from error
+            require(quality["mitigation_ready"] and not quality["mitigation_unknown"]
+                    and not quality["shield_unknown"] and not quality["damage_unknown"]
+                    and not quality["skill_unknown"] and not quality["engagement_unknown"]
+                    and not dr["retry"] and not dr["error"]
                     and dr["damage_settlement_unlocalized_unknown"] is False and dr["unknown_sources"] == []
                     and dr["enemy_entry_ready"] is True and dr["enemy_entry_unknown"] is False
                     and dr["character_lifecycle_ready"] is True and dr["source_character_uid_ready"] is True
@@ -1009,6 +1042,14 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     return report
 
 
+def check_production_replay(raw):
+    """Compare complete statistics and archives without reopening or discovering files."""
+    try:
+        replay_journal(io.StringIO(raw.decode("utf-8")))
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, RuntimeError) as error:
+        raise Refused("journal_replay_mismatch") from error
+
+
 def _audit(key, run_dir=None, run_root=None, profile="rc58"):
     pin = sk5_candidate(profile)
     require(type(key) is str and str(UUID(key)) == key, "invalid_run_id")
@@ -1077,6 +1118,8 @@ def _audit(key, run_dir=None, run_root=None, profile="rc58"):
                 if name.startswith(cap) or name in ("coexistence-result.json", FRAMEWORK_LOG)]
     require(all((root["birth_filetime"]-EPOCH)*100 < files.stamps[k] < exit_ns for k in evidence),
             "late_or_foreign_capture_file")
+    # Keep specific SK-5 failures above. Replay cannot independently certify ACK transport.
+    check_production_replay(raw)
     files.verify_unchanged()
     return dict(data_intact=True, run_id=key, scope="pinned_sk5_through_sandbox_leave",
                 variant=co["variant"], samples=summary["samples"], rounds=rounds, digests=files.digests,

@@ -125,6 +125,12 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 这份固定场景的每一击均为未取消、非致死的物理伤害。名义值、实际值、减伤后值和 HP 差均为 153，吸盾为零。v2 凭证中的 `Entity.ApplyModifier` 金额须与本击名义值一致，`Unit.OnTakeDamage` 回调须已返回，来源、编队 UID、目标 UID、帧、逻辑时间和受击前 HP 均须匹配本击。凭证或扣血矛盾返回 `damage_not_reconciled`。发布和归档还要核对伤害类型、减伤累计、零过量及 `partial_damage` 复制的全部结算字段。排队离场时的第二击单独核对。反例与原件对照见 `review_sk5_settlement_and_publication_order`。
 
+每次发布和归档按当时已收到的命中与逻辑时钟，用生产 `DamageSettlement` 重算第七版结算。逐项核对 `settled_damage`、`partial_damage`、干员行的减伤前后值、减伤率、命中数、接敌与技能分项，以及干员和全队过量伤害与覆盖区间。首击前减伤值和减伤率均为未知。场景没有独立施盾事件，干员贡献 `shield_absorbed` 为零，部分统计中的施盾观察值和窗口均为未知。受击目标的吸收量由命中凭证单独核对。首击前、命中后、归档中的冲突分别返回 `premature_damage`、`published_damage`、`archive_damage`。
+
+所有实际读取的事件批次，包括空批次和独立收尾批次，都按 `NATIVE_PC_CONTRACT.normalize_quality` 核对。减伤须明确 `mitigation_ready=true` 且 `mitigation_unknown=false`。严格质量字段缺失、类型错误或未就绪时返回 `event_diagnostic`，后续统计不能补证。没有新批次的终态刷新继续沿用已核实的水位。上述冲突均拒绝整轮，不发出逐局通过结果或 SDK 告警。复核命令和对照见 `review_sk5_damage_projection_and_quality`。
+
+专项检查通过后，文件审计将同一份已读的 `capture.jsonl` 字节交给仓库的 `capture_battles.replay_journal`。生产归约器从原始观察重算发布统计、归档和最终摘要。回放失败返回 `journal_replay_mismatch`，不签发逐局结果或退出告警。回放消费日志中记录的 ACK 决定，不能独立证明传输成功。
+
 最后一条生命周期观察和两份战绩写入之后，`coverage_closed` 和 `stopped` 之前，必须有且仅有一条 `lifecycle_summary`。停采状态应为 `ended`、`disconnected`、`capture_stopped`。战斗 ID、事件状态与错误、全部元数据和统计须与末局已回读的归档一致，包括尾部 ACK 和两端水位。缺失或冲突返回 `lifecycle_summary`，重复返回 `duplicate_journal_marker`。
 
 按冻结摘要读取 `scenario.json` 的 `meta.seed`。每局开始和首击的装载回执必须同时匹配场景名、操作数和种子。同 PID 的 `coexistence/framework/logs/ArkFramework.log` 每次装载到离场之间须恰有一次 `locked=0` 且 `requested`、`applied` 均为冻结种子。离场后的 `locked=1` 不计入下一局。冲突返回 `replay_seed`。回执保存日志摘要，当前候选还将其计入证据指纹。rc.58 继续使用原封存字段集比对旧指纹，复核时仍检查日志内容和摘要。实录与反例见离线证据的 `review_publications_summary_and_seed`。

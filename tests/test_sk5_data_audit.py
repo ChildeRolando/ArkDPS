@@ -8,6 +8,7 @@ import unittest
 import pytest
 
 from acceptance.local_runtime import sk5_data_audit as audit
+from damage_settlement import DamageSettlement
 
 
 LOADED = "录像回放已装载：scenario.json，2 个操作，seed=20261203，普通关卡"
@@ -107,6 +108,38 @@ def bind_physical_read(observation):
     events['drain']['native_publication'] = events['after']['native_publication'].copy()
 
 
+def set_settlement(stats, count):
+    """Build the v7 copies from the scheduled hits, independent of journal mutations."""
+    meter = DamageSettlement()
+    for frame in (769, 804)[:count]:
+        meter.hit(frame/32, 153, 0, 'physical', True, False, 153, 653, 153, overkill=0)
+    now = stats['game_time']
+    end = now if stats['ended'] else None
+    settled = meter.result(0, now, now, stream_complete=True, live=not stats['ended'], include_overkill=True)
+    # Journal and in-memory readbacks both contain JSON arrays for time windows.
+    settled = json.loads(json.dumps(settled))
+    stats.update(overkill_damage=0.0, overkill_coverage_complete=True,
+                 overkill_coverage_start=0, overkill_coverage_end=end)
+    before, after = (653.0*count, 153.0*count) if count else (None, None)
+    rate = (1 - 153/653) * 100 if count else None
+    stats['rows'][audit.ACTOR].update(
+        settled_damage=settled, partial_damage=dict(settled, observed_shield_absorbed=None,
+                                                     shield_observation_window=None),
+        mitigation_before=before, mitigation_after=after, mitigation_rate=rate,
+        observed_mitigation_before=before, observed_mitigation_after=after, observed_mitigation_rate=rate,
+        mitigation_matched_hits=count, mitigation_unknown_reason=settled['mitigation_reason'],
+        overkill_damage=0.0, overkill_damage_by_type={}, overkill_type_complete=True,
+        overkill_coverage_complete=True, overkill_coverage_start=0, overkill_coverage_end=end,
+        overkill_unknown_reason=None, recent_overkill_damage=None,
+        shield_absorbed=0, shield_unknown=False, shield_coverage_start=0, event_coverage_end=end,
+        engagement_damage=settled['engagement_damage'], active_damage=settled['active_damage'],
+        skill_split_complete=bool(count), skill_split_effective_complete=bool(count),
+        skill_damage=0.0 if count else None, skill_damage_effective=0.0 if count else None,
+        observed_skill_damage=0.0 if count else None, observed_skill_damage_effective=0.0 if count else None,
+        non_skill_damage=after, non_skill_damage_effective=after,
+        observed_non_skill_damage=after, observed_non_skill_damage_effective=after)
+
+
 def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, native_first=False,
             bootstrap_wall=None, init_ready=None, second_wall=None, refresh_round=None):
     """Use memory only. A complete source records both battles and two production readbacks."""
@@ -183,7 +216,8 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                 stamp.update(frame=frame, native_fixed_time=str(frame << 27))
             dr = dict(native_session=native, native_process_pid=2, native_generation=n,
                       native_stage_id=audit.LEVEL, retry=False, error=None, damage_unknown=False,
-                      hp_context_dropped=0, damage_settlement_failure_samples=[],
+                      hp_context_dropped=0, damage_settlement_failure_samples_version=1,
+                      damage_settlement_failure_samples=[],
                       damage_settlement_source_issues=[], damage_settlement_first_issue=None,
                       damage_settlement_unlocalized_unknown=False, unknown_sources=[], enemy_entry_ready=True,
                       enemy_entry_unknown=False, character_lifecycle_ready=True, source_character_uid_ready=True,
@@ -214,20 +248,13 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
             mark = dict(sequence=sequence, frame=frame, game_time=frame/32, native_process_pid=2, native_generation=n,
                         native_session=native)
             count = total // 153
-            settled = dict(complete=True, observed_damage_complete=True, nominal_hits=count, observed_hits=count,
-                           unverified_hits=0, known_shield_damage=0, observed_damage=total,
-                           known_hp_damage=total, effective_damage=total,
-                           effective_damage_by_type=dict(physical=total) if count else {},
-                           mitigation_matched_hits=count, observed_mitigation_before=653*count if count else None,
-                           observed_mitigation_after=total if count else None, mitigation_complete=True,
-                           overkill_damage=0, overkill_matched_hits=count, overkill_coverage_complete=True)
             row = dict(name="actor", damage=total, recent_damage=None, damage_by_type=dict(physical=total),
-                       observed_damage=total, effective_damage=total, settled_damage=settled,
-                       partial_damage=dict(settled, observed_shield_absorbed=None, shield_observation_window=None),
+                       observed_damage=total, effective_damage=total,
                        counter_snapshot_complete=True, event_coverage_complete=True,
                        lifecycle_presence_complete=True, presence_complete=True)
             stats = dict(session=name, adapter_session=name, snapshot_revision=revision, game_time=frame/32,
                          ended=False, totals_complete=True, coverage_start=0, rows={audit.ACTOR: row})
+            set_settlement(stats, count)
             final.update(native_rows=final['rows'],
                          rows=[dict(id=audit.ACTOR, name="actor", damage=total, physical=total, arts=None,
                                     true=None, elemental=None, dps=total / (frame/32), recent_dps=None,
@@ -244,6 +271,7 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
         stats = copy.deepcopy(stats)
         stats.update(ended=True, coverage_start=0, unknown_sources=[], unmapped_tokens=[], missing_fields=[],
                      mapping_conflicts=[], ambiguous_sources=[])
+        set_settlement(stats, count)
         stats["rows"][audit.ACTOR]["lifecycle_terminal_complete"] = True
         metadata = dict(event_source_prefix_complete=True, stage_id=audit.LEVEL,
                         final_counter_status="verified_at_final_watermark", terminal_ack_status="confirmed",
@@ -1301,6 +1329,7 @@ def lifecycle_fixture(generation, case, *, native_first=False):
         elif ((case == 'hit_closed' and delay == 2) or (case == 'resumed_recording' and delay == 5)
               or (case == 'finished' and delay >= 5)):
             data['statistics']['ended'] = True
+            set_settlement(data['statistics'], data['sum_damage'] // 153)
             data.update(state=3, event_status='finished', lifecycle_state='finalizing')
 
     return fixture(alter, native_first=native_first, refresh_round=generation)
@@ -1364,9 +1393,29 @@ DAMAGE_CASES = [
 ]
 
 
-def publication_fixture(delay, field, value, *, native_first=False):
+ROW_CASES = [
+    ('mitigation_before', 1), ('mitigation_after', 103), ('mitigation_rate', 0),
+    ('observed_mitigation_before', 1), ('observed_mitigation_after', 103),
+    ('observed_mitigation_rate', None), ('mitigation_matched_hits', True),
+    ('mitigation_after', DROP), ('mitigation_unknown_reason', 'unknown'),
+    ('overkill_damage', 1), ('overkill_damage_by_type', {'physical': 1}),
+    ('overkill_type_complete', False), ('overkill_coverage_complete', False),
+    ('overkill_unknown_reason', 'unknown'), ('overkill_coverage_start', 1),
+    ('overkill_coverage_end', 0), ('recent_overkill_damage', 1),
+    ('shield_absorbed', 1), ('shield_absorbed', False), ('shield_unknown', True),
+    ('shield_coverage_start', 1), ('event_coverage_end', 0),
+    ('partial_damage.observed_shield_absorbed', 1), ('partial_damage.shield_observation_window', [0, 1]),
+    ('settled_damage.observed_mitigation_rate', 0), ('settled_damage.overkill_base_damage', 1),
+    ('settled_damage.observed_overkill_damage', 1), ('settled_damage.overkill_damage_by_type', {'arts': 1}),
+    ('non_skill_damage', 103), ('skill_damage_effective', 1), ('observed_non_skill_damage', 103),
+    ('active_damage', 999), ('engagement_damage', 999),
+]
+
+
+def publication_fixture(delay, field, value, *, generation=2, native_first=False):
     def alter(kind, data):
-        if kind == 'published' and data['observed_at'] == 20 + delay:
+        if (kind == 'archive_ready' and delay == 'archive' and data['generation'] == generation
+                or kind == 'published' and data['observed_at'] - 10 * generation == delay):
             row = data['statistics']['rows'][audit.ACTOR]
             if '.' in field:
                 section, key = field.split('.')
@@ -1374,10 +1423,104 @@ def publication_fixture(delay, field, value, *, native_first=False):
                 if section == 'settled_damage':
                     # Even mutually consistent copies must agree with the hits.
                     row['partial_damage'][key] = value
+            elif value is DROP:
+                del row[field]
             else:
                 row[field] = value
 
     return fixture(alter, native_first=native_first, refresh_round=2)
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('delay,reason', [(2, 'published_damage'), ('archive', 'archive_damage')])
+@pytest.mark.parametrize('field,value', ROW_CASES)
+def test_damage_projection(generation, delay, reason, field, value):
+    with pytest.raises(audit.Refused, match=reason):
+        audit.check_stream(*publication_fixture(delay, field, value, generation=generation))
+
+
+@pytest.mark.parametrize('field,value', [
+    ('mitigation_before', 0), ('observed_mitigation_after', 153), ('mitigation_matched_hits', 1),
+    ('shield_absorbed', 1), ('overkill_damage', 1), ('settled_damage.mitigation_complete', True),
+])
+def test_damage_projection_before_hit(field, value):
+    with pytest.raises(audit.Refused, match='premature_damage'):
+        audit.check_stream(*publication_fixture(1, field, value))
+
+
+@pytest.mark.parametrize('delay', [5, 6])
+def test_damage_projection_second_hit_and_refresh(delay):
+    with pytest.raises(audit.Refused, match='published_damage'):
+        audit.check_stream(*publication_fixture(delay, 'mitigation_after', 153.0))
+
+
+def test_damage_projection_requires_positive_mitigation_basis():
+    with pytest.raises(audit.Refused, match='damage_not_reconciled'):
+        audit.check_stream(*settlement_fixture(1, 2, ('mitigation_before',), 0))
+
+
+@pytest.mark.parametrize('kind,reason', [('published', 'published_damage'), ('archive_ready', 'archive_damage')])
+def test_damage_projection_team_total(kind, reason):
+    def alter(record, data):
+        if record == kind and data['statistics']['rows'][audit.ACTOR]['damage'] == 153:
+            data['statistics']['overkill_damage'] = 1
+
+    with pytest.raises(audit.Refused, match=reason):
+        audit.check_stream(*fixture(alter))
+
+
+QUALITY_CASES = [
+    (2, 'mitigation_ready', False), (2, 'all_not_ready', False),
+    (2, 'mitigation_ready', DROP), (2, 'mitigation_ready', 1),
+    (2, 'mitigation_unknown', True), (2, 'mitigation_unknown', DROP),
+    (2, 'mitigation_unknown', 0), (2, 'quality_contract_version', 2),
+    (1, 'mitigation_ready', False), (5, 'mitigation_ready', False),
+    (2, 'shield_unknown', True), (2, 'shield_unknown', DROP),
+    (2, 'skill_unknown', True), (2, 'engagement_unknown', True),
+]
+
+
+def quality_fixture(generation, delay, field, value, *, native_first=False):
+    if field != 'all_not_ready':
+        return owner_fixture(generation, delay, ('events', 'drain', field), value, native_first=native_first)
+
+    def alter(kind, data):
+        if kind == 'lifecycle_observation' and data['sample']['observed_at'] == 10 * generation + delay:
+            for name in ('before', 'after', 'drain'):
+                data['events'][name]['mitigation_ready'] = False
+
+    return fixture(alter, native_first=native_first)
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('delay,field,value', QUALITY_CASES)
+def test_drain_quality(generation, delay, field, value):
+    with pytest.raises(audit.Refused, match='event_diagnostic'):
+        audit.check_stream(*quality_fixture(generation, delay, field, value))
+
+
+@pytest.mark.parametrize('change', [None, 'published', 'archive_ready', 'lifecycle_summary'])
+def test_production_replay_checks_full_records(change):
+    from capture_battles import BattleSessions, observation_from_json
+    from test_replay_terminal_outcome import scenario
+
+    # Use a complete recorded lifecycle and its pending-to-confirmed ACK, with
+    # a publication from the real reducer at the second physical sample.
+    records = scenario(confirmed=True)
+    sessions = BattleSessions(records[0]['data']['feed'])
+    for record in records[1:3]:
+        sessions.consume(observation_from_json(record['data']))
+    records.insert(3, dict(kind='published', data=dict(session=sessions.battle_id,
+                                                       statistics=sessions.adapter.result())))
+    if change:
+        entry = next(record['data'] for record in records if record['kind'] == change)
+        entry['statistics']['rows']['a']['healing'] = 123
+    raw = b''.join(json.dumps(record).encode() + b'\n' for record in records)
+    if change:
+        with pytest.raises(audit.Refused, match='journal_replay_mismatch'):
+            audit.check_production_replay(raw)
+    else:
+        audit.check_production_replay(raw)
 
 
 @pytest.mark.parametrize('delay', [2, 5, 6], ids=['first', 'second', 'refresh'])

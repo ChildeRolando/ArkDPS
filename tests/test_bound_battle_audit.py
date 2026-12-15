@@ -7,7 +7,7 @@ from acceptance.local_runtime import sk5_data_audit as audit
 from event_capture import read_event_batch
 from event_probe import verified_native_battle_start
 from test_next_native_battle_start import second_run
-from test_sk5_data_audit import bind_physical_read, fixture
+from test_sk5_data_audit import bind_physical_read, fixture, set_settlement
 
 
 def journal(count, fault=None):
@@ -73,6 +73,7 @@ def journal(count, fault=None):
     published = next(row['data'] for row in entries if row['kind']=='published' and row['wall']==21)
     published.update(deepcopy(sample), rows=published['rows'], native_rows=deepcopy(sample['rows']))
     published['statistics']['game_time'] = sample['game_time']
+    set_settlement(published['statistics'], 0)
     published['event_watermark'].update(sequence=5+count, frame=frame, game_time=mark['game_time'])
     assert verified_native_battle_start(sample, dr, mark)[1] == prefix
     if fault == 'first_backwards':
@@ -270,6 +271,8 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
         evidence['drain'].update(terminal_read_version=1, terminal_only=True,
                                  damage_settlement_failure_samples_version=1,
                                  terminal_boundary=deepcopy(final))
+    if fault == 'mitigation_not_ready':
+        evidence['drain']['mitigation_ready'] = False
     if fault == 'epoch_regression':
         for point in (physical['events']['before'], physical['events']['after'], physical['events']['drain']):
             point['epoch'] = 99
@@ -398,6 +401,8 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
     for row in entries:
         if row['kind'] == 'lifecycle_observation' and row['data']['kind'] == 'sample':
             row['data']['events']['drain']['terminal_read_version'] = 1
+    if publication['statistics']['ended']:
+        set_settlement(publication['statistics'], 1)
     # Earlier byte offsets must be recalculated after changing the envelope.
     raw = bytearray()
     for row in entries:
@@ -411,6 +416,12 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
             case[4][row['data']['battle_id']] = deepcopy(row['data'])
     case[0] = bytes(raw)
     return case
+
+
+@pytest.mark.parametrize('tail', [False, True])
+def test_drain_quality_includes_independent_end(tail):
+    with pytest.raises(audit.Refused, match='event_diagnostic'):
+        audit.check_stream(*terminal_journal(0, 'mitigation_not_ready', tail=tail))
 
 
 @pytest.mark.parametrize('count', [0, 3])

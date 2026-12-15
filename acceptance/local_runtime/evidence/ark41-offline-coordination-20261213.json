@@ -6161,5 +6161,70 @@
     "limitations": [
       "The supervised receipts and ledger establish unattended execution. Offline checks cover recorded ACKs only. Normal settlement, lossless exit, fully offline cold start and the causes of the SDK and startup failures remain unverified."
     ]
+  },
+  "review_sk5_damage_projection_and_quality": {
+    "findings": [
+      "R57",
+      "R58"
+    ],
+    "reviewed_head": "960656761b5d293fc4ff3bd61e8bfb88a40232aa",
+    "scope": "Offline verification of live_series_168dc1c0 and retained_original_cases for the fixed CN PC 2.8.01 SK-5 sandbox. The separate 72e65796 recording is a projection control only.",
+    "repair": [
+      "Rebuild the v7 DamageSettlement from the hit prefix and logical clock at each publication and archive. Check both settlement copies, the operator's direct values, coverage and team overkill. Preserve unknown mitigation before the first hit and keep provider contributions separate from target absorption.",
+      "Normalize every actual drain with NATIVE_PC_CONTRACT and require confirmed mitigation readiness and known quality, including empty and independent end batches. A terminal refresh without a drain still uses its verified watermark.",
+      "Run capture_battles.replay_journal on the same retained bytes after the specific SK-5 checks. Refuse unreconciled publications, archives or summaries before any SDK exception."
+    ],
+    "regression_owners": [
+      "tests/test_sk5_data_audit.py",
+      "tests/test_ark41_offline.py",
+      "tests/test_bound_battle_audit.py"
+    ],
+    "verification": {
+      "environment": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_bound_battle_audit.py tests/test_ark41_offline.py -k 'damage_projection or drain_quality'",
+      "baseline": "All 333 projection and quality checks failed with 9606567 loaded in memory. The initial fixture used tuples instead of JSON arrays for time windows. After correcting the fixture the original 278 cases still failed, then the expanded set failed as expected.",
+      "mutation": "Removing the operator projection check and the mitigation readiness gate in memory produced 298 failures and 35 passes. All three test files detected regressions.",
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_sk5_controller_identity.py tests/test_sk5_native_first_audit.py tests/test_sdk_exit_policy.py tests/test_ark41_offline.py tests/test_sk5_data_audit.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_bound_battle_audit.py tests/test_no_legacy_tk.py tests/test_battle_lifecycle.py tests/test_collection_session.py tests/test_lifecycle_full_cycle_panel.py tests/test_lifecycle_quality_isolation.py tests/test_next_native_battle_start.py tests/test_battle_history.py tests/test_lifecycle_events.py tests/test_multiplayer_integration.py tests/test_desktop_refresh_budget.py tests/test_event_retry.py tests/test_event_window_recovery.py tests/test_autochess_scope_end.py tests/test_desktop_native_autochess_projection.py tests/test_multiplayer_projection_snapshot.py tests/test_native_pc_repeated_battle_start.py tests/test_native_sampling_acquisition.py tests/test_native_pc_frida_probe.py tests/test_native_hook_portable.py::test_retained_inventory_is_exact_and_never_changes_runtime_admission tests/test_native_transport_recovery.py::test_large_range_is_paged_against_same_publication_without_ack tests/test_native_transport_recovery.py::test_second_battle_must_keep_the_same_origin_on_both_halves_of_a_split_response tests/test_deployment_lifecycle.py",
+      "regression": "3984 passed with zero skips, including the 333 projection and quality checks plus five full replay checks.",
+      "memory_controls": {
+        "method": "Substitute equal-length bytes in capture.jsonl through Path.open in memory and assert the intended JSON changes. Invoke coexistence.main on the original offline request with a fresh output directory per group. The three source journal hashes were unchanged.",
+        "order": "b25769c1, 48f80def, de3ab1de. First and second battle hit lines are 1171/2434, 1187/2472 and 1217/2484. Their publications are two lines later.",
+        "r57": "Two groups of three. Change only the operator row's shield_absorbed from 0 to 1, mitigation_after from 153 to 103 or overkill_damage from 0 to 1, respectively.",
+        "r58": "Four groups of three. Set mitigation_ready to false on the drain alone or on before, after and drain together in each battle.",
+        "baseline": "All six groups returned 0 with three accepted attempts, six rounds and three warnings each.",
+        "repaired": "All six groups returned 1 with no accepted attempts, rounds or warnings. Six row conflicts returned published_damage. Twelve readiness failures returned event_diagnostic."
+      },
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <fresh canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "703c50280050f78be68a3af121048e44f67532ab07ca32769c286f61dbab7b82",
+        "comparison": "The only difference from the 9606567 receipt is the audit script digest. Matched the live receipt, serial ledger, verified index, 84 sealed digests, 57 audit inputs and both indexes of seven earlier failures."
+      },
+      "supervisor_series": "live_series_168dc1c0.verification.live_record_command and check_actor.py returned 0. Three starts, six battles, 1244 publications and 1245 ready drains. Checked 450 pre-hit operator rows and 45 post-hit rows including the six archives.",
+      "compatibility": "The six retained_original_cases kept their statuses, reasons and exit codes. Two passed with warnings and four failed. The separate 72e65796 journal contained 651 publications and three archives. Its operator rows reconciled to 153, 306 and 153.",
+      "production_replay": {
+        "source_sha256": "400447d68b97c3595db55039894fc540ab1409335297c59f779d297f7b573421",
+        "scope": "The full journal gate is unconditional in the file audit. Compact coordinator unit fixtures isolate the gate and check byte forwarding. A separate production lifecycle fixture exercises the real reducer and three record conflicts. The coordinator rejects a compact journal when the real gate is applied.",
+        "controls": "The CLI rejected six additional equal-length in-memory controls changing only the operator row's healing from 0.0 to 1.0 at the same publications. Both groups returned 1 with journal_replay_mismatch, zero rounds and no warnings.",
+        "originals": "Direct replay_journal accepted all eight retained journals with battles, including 72e65796. The count excludes the startup failure without a journal. Recorded ACKs are consumed as inputs."
+      }
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "The supervised receipts and ledger establish unattended execution. Offline verification covers recorded ACKs only. Normal settlement, lossless exit, fully offline cold start and the causes of the SDK and startup failures remain unverified."
+    ]
   }
 }

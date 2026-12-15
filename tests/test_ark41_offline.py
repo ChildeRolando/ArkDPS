@@ -11,6 +11,7 @@ from acceptance.local_runtime import ark41_offline as offline
 from acceptance.local_runtime import coexistence
 from test_sk5_data_audit import (
     CHECKPOINT_CASES, SETTLEMENT_CASES, checkpoint_fixture, settlement_fixture,
+    QUALITY_CASES, ROW_CASES, quality_fixture,
     DAMAGE_CASES, HIT_CASES, LEAVE_CASES, LIFECYCLE_CASES, LOADED, OBSERVATION_CASES, PROGRESS_CASES,
     OWNER_CASES, PROJECTION_CASES, READ_IDENTITY_CASES, READ_PAIR_CASES, REFRESH_CASES, REQUEST_CASES,
     SEED_CASES, SUMMARY_CASES, owner_fixture, request_fixture,
@@ -929,7 +930,7 @@ def framework_log(case):
 
 
 def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first=False,
-                   ready_ns=6_000_000_000, seed_case=None, alter_replay=None):
+                   ready_ns=6_000_000_000, seed_case=None, alter_replay=None, full_replay=False):
     import os
     raw, controller, root, summary, histories, timeline, exit_ns = args
     pin = NEW_BUILD if native_first else offline.preparation.RC58_CANDIDATE
@@ -990,7 +991,20 @@ def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first
     monkeypatch.setattr(offline.exits, 'check_profile', lambda *args: {})
     monkeypatch.setattr(offline.exits, 'verify_execution', lambda *args: None)
     monkeypatch.setattr(offline, 'guarded_sources', lambda *args: [dict(source_start_verified=True)])
+    if not full_replay:
+        # Compact two-battle records isolate the SK-5 checks. They omit the
+        # full production lifecycle tested by test_production_replay_checks_full_records.
+        def check_replay_input(journal):
+            assert journal == raw
+        monkeypatch.setattr(offline.data, 'check_production_replay', check_replay_input)
     return key
+
+
+def test_production_replay_required_before_sdk_warning(tmp_path, monkeypatch):
+    # Passing the targeted checks alone cannot certify a partial journal.
+    args = fixture(native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, 'journal_replay_mismatch',
+                         args[1]['rounds'][0]['started_ns'], full_replay=True)
 
 
 @pytest.mark.parametrize('capture_start,journal_start,valid', [
@@ -1175,6 +1189,21 @@ def test_first_hit_binding_gates_sdk_warning(tmp_path, monkeypatch, generation, 
     check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
 
 
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('delay,reason', [(2, 'published_damage'), ('archive', 'archive_damage')])
+@pytest.mark.parametrize('field,value', ROW_CASES)
+def test_damage_projection_gates_sdk_warning(tmp_path, monkeypatch, generation, delay, reason, field, value):
+    args = publication_fixture(delay, field, value, generation=generation, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('delay,field,value', QUALITY_CASES)
+def test_drain_quality_gates_sdk_warning(tmp_path, monkeypatch, generation, delay, field, value):
+    args = quality_fixture(generation, delay, field, value, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, 'event_diagnostic', args[1]['rounds'][0]['started_ns'])
+
+
 @pytest.mark.parametrize('delay', [2, 6], ids=['first', 'refresh'])
 @pytest.mark.parametrize('field,value', DAMAGE_CASES)
 def test_published_settlement_gates_sdk_warning(tmp_path, monkeypatch, delay, field, value):
@@ -1274,10 +1303,11 @@ def test_replay_plan_gates_sdk_warning(tmp_path, monkeypatch, case):
                          alter_replay=alter)
 
 
-def check_native_warning(tmp_path, monkeypatch, args, reason, ready_ns, *, seed_case=None, alter_replay=None):
+def check_native_warning(tmp_path, monkeypatch, args, reason, ready_ns, *, seed_case=None, alter_replay=None,
+                         full_replay=False):
     run = tmp_path / 'run'
     key = save_audit_run(run, monkeypatch, args, native_first=True, ready_ns=ready_ns,
-                         seed_case=seed_case, alter_replay=alter_replay)
+                         seed_case=seed_case, alter_replay=alter_replay, full_replay=full_replay)
     monkeypatch.setattr(offline.exits, 'attempt_path', lambda *args: run)
     monkeypatch.setattr(offline.exits, 'classify_tree', lambda *args: 'late_sdk_only')
     monkeypatch.setattr(offline.exits, 'check_profile', lambda *args: dict(controller='unused', timed_files={}))
