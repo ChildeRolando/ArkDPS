@@ -10,8 +10,9 @@ import pytest
 from acceptance.local_runtime import ark41_offline as offline
 from acceptance.local_runtime import coexistence
 from test_sk5_data_audit import (
-    HIT_CASES, OBSERVATION_CASES, REFRESH_CASES, first_hit_fixture, observation_fixture,
-    terminal_refresh_fixture,
+    DAMAGE_CASES, HIT_CASES, LOADED, OBSERVATION_CASES, REFRESH_CASES, SEED_CASES, SUMMARY_CASES,
+    first_hit_fixture, fixture, observation_fixture, publication_fixture, seed_fixture,
+    summary_fixture, terminal_refresh_fixture,
 )
 
 
@@ -898,13 +899,38 @@ def test_unbound_receipts_do_not_report_stage_or_duration(tmp_path):
     assert 'observer_wait' not in row['raw_outcome']
 
 
+def framework_log(case):
+    seed = 'timeline seed observed=123 requested=20261203 applied=20261203 locked=0'
+    locked = 'timeline seed observed=20261203 requested=-1 applied=-1 locked=1'
+    leave = '已离开本地战斗，返回 home'
+    prefix = '[2026-12-15 05:55:42.958][PID 2][1] BetterBattle: '
+    messages = [LOADED, seed, leave, locked]
+    second = messages.copy()
+    if case in ('requested', 'applied'):
+        second[1] = seed.replace(case + '=20261203', case + '=20261204')
+    elif case == 'file':
+        second[0] = LOADED.replace('scenario.json', 'other.json')
+    elif case == 'locked_only':
+        del second[1]
+    elif case == 'duplicate':
+        second.insert(1, seed)
+    elif case == 'outside':
+        second[1], second[2] = leave, seed
+    elif case == 'both_first':
+        messages.insert(1, second.pop(1))
+    lines = [prefix + message for message in messages + second]
+    if case == 'pid':
+        lines[5] = lines[5].replace('PID 2', 'PID 20')
+    return '\n'.join(lines)
+
+
 def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first=False,
-                   ready_ns=6_000_000_000):
+                   ready_ns=6_000_000_000, seed_case=None):
     import os
     raw, controller, root, summary, histories, timeline, exit_ns = args
     pin = NEW_BUILD if native_first else offline.preparation.RC58_CANDIDATE
     key = str(uuid4())
-    scenario = b'owned synthetic SK-5 scene'
+    scenario = json.dumps({'meta': {'seed': 20261204 if seed_case == 'scenario' else 20261203}}).encode()
     scenario_sha = offline.data.digest(scenario)
     monkeypatch.setattr(offline.data, 'SCENARIO', scenario_sha)
     root.update(in_copy=True, image='owned-fixture.exe', exit_code_hex='0x00000000',
@@ -940,6 +966,9 @@ def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first
     scenario_file = tmp_path / 'coexistence/framework/scenario.json'
     scenario_file.parent.mkdir(parents=True)
     scenario_file.write_bytes(scenario)
+    logs = scenario_file.parent / 'logs'
+    logs.mkdir()
+    (logs / 'ArkFramework.log').write_text(framework_log(seed_case), encoding='utf-8')
     for battle, history in histories.items():
         save(tmp_path / offline.data.HISTORY / (offline.data.digest(battle.encode()) + '.json'), history)
     for path in tmp_path.rglob('*'):
@@ -960,8 +989,6 @@ def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first
 ])
 def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
         tmp_path, monkeypatch, capture_start, journal_start, valid):
-    from test_sk5_data_audit import fixture
-
     def alter(kind, data):
         if kind == 'metadata':
             data['started_at'] = journal_start
@@ -998,8 +1025,6 @@ def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
     ('late_200ns', 'capture_after_command'),
 ])
 def test_native_first_frozen_readiness_gates_sdk_warning(tmp_path, monkeypatch, case, reason):
-    from test_sk5_data_audit import fixture
-
     def alter(kind, data):
         if kind == 'connected' and case == 'connected_pid':
             data['pid'] += 1
@@ -1069,8 +1094,6 @@ def test_second_replay_boundary_gates_sdk_warning(tmp_path, monkeypatch, case, r
     ({'pid': True}, 'wrong_ready_identity'),
 ])
 def test_native_first_game_init_pid_gates_sdk_warning(tmp_path, monkeypatch, init_ready, reason):
-    from test_sk5_data_audit import fixture
-
     args = fixture(native_first=True, init_ready=init_ready)
     check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
 
@@ -1097,9 +1120,38 @@ def test_first_hit_binding_gates_sdk_warning(tmp_path, monkeypatch, generation, 
     check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
 
 
-def check_native_warning(tmp_path, monkeypatch, args, reason, ready_ns):
+@pytest.mark.parametrize('delay', [2, 6], ids=['first', 'refresh'])
+@pytest.mark.parametrize('field,value', DAMAGE_CASES)
+def test_published_settlement_gates_sdk_warning(tmp_path, monkeypatch, delay, field, value):
+    args = publication_fixture(delay, field, value, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, 'published_damage', args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('case', SUMMARY_CASES)
+def test_lifecycle_summary_binding_gates_sdk_warning(tmp_path, monkeypatch, case):
+    args = summary_fixture(case, native_first=True)
+    reason = 'duplicate_journal_marker' if case == 'duplicate' else 'lifecycle_summary'
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('case', SEED_CASES)
+def test_replay_seed_binding_gates_sdk_warning(tmp_path, monkeypatch, generation, case):
+    args = seed_fixture(generation, case, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, 'replay_seed', args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('case', ['valid', 'scenario', 'file', 'requested', 'applied', 'pid',
+                                  'locked_only', 'duplicate', 'outside', 'both_first'])
+def test_replay_seed_binding_requires_framework_application(tmp_path, monkeypatch, case):
+    args = fixture(native_first=True)
+    reason = None if case == 'valid' else 'replay_seed'
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'], seed_case=case)
+
+
+def check_native_warning(tmp_path, monkeypatch, args, reason, ready_ns, *, seed_case=None):
     run = tmp_path / 'run'
-    key = save_audit_run(run, monkeypatch, args, native_first=True, ready_ns=ready_ns)
+    key = save_audit_run(run, monkeypatch, args, native_first=True, ready_ns=ready_ns, seed_case=seed_case)
     monkeypatch.setattr(offline.exits, 'attempt_path', lambda *args: run)
     monkeypatch.setattr(offline.exits, 'classify_tree', lambda *args: 'late_sdk_only')
     monkeypatch.setattr(offline.exits, 'check_profile', lambda *args: dict(controller='unused', timed_files={}))

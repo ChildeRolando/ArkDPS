@@ -521,6 +521,14 @@ def check_controller(host, sdk, mode):
         require(sdk["cleanup_errors"] == [] and sdk["runtime_ready"] is True, "sdk_not_ready")
 
 
+def evidence_fingerprint(material, build):
+    """Keep the historical rc.58 seal format while checking the log on every audit."""
+    if build == "rc58":
+        from .sk5_data_audit import FRAMEWORK_LOG
+        material = {name: digest for name, digest in material.items() if name != FRAMEWORK_LOG}
+    return hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
+
+
 def inspect(runs, services, key, build="rc58", *, restart_only=False):
     """Reject incomplete/failed work before considering the process exit exception."""
     from . import sk5_data_audit as data
@@ -603,7 +611,7 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
                 closed=latest, restart_only=restart_only, exit=mode, shutdown=shutdown_facts(host),
                 profile=profile, client=plan["files"],
                 service=path.parent.parent.name, rounds=proof["rounds"], evidence=material,
-                fingerprint=hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest())
+                fingerprint=evidence_fingerprint(material, build))
 
 
 def verify_execution(co, root, build="rc58"):

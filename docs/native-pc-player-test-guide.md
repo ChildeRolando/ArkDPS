@@ -101,6 +101,12 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 每局控制器的首击回执来自首次出现已观测伤害的发布。审计按记录的字节范围核对该次发布，要求回执的帧、`event_status` 和完整 `event_watermark` 与发布一致，回执、发布和水位的 `game_time` 均匹配已验证的 mark。缺失或冲突返回 `first_hit_proof`。两类回归见 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py`，实录对照见离线证据的 `review_terminal_refresh_and_first_hit`。
 
+固定 SK-5 的每次发布都要从零覆盖。首击前允许尚未取得的累计值保持未知。命中后按当前已收到的结算事件数核对物理采样、发布累计、干员伤害与 `settled_damage` 的实际扣血、有效伤害、命中数和完整性。每击扣血 153，第二击到达后为 306。无新事件的终态刷新也要核对。开场覆盖缺失仍返回 `archive_coverage`，命中后金额或完整性冲突返回 `published_damage`。
+
+最后一条生命周期观察和两份战绩写入之后，`coverage_closed` 和 `stopped` 之前，必须有且仅有一条 `lifecycle_summary`。停采状态应为 `ended`、`disconnected`、`capture_stopped`。战斗 ID、事件状态与错误、全部元数据和统计须与末局已回读的归档一致，包括尾部 ACK 和两端水位。缺失或冲突返回 `lifecycle_summary`，重复返回 `duplicate_journal_marker`。
+
+按冻结摘要读取 `scenario.json` 的 `meta.seed`。每局开始和首击的装载回执必须同时匹配场景名、操作数和种子。同 PID 的 `coexistence/framework/logs/ArkFramework.log` 每次装载到离场之间须恰有一次 `locked=0` 且 `requested`、`applied` 均为冻结种子。离场后的 `locked=1` 不计入下一局。冲突返回 `replay_seed`。回执保存日志摘要，当前候选还将其计入证据指纹。rc.58 继续使用原封存字段集比对旧指纹，复核时仍检查日志内容和摘要。实录与反例见离线证据的 `review_publications_summary_and_seed`。
+
 固定的 `after-arkpie` / `native-first` 配置还要求首局冻结范围内依次出现唯一的 `connected`、`observer_ready` 和 `native_pc_bootstrap`。若日志含 `observer_game_init_ready`，其 `data.pid` 必须是与本轮目标进程一致的整数。观察器须报告候选包的生产来源和 DLL 摘要。启动记录须就绪、有活动观察器且无错误，`lease.pid` 和 `lease.created` 须与连接、`READY.json` 和本轮进程一致，`source_build` 须与各次事件读取一致。READY 文件写入时间须在采集启动至首条命令之间，含两端。缺少、重复、失败、身份冲突或迟到的记录均不发布逐局完整性结果或 SDK 告警。回归见 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py`。
 
 120 秒留存配置的大厅回执还须绑定已核验的进程出生、同轮采集 READY 的 `started_at` 与首条 `replay start scenario.json`：大厅确认后才能启动采集，采集启动后才能发出首条命令；命令时间须与首局起始时间一致，严格位于该进程出生和退出之间。冻结的 `GameStartup` 按最近毫秒取整，大厅与采集启动、首条命令比较时最多容纳半毫秒误差；READY 的十进制秒在转换为纳秒时保留精度，缺失、布尔或非有限时间均拒绝。 READY 与同轮生产 `summary.json` 的 `started_at` 必须分别为数值且精确相等：两者直接继承同一采集元数据，因此不适用半毫秒容差。核对后使用生产汇总时间判断就绪顺序；两个入口均将该汇总绑定到证据摘要并重读防变更。启动中断且尚未生成汇总时，先保留原启动失败分类。大厅位于采集启动和首条命令之间也以 `contradictory_startup_order` 拒绝。SDK 工具启动等待须为非负整数，且不长于从进程出生累计的大厅就绪用时，因此不能超出已绑定的启动和宿主预算。矛盾记录以 `contradictory_startup_order` 或 `unverified_timed_startup` 拒绝；`check_saved_run` 与退出检查 `inspect` 共用同一校验，回归见 `tests/test_sk5_controller_identity.py`。旧计时配置继续走原规则；离线派生对照不改变原实录或严格退出要求。

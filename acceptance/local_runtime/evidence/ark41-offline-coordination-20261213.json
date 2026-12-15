@@ -5719,5 +5719,65 @@
       "Unattended execution is supported by the original supervisor records. Independent review remains pending.",
       "Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
     ]
+  },
+  "review_publications_summary_and_seed": {
+    "date": "2026-12-15",
+    "findings": ["R40", "R41", "R42"],
+    "reviewed_head": "c7f7ce87a2ead4712b4a96d5b00b7688a394cc95",
+    "scope": "Offline checks of live_series_168dc1c0, historical recordings and memory-only changes to retained inputs.",
+    "repair": [
+      "Check each positive SK-5 publication against the physical counters and the number of damage settlements so far. Reconcile the operator totals, HP loss, shield, effective damage, hit counts and completeness through a second hit or a terminal refresh.",
+      "Require a single lifecycle summary after the last observation and history save, before coverage closure. Compare the stopped state, battle, event outcome, metadata including ACK and both watermarks, and statistics with the verified last archive.",
+      "Check both load receipts per battle and exactly one same-PID seed application per replay against the digest-verified scene. Exclude post-leave locked observations. Bind the framework log to the current evidence fingerprint and retain the rc.58 seal format."
+    ],
+    "regression_owners": [
+      "tests/test_sk5_data_audit.py",
+      "tests/test_ark41_offline.py",
+      "tests/test_sdk_exit_policy.py",
+      "tests/test_bound_battle_audit.py"
+    ],
+    "verification": {
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py -k \"published_settlement or lifecycle_summary_binding or replay_seed_binding\"",
+      "baseline": "Loading the c7f7ce8 audit in memory produced 152 failures and 6 passes. The final version passed all 158 checks.",
+      "mutation": "Disabling the HP amount, summary equality, log PID and loaded-result comparisons in memory caused 53 expected failures across all four checks.",
+      "memory_controls": {
+        "method": "Overlay equal-width bytes at Path.open in evaluate_attempt and aggregate for b25769c1 and 48f80def. Use the retained originals as positive controls.",
+        "cases_per_record": [
+          "At first damage and the terminal refresh, independently double damage and settled_damage.known_hp_damage. Journal lines 1173 and 1194, or 1189 and 1212.",
+          "Change the last summary ACK to pending, the event status to error or the summary kind to an unknown kind. Journal line 2550 or 2553.",
+          "Change only the second hit receipt seed or both second-battle receipts to 20261204. Change only the first requested or applied seed in the framework log."
+        ],
+        "baseline": "Both originals and all 22 derived attempts returned 0 with two rounds and one warning each.",
+        "repaired": "Both originals still passed. All 22 derived attempts returned 1 with no rounds or warnings. All 54 prior input digests matched.",
+        "mixed_cli": "Using coexistence.main with the retained request, change b25769c1 first publication damage, 48f80def summary ACK and de3ab1de second-battle seeds together. The previous 3 passes and 3 warnings became 3 failures (published_damage, lifecycle_summary, replay_seed), exit 1, no warnings and retained_order.verified=false."
+      },
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <fresh canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "9eab16f6892aacd0cf5925deaa32c4a62140744274e16a3b97036fce1d8213fc",
+        "comparison": "All fields matched the supervisor receipt except tool digests, one new framework log digest per attempt and the resulting fingerprints. Recomputed both fingerprint sets from the corresponding inputs."
+      },
+      "compatibility": "An intermediate version changed two late-start reasons to published_damage, failed four terminal error classification assertions and invalidated the old rc.58 seal. Restored coverage and terminal error precedence and retained the old seal's field set. All six retained_original_cases matched their recorded counts, exit codes and attempt outcomes. The unchanged timing4 seal passed historical adjudication. The 17 targeted terminal and seal checks passed.",
+      "supervisor_series": "live_series_168dc1c0.verification.live_record_command exited 0. Three independent starts, six battles, 1244 publications and three warnings. All 84 original digests matched. Both earlier indexes matched and all seven failed attempts stayed separate.",
+      "regression": "1786 passed, zero skipped or failed using live_series_168dc1c0.verification.regression_command and regression_environment with a fresh XML path."
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Unattended execution is established by the original supervisor records. Independent review remains pending.",
+      "Sandbox leave only. Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
+    ]
   }
 }

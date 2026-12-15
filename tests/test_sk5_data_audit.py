@@ -10,6 +10,9 @@ import pytest
 from acceptance.local_runtime import sk5_data_audit as audit
 
 
+LOADED = "录像回放已装载：scenario.json，2 个操作，seed=20261203，普通关卡"
+
+
 def first_read(index, sequence):
     """A synthetic guarded physical read; only battle one has a producer origin."""
     from test_native_battle_start_prefix import fixture as prefix_fixture
@@ -51,7 +54,7 @@ def record(index, doubles=False, *, epoch=0):
     timeline = dict(damage_hits=[dict(actor=audit.ACTOR, frame=769, value=153, actor_uid=1,
                                      target="foe", target_uid=0)])
     second = epoch + index * 10
-    base = dict(ok=True, battle=1, phase="replay", stage_input="wk_armor_5", stage=audit.LEVEL,
+    base = dict(ok=True, battle=1, phase="replay", stage_input="wk_armor_5", stage=audit.LEVEL, result=LOADED,
                 replay={"active": "1", "file": "scenario.json", "operations": "1"})
     damage = dict(started="1", partial="0", overrun="0", battle=str(index), actual="153", events="1")
     hit = dict(round=index, session=name, battle_id=name, native_session=native, started_ns=second*10**9,
@@ -164,12 +167,18 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
             emit("lifecycle_observation", wall, observation)
             mark = dict(sequence=sequence, frame=frame, game_time=frame/32, native_process_pid=2, native_generation=n,
                         native_session=native)
-            row = dict(observed_damage=total)
-            stats = dict(session=name, adapter_session=name, snapshot_revision=revision, totals_complete=True,
-                         rows={audit.ACTOR: row})
+            count = total // 153
+            settled = dict(complete=True, observed_damage_complete=True, nominal_hits=count, observed_hits=count,
+                           unverified_hits=0, known_shield_damage=0, observed_damage=total,
+                           known_hp_damage=total, effective_damage=total)
+            row = dict(damage=total, observed_damage=total, effective_damage=total, settled_damage=settled,
+                       counter_snapshot_complete=True, event_coverage_complete=True,
+                       lifecycle_presence_complete=True, presence_complete=True)
+            stats = dict(session=name, adapter_session=name, snapshot_revision=revision,
+                         totals_complete=True, coverage_start=0, rows={audit.ACTOR: row})
             final = dict(frame=frame, game_time=frame/32, native_rows=copy.deepcopy(sample['rows']),
                          global_total=total, sum_damage=total, global_heal=sample['global_heal'],
-                         session=name, battle_id=name, native_session=native, statistics=stats,
+                         session=name, battle_id=name, native_session=native, statistics=copy.deepcopy(stats),
                          event_watermark=mark, event_status="recording", event_error=None,
                          observed_at=wall, snapshot_revision=revision, statistics_complete=True)
             begin, end = emit("published", wall, final)
@@ -180,13 +189,7 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
         stats = copy.deepcopy(stats)
         stats.update(ended=True, coverage_start=0, unknown_sources=[], unmapped_tokens=[], missing_fields=[],
                      mapping_conflicts=[], ambiguous_sources=[])
-        settled = dict(complete=True, observed_damage_complete=True, nominal_hits=n, observed_hits=n,
-                       unverified_hits=0, known_shield_damage=0, observed_damage=total,
-                       known_hp_damage=total, effective_damage=total)
-        stats["rows"][audit.ACTOR].update(damage=total, counter_snapshot_complete=True,
-                                         event_coverage_complete=True, lifecycle_presence_complete=True,
-                                         lifecycle_terminal_complete=True, presence_complete=True,
-                                         settled_damage=settled)
+        stats["rows"][audit.ACTOR]["lifecycle_terminal_complete"] = True
         metadata = dict(event_source_prefix_complete=True, stage_id=audit.LEVEL,
                         final_counter_status="verified_at_final_watermark", terminal_ack_status="confirmed",
                         terminal_pending=False, event_source_final_watermark=mark,
@@ -196,6 +199,9 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
         emit("archive_ready", second+7, arc)
         archives[name] = copy.deepcopy(arc)
         emit("history_saved", second+8, dict(battle_id=name, written=True, diagnostics=[]))
+    emit("lifecycle_summary", epoch+29, dict(battle_id=name, state="ended", connection="disconnected",
+        reason="capture_stopped", metadata=copy.deepcopy(metadata), statistics=copy.deepcopy(stats),
+        event_status="finished", event_error=None))
     emit("coverage_closed", epoch+29, stats)
     emit("stopped", epoch+30, {})
     summary = dict(last_sample=final, final_statistics=stats, started_at=epoch+2, ended_at=epoch+30, samples=samples,
@@ -468,7 +474,7 @@ def test_observation_binding_through_terminal(case, reason):
     if case in ('waiting', 'waiting_feed'):
         lines = args[0].splitlines(keepends=True)
         idle = dict(kind='waiting', feed='case' if case == 'waiting' else 'else', sequence=7, generation=2)
-        lines.insert(-1, json.dumps(dict(kind='lifecycle_observation', data=idle, wall=29)).encode() + b'\n')
+        lines.insert(-3, json.dumps(dict(kind='lifecycle_observation', data=idle, wall=29)).encode() + b'\n')
         args[0] = b''.join(lines)
     if reason:
         with pytest.raises(audit.Refused, match=reason):
@@ -607,6 +613,133 @@ def test_first_hit_binding(generation, case):
     else:
         with pytest.raises(audit.Refused, match='first_hit_proof'):
             audit.check_stream(*args)
+
+
+DAMAGE_CASES = [
+    ('damage', 459), ('observed_damage', 459), ('effective_damage', 459),
+    ('counter_snapshot_complete', False), ('event_coverage_complete', False),
+    ('lifecycle_presence_complete', False), ('presence_complete', False),
+    ('settled_damage.known_hp_damage', 459), ('settled_damage.known_shield_damage', 1),
+    ('settled_damage.observed_damage', 459), ('settled_damage.effective_damage', 459),
+    ('settled_damage.observed_hits', 3), ('settled_damage.nominal_hits', True),
+    ('settled_damage.unverified_hits', 1), ('settled_damage.complete', False),
+    ('settled_damage.observed_damage_complete', False), ('settled_damage', None),
+]
+
+
+def publication_fixture(delay, field, value, *, native_first=False):
+    def alter(kind, data):
+        if kind == 'published' and data['observed_at'] == 20 + delay:
+            row = data['statistics']['rows'][audit.ACTOR]
+            if field.startswith('settled_damage.'):
+                row = row['settled_damage']
+            row[field.split('.')[-1]] = value
+
+    return fixture(alter, native_first=native_first, refresh_round=2)
+
+
+@pytest.mark.parametrize('delay', [2, 5, 6], ids=['first', 'second', 'refresh'])
+@pytest.mark.parametrize('field,value', DAMAGE_CASES)
+def test_published_settlement(delay, field, value):
+    with pytest.raises(audit.Refused, match='published_damage'):
+        audit.check_stream(*publication_fixture(delay, field, value))
+
+
+@pytest.mark.parametrize('field', ['damage', 'settled_damage.known_hp_damage', 'settled_damage.observed_hits'])
+def test_published_settlement_before_hit(field):
+    with pytest.raises(audit.Refused, match='premature_damage'):
+        audit.check_stream(*publication_fixture(1, field, 153))
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('global_total', 'published_damage'), ('sum_damage', 'published_damage'),
+    ('native_rows', 'published_damage'), ('sample_rows', 'published_damage'),
+    ('both_rows', 'published_damage'), ('coverage', 'archive_coverage'),
+])
+def test_published_settlement_counters(case, reason):
+    def alter(kind, data):
+        if kind == 'lifecycle_observation' and data['sequence'] == 2 and case in ('sample_rows', 'both_rows'):
+            data['sample'] = copy.deepcopy(data['sample'])
+            data['sample']['rows'][0]['damage'] = 306
+        if kind == 'published' and data['observed_at'] == 12:
+            if case == 'coverage':
+                data['statistics']['coverage_start'] = 0.13
+                data['statistics']['rows'][audit.ACTOR]['lifecycle_presence_complete'] = False
+            elif case in ('native_rows', 'both_rows'):
+                data['native_rows'][0]['damage'] = 306
+            elif case != 'sample_rows':
+                data[case] = 306
+
+    with pytest.raises(audit.Refused, match=reason):
+        audit.check_stream(*fixture(alter))
+
+
+SUMMARY_CASES = ['missing', 'duplicate', 'late_observation', 'after_coverage', 'battle_id', 'event_status',
+                 'event_error', 'missing_error', 'ack', 'pending', 'watermark', 'statistics',
+                 'state', 'connection', 'reason']
+
+
+def summary_fixture(case, *, native_first=False):
+    def alter(kind, data):
+        if kind != 'lifecycle_summary':
+            return
+        if case in ('battle_id', 'event_status', 'event_error', 'state', 'connection', 'reason'):
+            data[case] = 'error'
+        elif case == 'missing_error':
+            del data['event_error']
+        elif case == 'ack':
+            data['metadata']['terminal_ack_status'] = 'pending'
+        elif case == 'pending':
+            data['metadata']['terminal_pending'] = 0
+        elif case == 'watermark':
+            data['metadata']['event_source_final_watermark']['sequence'] -= 1
+        elif case == 'statistics':
+            data['statistics']['rows'][audit.ACTOR]['damage'] = 153
+
+    args = fixture(alter, native_first=native_first)
+    lines = args[0].splitlines(keepends=True)
+    if case == 'missing':
+        del lines[-3]
+    elif case == 'duplicate':
+        lines.insert(-2, lines[-3])
+    elif case == 'late_observation':
+        idle = dict(kind='waiting', feed='case', sequence=7, generation=2)
+        lines.insert(-2, json.dumps(dict(kind='lifecycle_observation', data=idle, wall=29)).encode() + b'\n')
+    elif case == 'after_coverage':
+        lines[-3], lines[-2] = lines[-2], lines[-3]
+    args[0] = b''.join(lines)
+    return args
+
+
+@pytest.mark.parametrize('case', SUMMARY_CASES)
+def test_lifecycle_summary_binding(case):
+    with pytest.raises(audit.Refused, match='lifecycle_summary|duplicate_journal_marker'):
+        audit.check_stream(*summary_fixture(case))
+
+
+SEED_CASES = ['start', 'hit', 'both', 'missing', 'file', 'suffix']
+
+
+def seed_fixture(generation, case, *, native_first=False):
+    args = fixture(native_first=native_first)
+    hit = args[1]['rounds'][generation - 1]
+    if case == 'missing':
+        del hit['start_status']['result']
+    elif case == 'file':
+        hit['hit_status']['result'] = LOADED.replace('scenario.json', 'another.json')
+    elif case == 'suffix':
+        hit['start_status']['result'] += '，seed=20261204'
+    else:
+        for phase in (('start', 'hit') if case == 'both' else (case,)):
+            hit[phase + '_status']['result'] = LOADED.replace('20261203', '20261204')
+    return args
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('case', SEED_CASES)
+def test_replay_seed_binding(generation, case):
+    with pytest.raises(audit.Refused, match='replay_seed'):
+        audit.check_stream(*seed_fixture(generation, case))
 
 
 class TestDamageAudit(unittest.TestCase):

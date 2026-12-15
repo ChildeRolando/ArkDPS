@@ -11,6 +11,7 @@ import hashlib
 import json
 from decimal import Decimal
 import math
+import re
 import sys
 from pathlib import Path
 from uuid import UUID
@@ -24,6 +25,9 @@ from event_stream import baseline_barrier
 
 HEAD = RC58_CANDIDATE["head"]
 SCENARIO = "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7"
+SCENARIO_SEED = 20261203
+FRAMEWORK_LOG = "coexistence/framework/logs/ArkFramework.log"
+LEAVE_RESULT = "已离开本地战斗，返回 home"
 CANDIDATE = RC58_CANDIDATE["sha256"]
 FRAMEWORK = "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838"
 ACTOR = "char_1045_svash2"
@@ -128,7 +132,39 @@ class Evidence:
                     and p.stat().st_mtime_ns == self.stamps[name], "evidence_changed")
 
 
-def check_snapshot(hit, leave):
+def loaded_result(seed):
+    return f"录像回放已装载：scenario.json，2 个操作，seed={seed}，普通关卡"
+
+
+def check_framework_seeds(raw, pid, seed):
+    """Match one application between each load and leave in the owned process."""
+    require(type(seed) is int, "replay_seed")
+    applied = re.compile(rf"timeline seed observed=-?[0-9]+ requested={seed} applied={seed} locked=0")
+    actions = []
+    for line in raw.decode("utf-8-sig").splitlines():
+        match = re.fullmatch(r"\[[^\]]+\]\[PID ([0-9]+)\]\[[0-9]+\] BetterBattle: (.*)", line)
+        if not match:
+            continue
+        owner, message = match.groups()
+        if not message.startswith(("录像回放已装载", "timeline seed", LEAVE_RESULT)):
+            continue
+        require(owner == str(pid), "replay_seed")
+        if message.startswith("录像回放已装载"):
+            require(message == loaded_result(seed), "replay_seed")
+            actions.append("load")
+        elif message.startswith("timeline seed"):
+            # A post-leave timeline can report the old observed seed with no request.
+            if message == f"timeline seed observed={seed} requested=-1 applied=-1 locked=1":
+                require(actions and actions[-1] == "leave", "replay_seed")
+                continue
+            require(applied.fullmatch(message), "replay_seed")
+            actions.append("apply")
+        elif message == LEAVE_RESULT:
+            actions.append("leave")
+    require(actions == ["load", "apply", "leave"] * 2, "replay_seed")
+
+
+def check_snapshot(hit, leave, seed=SCENARIO_SEED):
     active, start, end = hit["hit_status"], hit["start_status"], leave["status"]
     require(hit["battle_id"] == hit["session"] == leave["session"] == leave["battle_id"]
             and hit["frame"] == leave["hit_frame"], "battle_pair")
@@ -136,9 +172,10 @@ def check_snapshot(hit, leave):
         require(s["ok"] is True and s["phase"] == "replay" and s["battle"] == 1
                 and s["stage_input"] == "wk_armor_5" and s["stage"] == LEVEL
                 and s["replay"]["active"] == "1" and s["replay"]["file"] == "scenario.json", "active_replay")
+        require(s.get("result") == loaded_result(seed), "replay_seed")
     require(active["replay"]["operations"] == "1" and active["damage"]["ended"] == "0"
             and start["frame"] < 487 <= hit["frame"] <= active["frame"] <= end["frame"], "replay_progress")
-    require(end["ok"] is True and end["result"] == "已离开本地战斗，返回 home"
+    require(end["ok"] is True and end["result"] == LEAVE_RESULT
             and end["phase"] == "ended" and end["playing"] == "0"
             and end["replay"]["active"] == "0" and end["damage"]["ended"] == "1", "exit_snapshot")
     for s in (active, end):
@@ -197,6 +234,50 @@ def check_events(events, hit, leave, timeline):
     return losses
 
 
+def check_damage(row, count, reason):
+    """In this fixed scene every verified hit removes 153 HP without shield or overkill."""
+    settled = row.get("settled_damage")
+    amount = DAMAGE * count
+    require(isinstance(settled, dict) and settled.get("complete") is True
+            and numeq(settled.get("known_shield_damage"), 0)
+            and numeq(settled.get("unverified_hits"), 0)
+            and all(numeq(settled.get(k), count) for k in ("nominal_hits", "observed_hits"))
+            and numeq(settled.get("known_hp_damage"), amount)
+            and numeq(settled.get("effective_damage"), amount)
+            and numeq(row.get("effective_damage"), amount), reason)
+    totals = (row.get("damage"), row.get("observed_damage"), settled.get("observed_damage"))
+    if count:
+        require(settled.get("observed_damage_complete") is True
+                and all(numeq(value, amount) for value in totals), reason)
+    else:
+        # Before the first counter snapshot the native and observed totals may be unknown.
+        require(all(value is None or numeq(value, 0) for value in totals), reason)
+
+
+def check_published_damage(publication, sample, count):
+    stats = publication["statistics"]
+    rows = stats["rows"]
+    reason = "published_damage" if count else "premature_damage"
+    # A late start also makes lifecycle presence incomplete. Preserve the coverage failure.
+    require(numeq(stats.get("coverage_start"), 0), "archive_coverage")
+    require(set(rows) == {ACTOR} or (not count and rows == {}), reason)
+    amount = count * DAMAGE
+    require(all(numeq(publication.get(k), amount) for k in ("global_total", "sum_damage")), reason)
+    if rows:
+        check_damage(rows[ACTOR], count, reason)
+    if count:
+        native = publication.get("native_rows")
+        require(_same(sample.get("rows"), native),
+                "invalid_terminal_boundary" if sample.get("state") == 3 else reason)
+        require(isinstance(native, list) and len(native) == 1 and native[0].get("id") == ACTOR
+                and numeq(native[0].get("damage"), amount)
+                and all(_same(sample.get(k), publication[k]) for k in ("global_total", "sum_damage")), reason)
+        require(publication["statistics_complete"] is True and stats["totals_complete"] is True
+                and publication["frame"] >= 769 and all(rows[ACTOR].get(k) is True for k in (
+                    "counter_snapshot_complete", "event_coverage_complete",
+                    "lifecycle_presence_complete", "presence_complete")), reason)
+
+
 def check_archive(arc, hist, final, ordinal, root, hit, leave, hit_count, sequence):
     bid = hit["battle_id"]
     st = arc["statistics"]
@@ -210,15 +291,10 @@ def check_archive(arc, hist, final, ordinal, root, hit, leave, hit_count, sequen
     require(all(st[k] == [] for k in ("unknown_sources", "unmapped_tokens", "missing_fields",
                                      "mapping_conflicts", "ambiguous_sources")), "archive_unattributed")
     row = st["rows"][ACTOR]
-    settled = row["settled_damage"]
     require(row["counter_snapshot_complete"] is True and row["event_coverage_complete"] is True
             and row["lifecycle_presence_complete"] is True and row["lifecycle_terminal_complete"] is True
             and row["presence_complete"] is True, "archive_lifecycle")
-    require(numeq(settled["nominal_hits"], hit_count) and numeq(settled["known_shield_damage"], 0)
-            and settled["complete"] is True and settled["observed_damage_complete"] is True
-            and numeq(settled["observed_hits"], hit_count) and numeq(settled["unverified_hits"], 0)
-            and row["damage"] == row["observed_damage"] == settled["observed_damage"] ==
-            settled["effective_damage"] == settled["known_hp_damage"] == DAMAGE * hit_count, "archive_damage")
+    check_damage(row, hit_count, "archive_damage")
     meta = arc["metadata"]
     require(meta["event_source_prefix_complete"] is True and meta["stage_id"] == LEVEL
             and meta["final_counter_status"] == "verified_at_final_watermark"
@@ -357,7 +433,7 @@ def check_last_sample(line, archive, sample):
 
 
 def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, profile="rc58",
-                 *, native_ready_ns=None):
+                 *, native_ready_ns=None, replay_seed=SCENARIO_SEED):
     """Reconcile complete JSON lines, every drain, and every published revision."""
     hits, leaves = controller["rounds"], controller["sandbox_leaves"]
     scopes = [h["battle_id"] for h in hits]
@@ -372,7 +448,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
         require(type(position) is int and position > 0 and type(hit["started_ns"]) is int,
                 "controller_boundary")
         pending_commands[position] = hit
-        check_snapshot(hit, leave)
+        check_snapshot(hit, leave, replay_seed)
         require(hit["round"] == leave["round"] == index and check_time < hit["started_ns"]
                 and hit["native_session"].startswith(f"{root['pid']}:{root['birth_filetime']}:"),
                 "foreign_round")
@@ -385,7 +461,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     feed = pending_sample = None
     pending_refresh = False
     source_build = None
-    markers = {"metadata", "connected", "stopped", "coverage_closed"}
+    markers = {"metadata", "connected", "lifecycle_summary", "stopped", "coverage_closed"}
     errors = {"failure", "error", "history_save_error", "archive_error"}
     if native_ready_ns is not None:
         markers.update(("observer_ready", "native_pc_bootstrap"))
@@ -427,6 +503,14 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
         if kind in markers:
             require(kind not in seen, "duplicate_journal_marker")
             seen[kind] = x
+        if kind == "lifecycle_summary":
+            require(len(report) == 2 and "coverage_closed" not in seen, "lifecycle_summary")
+            last = histories[scopes[-1]]
+            expected = {k: last[k] for k in ("battle_id", "metadata", "event_status", "event_error", "statistics")}
+            expected.update(state="ended", connection="disconnected", reason="capture_stopped")
+            require(_same(x, expected), "lifecycle_summary")
+        if kind == "coverage_closed":
+            require("lifecycle_summary" in seen, "lifecycle_summary")
         # The controller waits for READY, freezes the journal, then starts replay.
         if kind == "connected":
             require(offset <= first_boundary, "connection_outside_boundary")
@@ -448,6 +532,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                     and x["feed"].strip(), "observation_feed")
             feed = x["feed"]
         if kind == "lifecycle_observation":
+            require("lifecycle_summary" not in seen, "lifecycle_summary")
             require(feed is not None and x.get("feed") == feed, "observation_feed")
             require(type(x["sequence"]) is int and x["sequence"] == last_lifecycle + 1, "lifecycle_gap")
             last_lifecycle = x["sequence"]
@@ -606,7 +691,6 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             if pending_refresh:
                 check_refresh_publication(pending_sample, x, mark)
                 pending_refresh = False
-            pending_sample = None
             require(x["session"] == x["battle_id"] == st["session"] == st["adapter_session"] == scopes[n]
                     and x["native_session"] == nkeys[n], "publication_identity")
             require(not x["event_error"] and x["event_status"] in ("recording", "finished")
@@ -622,24 +706,19 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                 require(previous["frame"] <= x["frame"], "frame_reversal")
             revision += 1
             require(x["snapshot_revision"] == st["snapshot_revision"] == revision, "missing_revision")
-            actor = st["rows"].get(ACTOR, {})
-            damage = actor.get("observed_damage")
             count = sum(e["kind"] == "damage_settlement" for e in events)
-            if count:
-                require(x["statistics_complete"] is True and numeq(damage, count * DAMAGE)
-                        and st["totals_complete"] is True and x["frame"] >= 769, "published_damage")
-                if first_pub is None:
-                    first_pub = dict(offset=start, end=offset, wall=wall, observed_at=x["observed_at"])
-                    require(first_pub == hit["publication"] and _same(hit["frame"], x["frame"])
-                            and hit.get("event_status") == x["event_status"]
-                            and all(_same(point.get("game_time"), event_mark["game_time"])
-                                    for point in (hit, x, mark))
-                            and _same(hit.get("event_watermark"), mark) and wall < ns_to_seconds(leave["issued_ns"]),
-                            "first_hit_proof")
-                    if n == 0:
-                        require(offset <= hits[1]["boundary"]["offset"], "controller_boundary")
-            else:
-                require(damage is None or numeq(damage, 0), "premature_damage")
+            check_published_damage(x, pending_sample, count)
+            pending_sample = None
+            if count and first_pub is None:
+                first_pub = dict(offset=start, end=offset, wall=wall, observed_at=x["observed_at"])
+                require(first_pub == hit["publication"] and _same(hit["frame"], x["frame"])
+                        and hit.get("event_status") == x["event_status"]
+                        and all(_same(point.get("game_time"), event_mark["game_time"])
+                                for point in (hit, x, mark))
+                        and _same(hit.get("event_watermark"), mark) and wall < ns_to_seconds(leave["issued_ns"]),
+                        "first_hit_proof")
+                if n == 0:
+                    require(offset <= hits[1]["boundary"]["offset"], "controller_boundary")
             previous = x
             samples += 1
         elif kind == "archive_ready":
@@ -693,8 +772,9 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     require("stopped" in seen and last_wall == summary["ended_at"] and summary["samples"] == samples
             and counts.get("retry", 0) == summary["retries"] and seen["metadata"]["head"] == sk5_candidate(profile)["head"]
             and seen["connected"]["process_instance"] == summary["process_instance"], "capture_boundary")
-    require(summary["last_sample"] == previous and summary["final_statistics"] ==
-            seen["coverage_closed"] == histories[scopes[1]]["statistics"], "summary_readback")
+    require(summary["last_sample"] == previous and "coverage_closed" in seen
+            and _same(summary["final_statistics"], seen["coverage_closed"])
+            and _same(seen["coverage_closed"], histories[scopes[1]]["statistics"]), "summary_readback")
     return report
 
 
@@ -737,8 +817,10 @@ def _audit(key, run_dir=None, run_root=None, profile="rc58"):
             < summary["ended_at"]*1_000_000_000 < exit_ns,
             "production_capture")
     scenario = "coexistence/framework/scenario.json"
-    files.read(scenario)
+    scene = files.read(scenario)
     require(files.digests[scenario] == SCENARIO, "changed_scenario")
+    seed = decode(scene)["meta"].get("seed")
+    check_framework_seeds(files.read(FRAMEWORK_LOG), root["pid"], seed)
     timeline = files.obj(cap + "first-timeline.json")
     require(timeline["stage_code"] == "SK-5" and timeline["source"] == "replay"
             and timeline["source_file"] == "scenario.json", "replay_timeline")
@@ -759,10 +841,11 @@ def _audit(key, run_dir=None, run_root=None, profile="rc58"):
         ready_ns = (d / cap / "READY.json").stat().st_mtime_ns
         require(ns_to_seconds(ready_ns) >= summary["started_at"], "ready_before_capture")
     rounds = check_stream(raw, control, root, summary, archives, timeline, exit_ns, profile,
-                          native_ready_ns=ready_ns)
+                          native_ready_ns=ready_ns, replay_seed=seed)
     # Reopen after close. The stamps and recorded history_saved events must both
     # precede client shutdown. This does not assert persistence after power loss.
-    evidence = [name for name in files.stamps if name.startswith(cap) or name == "coexistence-result.json"]
+    evidence = [name for name in files.stamps
+                if name.startswith(cap) or name in ("coexistence-result.json", FRAMEWORK_LOG)]
     require(all((root["birth_filetime"]-EPOCH)*100 < files.stamps[k] < exit_ns for k in evidence),
             "late_or_foreign_capture_file")
     files.verify_unchanged()

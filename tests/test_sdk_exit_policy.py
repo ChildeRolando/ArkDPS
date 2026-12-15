@@ -1,5 +1,6 @@
 """Offline refusal boundaries for local SK-5 SDK shutdown attribution."""
 import copy
+import hashlib
 import json
 from unittest.mock import patch
 from uuid import uuid4
@@ -7,6 +8,20 @@ from uuid import uuid4
 import pytest
 
 from acceptance.local_runtime import sdk_exit_policy as policy
+
+
+def test_replay_seed_binding_preserves_rc58_seals_and_binds_current_log():
+    from acceptance.prepare_ark41 import NEXT_BATTLE_PROFILE
+
+    original = {"coexistence/framework/scenario.json": "a" * 64, "plan.json": "b" * 64}
+    sealed = hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest()
+    log = "coexistence/framework/logs/ArkFramework.log"
+    current = original | {log: "c" * 64}
+    assert policy.evidence_fingerprint(current, "rc58") == sealed
+    assert current[log] == "c" * 64
+    assert policy.evidence_fingerprint(current | {"plan.json": "d" * 64}, "rc58") != sealed
+    assert policy.evidence_fingerprint(current, NEXT_BATTLE_PROFILE) != policy.evidence_fingerprint(
+        current | {log: "d" * 64}, NEXT_BATTLE_PROFILE)
 
 
 def process(name, pid, ppid, start, end, code=policy.ZERO):
