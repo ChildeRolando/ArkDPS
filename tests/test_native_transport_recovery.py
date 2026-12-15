@@ -581,3 +581,20 @@ def test_large_range_is_paged_against_same_publication_without_ack(monkeypatch, 
         assert result['hp_context'] == [{'page': 0}, {'page': 3}]
         assert result['terminal_only'] is (operation == 'terminal_read')
     assert calls == [(operation, 0, 6), ('read', 0, 3)] + ([] if invalid else [(operation, 3, 6)])
+
+
+def test_second_battle_must_keep_the_same_origin_on_both_halves_of_a_split_response(monkeypatch):
+    probe = native.NativeHookEventProbe(collector())
+    pub = dict(version=1, token='9:3', closed_ticket='9', activity_begin='3',
+               activity_end='4', sequence=11, epoch=5)
+
+    def request(kind, *, after, through, **opts):
+        if through - after > 3:
+            raise native.NativeRequestRejected('response_too_large')
+        point = dict(version=2, sequence=5, previous_terminal=dict(acknowledged=4 if after == 5 else 5))
+        return dict(after=after, through=through, events=[dict(sequence=i) for i in range(after+1, through+1)],
+                    hp_context=[], native_publication=deepcopy(pub), initial_boundary=point, terminal_only=False)
+
+    monkeypatch.setattr(probe, '_raw_request', request)
+    with pytest.raises(StreamGap, match='开场'):
+        probe._read_wire_range('read', after=5, through=11, publication_token='9:3')

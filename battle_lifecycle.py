@@ -3536,6 +3536,26 @@ class BattleRuntime:
         if self._pending_event_ack is not None and self._pending_event_ack[0] is observer:
             self._pending_event_ack = None
 
+    @staticmethod
+    def display_damage_rows(result):
+        """Project a statistics result into the published rows, total and completeness flag."""
+        total = sum(row['damage'] for row in result['rows'].values()
+                    if row['damage'] is not None)
+        complete, _, _ = team_status(result)
+        rows = []
+        for owner, row in result['rows'].items():
+            if row['damage'] is None:
+                continue
+            rows.append(dict(
+                id=owner, name=row['name'], damage=row['damage'],
+                dps=row['damage'] / result['game_time'] if result['game_time'] else None,
+                recent_dps=row['recent_damage'],
+                share=(row['damage'] / total if total else 0) if complete else None,
+                **{key: row['damage_by_type'].get(key)
+                   for key in ('physical', 'arts', 'true', 'elemental')}))
+        rows.sort(key=lambda row: row['damage'], reverse=True)
+        return rows, total, complete
+
     def display_sample(self):
         """Compatibility projection for the existing prototype window."""
         if self.sessions.latest_sample is None:
@@ -3543,23 +3563,7 @@ class BattleRuntime:
         result = self.sessions.adapter.result()
         sample = deepcopy(self.sessions.latest_sample)
         sample['native_rows'] = deepcopy(sample['rows'])
-        total = sum(row['damage'] for row in result['rows'].values()
-                    if row['damage'] is not None)
-        complete, _, _ = team_status(result)
-        sample['rows'] = []
-        for owner, row in result['rows'].items():
-            if row['damage'] is None:
-                continue
-            sample['rows'].append(dict(
-                id=owner, name=row['name'], damage=row['damage'],
-                dps=row['damage'] / result['game_time'] if result['game_time'] else None,
-                recent_dps=row['recent_damage'],
-                share=(row['damage'] / total if total else 0) if complete else None,
-                **{key: row['damage_by_type'].get(key)
-                   for key in ('physical', 'arts', 'true', 'elemental')}))
-        sample['rows'].sort(key=lambda row: row['damage'], reverse=True)
-        sample['sum_damage'] = total
-        sample['statistics_complete'] = complete
+        sample['rows'], sample['sum_damage'], sample['statistics_complete'] = self.display_damage_rows(result)
         sample['state'] = 3 if result['ended'] else 2
         stream = self.sessions.adapter.event_stream
         sample.update(statistics=result, battle_id=self.sessions.battle_id,

@@ -43,7 +43,7 @@ def test_producer_initial_witness_and_raw_destroy_boundary_use_actual_callback_e
     result = subprocess.run(['node', str(ROOT / 'tests/native_pc_boundary_fixture.js')],
                             cwd=ROOT, text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert json.loads(result.stdout) == {'owned_boundary_cases': 12, 'live_game': False}
+    assert json.loads(result.stdout) == {'owned_boundary_cases': 19, 'live_game': False}
 
 
 def test_terminal_only_queue_read_requires_real_destroy_fence_and_never_weakens_normal_read():

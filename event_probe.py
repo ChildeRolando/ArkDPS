@@ -734,6 +734,7 @@ _STREAM_GAP_REASONS = {
     'native PC probe contract cannot weaken verified proof': 'contract_weakened',
     'event probe cursor lifetime changed during acquisition': 'cursor_lifetime',
     'invalid native battle-start producer fence': 'battle_start_fence',
+    'missing native battle-start acknowledgement': 'battle_start_ack',
     'incomplete native battle-start prefix': 'battle_start_incomplete',
     'native battle-start prefix has a different scope, sequence or clock': 'battle_start_identity',
     'ordinary native prefix contains a conflicting AutoChess scope': 'battle_start_scope_conflict',
@@ -1332,8 +1333,13 @@ def native_battle_start_boundary(payload):
             'native_identity', 'native_stage_id', 'native_generation', 'native_process_pid',
             'native_frame', 'native_fixed_time', 'frame', 'game_time', 'sequence', 'epoch',
             'active', 'damage_settlement_scope'}
+    # Both protocols call the origin v2. Never combine their evidence.
+    prior_terminal = 'previous_terminal' in point
     if type(version) is int and version == 2:
-        fields |= {'acknowledged_sequence', 'previous_native_generation', 'previous_damage_settlement_scope'}
+        if prior_terminal:
+            fields.add('previous_terminal')
+        else:
+            fields |= {'acknowledged_sequence', 'previous_native_generation', 'previous_damage_settlement_scope'}
     if (set(point) != fields
             or type(version) is not int or version not in (1, 2)
             or point.get('source') != 'native-pc-producer'
@@ -1343,7 +1349,7 @@ def native_battle_start_boundary(payload):
                    for key in ('native_frame', 'frame', 'active'))
             or type(point.get('sequence')) is not int or not 0 <= point['sequence'] <= 9007199254740991
             or (version == 1 and point['sequence'] != 0)
-            or (version == 2 and (point['sequence'] <= 0
+            or (version == 2 and not prior_terminal and (point['sequence'] <= 0
                 or type(point.get('acknowledged_sequence')) is not int
                 or point['acknowledged_sequence'] != point['sequence']
                 or any(type(point.get(previous)) is not int or type(point.get(current)) is not int
@@ -1364,7 +1370,34 @@ def native_battle_start_boundary(payload):
         if (not isinstance(root, str) or re.fullmatch(r'0x[0-9a-fA-F]{1,16}', root) is None
                 or not 0x10000 <= int(root, 16) <= 0x7FFFFFFFFFFF or int(root, 16) % 8):
             return None
+    if not prior_terminal:
+        return point
+    prior = point['previous_terminal']
+    if (not isinstance(prior, dict)
+            or set(prior) != {'sequence', 'acknowledged', 'epoch', 'native_generation',
+                              'native_stage_id', 'native_process_pid', 'damage_settlement_scope'}
+            or any(type(prior[k]) is not int or prior[k] < 0 for k in prior if k != 'native_stage_id')
+            or not 0 < point['sequence'] == prior['sequence'] == prior['acknowledged'] < 2 ** 53
+            or prior['native_stage_id'] != point['native_stage_id']
+            or prior['native_process_pid'] != point['native_process_pid']
+            or prior['native_generation'] + 1 != point['native_generation']
+            or prior['epoch'] >= point['epoch']
+            or prior['damage_settlement_scope'] >= point['damage_settlement_scope']):
+        return None
     return point
+
+
+def _native_start_mode_matches(point, drained, mark):
+    """The v7 same-stage terminal and the v8 settlement transition are disjoint."""
+    if point['version'] == 1:
+        return True
+    wires = (drained, mark)
+    if 'previous_terminal' in point:
+        return all(type(w.get('partial_damage_version')) is int and w['partial_damage_version'] == 7
+                   and 'atomic_hp_settlement_version' not in w for w in wires)
+    return (all(type(w.get('partial_damage_version')) is int and w['partial_damage_version'] == 8
+                and atomic_hp_settlement_capability(w) in (4, 5, 6) for w in wires)
+            and atomic_hp_settlement_capability(drained) == atomic_hp_settlement_capability(mark))
 
 
 def verified_native_battle_start(sample, drained, mark):
@@ -1373,16 +1406,19 @@ def verified_native_battle_start(sample, drained, mark):
     if not isinstance(drained, dict) or not any(key in drained for key in fields):
         return None
     point = native_battle_start_boundary(drained)
-    start = point['sequence'] if point is not None else None
+    if point is None:
+        raise StreamGap('invalid native battle-start producer fence')
+    start = point['sequence']
+    if 'previous_terminal' in point:
+        ack = drained.get('native_battle_start_acknowledged_sequence')
+        if type(ack) is not int or ack != start:
+            raise StreamGap('missing native battle-start acknowledgement')
     metadata = sample.get('battle_metadata') or {}
     contract = contract_for(sample=sample, descriptor=drained.get('probe_contract'))
-    if (point is None or metadata.get('platform') != 'native_pc' or type(sample.get('state')) is not int or sample['state'] != 2
+    if (metadata.get('platform') != 'native_pc' or type(sample.get('state')) is not int or sample['state'] != 2
             or not isinstance(contract, NativePcProbeContract) or sample.get('autochess_context')
             or not isinstance(mark, dict) or native_battle_start_boundary(mark) != point
-            or point['version'] == 2 and (any(type(wire.get('partial_damage_version')) is not int
-                or wire['partial_damage_version'] != 8 or atomic_hp_settlement_capability(wire) not in (4, 5, 6)
-                for wire in (drained, mark))
-                or atomic_hp_settlement_capability(drained) != atomic_hp_settlement_capability(mark))
+            or not _native_start_mode_matches(point, drained, mark)
             or drained.get('events') != [] or drained.get('error') or drained.get('retry') or drained.get('stopped')
             or mark.get('error') or mark.get('retry') or mark.get('stopped')
             or type(mark.get('active')) is not int or mark['active'] != 0 or mark.get('active_hooks') != []

@@ -52,9 +52,35 @@ function classMethods(k){
 }
 let nativeControllerClass=null,nativeGeneration=0,nativeLastBinding=null;
 let nativeInitialBoundary=null;
+// Sequence numbers belong to the process. Only a verified, fully acknowledged
+// previous terminal can be the starting cursor of an immediately following game.
+let priorNativeTerminal=null;
+function rememberNativeTerminal(){
+ priorNativeTerminal=null;
+ const prior=currentTerminalBoundary();
+ if(!prior)return;
+ if(!probeHooksReady||prior.native_process_pid!==Process.id||prior.native_generation!==nativeGeneration||
+    !prior.native_stage_id||prior.native_stage_id.toUpperCase().includes('AUTOCHESS')||
+    !Number.isSafeInteger(sequence)||sequence<=0||sequence!==eventStore.acknowledged||
+    sequence!==eventStore.retainedFloor||sequence!==eventStore.sequence)return;
+ priorNativeTerminal=Object.freeze({native_process_pid:prior.native_process_pid,
+  native_generation:prior.native_generation,native_stage_id:prior.native_stage_id,
+  sequence:prior.sequence,epoch:prior.epoch,acknowledged:eventStore.acknowledged,
+  damage_settlement_scope:prior.damage_settlement_scope});
+}
+function matchesPriorTerminal(prior,binding){
+ return prior&&prior.native_process_pid===binding.native_process_pid
+  &&prior.native_generation+1===binding.native_generation&&prior.native_stage_id===binding.native_stage_id
+  &&prior.epoch<epoch&&prior.damage_settlement_scope<damageSettlementScope
+  &&prior.sequence===sequence&&eventStore.acknowledged===sequence&&eventStore.retainedFloor===sequence
+  &&eventStore.sequence===sequence;
+}
+
 const nativeInitialDiagnostics={attempts:0,captured:0,rejected:0,invalidated:0,last_rejection:null};
 function countNativeInitial(key){nativeInitialDiagnostics[key]=Math.min(1000000,nativeInitialDiagnostics[key]+1);}
 function discardNativeInitialBoundary(reason){
+ if(reason!=='battle_initializing'&&reason!=='battle_started'&&reason!=='settlement_scope_changed')
+  priorNativeTerminal=null;
  if(nativeInitialBoundary){countNativeInitial('invalidated');nativeInitialBoundary=null;nativeInitialDiagnostics.last_rejection=reason;}
 }
 function sameNativeInitialScope(binding,boundary){
@@ -79,7 +105,11 @@ function captureNativeInitialBoundary(invocation){
   if(invocation.nativeStateController.add(0x228).readS32()!==2)return reject('not_playing');
   if(binding.native_frame!==0||binding.native_fixed_time!=='0')return reject('not_frame_zero');
   const observedSequence=sequence,transition=invocation.nativeInitialTransition;
-  if(observedSequence!==0&&(!atomicHpMain||!transition||transition.sequence!==observedSequence||
+  const prior=priorNativeTerminal;
+  priorNativeTerminal=null;
+  if(observedSequence!==0&&!atomicHpMain&&!matchesPriorTerminal(prior,binding))
+   return reject('events_precede_initial_boundary');
+  if(observedSequence!==0&&atomicHpMain&&(!transition||transition.sequence!==observedSequence||
      transition.acknowledged!==observedSequence||eventStore.acknowledged!==observedSequence||
      !Number.isSafeInteger(transition.generation)||binding.native_generation<=transition.generation||
      !Number.isSafeInteger(transition.scope)||damageSettlementScope<=transition.scope))
@@ -88,6 +118,7 @@ function captureNativeInitialBoundary(invocation){
   const after=nativeBinding();
   if(!after||after.native_frame!==0||after.native_fixed_time!=='0'||active||sequence!==observedSequence
      ||observedSequence!==0&&eventStore.acknowledged!==observedSequence
+     ||observedSequence!==0&&!atomicHpMain&&!matchesPriorTerminal(prior,after)
      ||epoch!==observedEpoch||damageSettlementScope!==observedScope
      ||!sameNativeInitialScope(after,{...binding,damage_settlement_scope:observedScope})
      ||invocation.nativeStateController.add(0x228).readS32()!==2)
@@ -97,8 +128,8 @@ function captureNativeInitialBoundary(invocation){
    native_stage_id:after.native_stage_id,native_generation:after.native_generation,
    native_process_pid:after.native_process_pid,native_frame:0,native_fixed_time:'0',
    frame:0,game_time:0,sequence:observedSequence,epoch:observedEpoch,active:0,damage_settlement_scope:observedScope,
-   ...(observedSequence!==0?{acknowledged_sequence:observedSequence,
-    previous_native_generation:transition.generation,previous_damage_settlement_scope:transition.scope}:{})});
+   ...(observedSequence===0?{}:!atomicHpMain?{previous_terminal:prior}:{acknowledged_sequence:observedSequence,
+    previous_native_generation:transition.generation,previous_damage_settlement_scope:transition.scope})});
   countNativeInitial('captured');nativeInitialDiagnostics.last_rejection=null;
  }catch(e){reject('initial_observation_unreadable');}
 }
@@ -584,6 +615,9 @@ const probeAdapter={
    ||current&&Number(BigInt(binding.native_fixed_time))/4294967296!==current.game_time)};
  },
  enterTerminalStateHook(invocation,args){
+  // The shared transition handler retires the old terminal before setting the new state.
+  // Read the existing fence before entering this callback's busy interval.
+  try{if(terminalBoundary)rememberNativeTerminal();}catch(e){priorNativeTerminal=null;}
   beginEnemyHook('BattleController.set_state');invocation.nativeStateHook=true;
   // This entry witness precedes the owned playing transition and its scope
   // reset. A later global sequence alone cannot establish a fresh zero point.

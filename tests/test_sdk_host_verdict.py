@@ -24,7 +24,7 @@ Set-StrictMode -Version Latest
 $tokens=$null; $errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile($Source,[ref]$tokens,[ref]$errors)
 if ($errors.Count) { throw 'owner parse error' }
-foreach ($name in @('Get-ProcessExitStatus','Get-ObservationExitCode','Convert-PidIssues','Write-Receipt','Get-Failure','Assert-FileHash','Assert-PlainPath','Get-AllowedChildImages','Find-Children','Receive-ProcessStarts','Complete-ProcessStarts')) {
+foreach ($name in @('Get-ObservationOutcome','Get-ProcessExitStatus','Get-ObservationExitCode','Convert-PidIssues','Write-Receipt','Get-Failure','Assert-FileHash','Assert-PlainPath','Get-AllowedChildImages','Find-Children','Receive-ProcessStarts','Complete-ProcessStarts')) {
     $fn=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$true)
     if ($fn) { . ([scriptblock]::Create($fn.Extent.Text)) }
 }
@@ -681,3 +681,49 @@ $receipt=[ordered]@{root_only_stop='exit_confirmed'; first_error=@(); process_st
     assert coverage['complete'] is (observed_starts == 3), result
     assert result['host_exit'] == int(observed_starts != 3), result
     (tmp_path / 'count-result.json').write_text(json.dumps(result, indent=2))
+
+
+@pytest.mark.parametrize('exit_code', [0, 1, 13])
+def test_owner_polls_paired_controller_before_sdk_stop(tmp_path, exit_code):
+    """The SDK controller can still be waiting when the lobby controller fails."""
+    (tmp_path / 'controller.py').write_text(
+        'import time\nfrom pathlib import Path\n'
+        'until = time.monotonic() + 8\n'
+        'while not Path("finish").exists() and time.monotonic() < until:\n'
+        '    time.sleep(.01)\n'
+        f'raise SystemExit({exit_code} if Path("finish").exists() else 99)\n')
+    result = owner_script(tmp_path, r'''
+$poll=@($ast.FindAll({param($n)
+    $n -is [Management.Automation.Language.IfStatementAst] -and
+    $n.Extent.Text.StartsWith('if ($sdkRoute) {') -and $n.Extent.Text.Contains('sdk-route-stop-request.json')
+}, $true))
+if ($poll.Count -ne 1) {throw 'unexpected observation loop'}
+$onePoll=[scriptblock]::Create('do {' + [Environment]::NewLine + $poll[0].Extent.Text +
+    [Environment]::NewLine + '$continued = $true } while ($false)')
+$sdkRoute=$true
+$sdkController=[pscustomobject]@{HasExited=$false}
+$coexistenceController=Start-Process -FilePath $Python -WindowStyle Hidden -PassThru -WorkingDirectory $RunRoot `
+    -ArgumentList @('-B','-I','controller.py') -RedirectStandardOutput (Join-Path $RunRoot 'out.log') `
+    -RedirectStandardError (Join-Path $RunRoot 'err.log')
+try {
+    $null=$coexistenceController.Handle
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $receipt=[ordered]@{coexistence_controller_pid=$coexistenceController.Id;outcome='process_created'}
+    $continued=$false
+    . $onePoll
+    if (!$continued -or $coexistenceController.HasExited) {throw 'premature stop with active peer'}
+    [IO.File]::WriteAllText((Join-Path $RunRoot 'finish'),'')
+    if (!$coexistenceController.WaitForExit(5000)) {throw 'fixture timeout'}
+    $continued=$false
+    . $onePoll
+    $final=Get-ObservationOutcome $receipt.outcome $true
+    @{exit=$coexistenceController.ExitCode;continued=$continued;result=$final
+      witness=$receipt['coexistence_controller_exit']
+      timed=$receipt.Contains('coexistence_failure_observed_ms')} | ConvertTo-Json -Compress
+} finally { $coexistenceController.Dispose() }
+''')
+    assert result['exit'] == exit_code
+    assert result['continued'] is (exit_code == 0)
+    assert result['witness'] == (exit_code or None)
+    assert result['timed'] is (exit_code != 0)
+    assert result['result'] == ('coexistence_controller_failed' if exit_code else 'root_exited')
