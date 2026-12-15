@@ -7,7 +7,7 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ('cold-inactive', 'warm-inactive', 'prepared-hp', 'sampling-publication')
+CASES = ('cold-inactive', 'warm-inactive', 'prepared-hp', 'sampling-publication', 'active-owned')
 
 
 def between(source, first, following):

@@ -20,7 +20,7 @@ SAMPLING_CASES = frozenset(('normal', '--gap', '--receipt', '--receipt-type',
 REQUIRED_DIAGNOSTIC_CASES = {'provider-diagnostic-identity', 'worker-retention-diagnostics',
                              'worker-dispatch-ownership', 'provider-secondary-recovery',
                              'provider-secondary-structural', 'queue-reset-ledger'}
-INACTIVE_RETENTION_CASES = {'cold-inactive', 'warm-inactive', 'prepared-hp', 'sampling-publication'}
+INACTIVE_RETENTION_CASES = {'cold-inactive', 'warm-inactive', 'prepared-hp', 'sampling-publication', 'active-owned'}
 
 
 def validate_engine_receipt(suite, path):
@@ -72,6 +72,15 @@ def validate_inactive_retention_receipt(path):
                     or not 0 <= memory[field] <= 2**53 - 1 for field in fields)
                     or memory['object_count'] == 0):
                 raise ValueError('Native inactive retention measurements are missing')
+        if row['case'] == 'active-owned':
+            # The normal post-GC plateau cannot detect per-dispatch garbage
+            # that survives until the next sweep. These are separate maxima.
+            peak = row.get('peak_before_gc')
+            for field, slack in (('malloc_size', 65536), ('object_count', 128)):
+                baseline = row['baseline'][field]
+                if (not isinstance(peak, dict) or type(peak.get(field)) is not int
+                        or not baseline <= peak[field] <= baseline + slack):
+                    raise ValueError('Native inactive retention active window is unmeasured or growing')
         for key in ('last_after_gc', 'max_after_gc'):
             memory = row[key]
             if (memory['malloc_size'] > row['baseline']['malloc_size'] + 65536

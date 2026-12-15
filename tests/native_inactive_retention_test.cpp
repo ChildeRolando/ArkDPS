@@ -56,9 +56,22 @@ int main(int argc,char** argv) {
   eval(c,"__fixtureStart("+std::string("\"")+argv[1]+"\");","fixture-start.js");
   for(unsigned warm=0;warm<3;++warm)eval(c,"__fixtureRound();","warmup.js");
   JS_RunGC(runtime);JSMemoryUsage baseline{};JS_ComputeMemoryUsage(runtime,&baseline);
+  const bool active=std::string(argv[1])=="active-owned";
   JSMemoryUsage last=baseline,maximum=baseline;
+  auto peak_bytes=baseline.malloc_size,peak_objects=baseline.obj_count;
   for(unsigned round=1;round<=100;++round) {
-   eval(c,"__fixtureRound();","round.js");JS_RunGC(runtime);JS_ComputeMemoryUsage(runtime,&last);
+   // Only this isolated workload suppresses automatic cycle collection.
+   // Weak registrations and recursive closures must retire before the sweep.
+   if(active)JS_SetGCThreshold(runtime,static_cast<size_t>(-1));
+   eval(c,"__fixtureRound();","round.js");
+   if(active) {
+    JSMemoryUsage before{};JS_ComputeMemoryUsage(runtime,&before);
+    peak_bytes=std::max(peak_bytes,before.malloc_size);
+    peak_objects=std::max(peak_objects,before.obj_count);
+    if(peak_bytes>baseline.malloc_size+65536||peak_objects>baseline.obj_count+128)
+     throw std::runtime_error("retained objects grew before explicit GC");
+   }
+   JS_RunGC(runtime);JS_ComputeMemoryUsage(runtime,&last);
    if(last.malloc_size>maximum.malloc_size)maximum=last;
    // A few new decimal token characters and lazy engine intrinsics fit in
    // this allowance. A retained record per call exceeds it in the first round.
@@ -66,7 +79,9 @@ int main(int argc,char** argv) {
     throw std::runtime_error("retained objects grew after explicit GC");
   }
   std::cout<<"{\"case\":\""<<argv[1]<<"\",\"pass\":true,\"rounds\":100,\"records_per_round\":1000,\"baseline\":";
-  memory(baseline);std::cout<<",\"last_after_gc\":";memory(last);std::cout<<",\"max_after_gc\":";memory(maximum);
+  memory(baseline);
+  if(active)std::cout<<",\"peak_before_gc\":{\"malloc_size\":"<<peak_bytes<<",\"object_count\":"<<peak_objects<<"}";
+  std::cout<<",\"last_after_gc\":";memory(last);std::cout<<",\"max_after_gc\":";memory(maximum);
   std::cout<<"}\n";JS_FreeContext(c);JS_FreeRuntime(runtime);return 0;
  } catch(const std::exception& error) {
   std::cerr<<error.what()<<'\n';if(c)JS_FreeContext(c);if(runtime)JS_FreeRuntime(runtime);return 1;

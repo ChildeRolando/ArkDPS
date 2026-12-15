@@ -91,7 +91,8 @@ def retention_receipt():
     return dict(version=1, suite='inactive-retention', **{'pass': True}, rounds=100,
         records_per_round=1000,
         cases=[dict(case=name, **{'pass': True}, rounds=100, records_per_round=1000,
-                    baseline=dict(memory), last_after_gc=dict(memory), max_after_gc=dict(memory))
+                    baseline=dict(memory), last_after_gc=dict(memory), max_after_gc=dict(memory),
+                    **({'peak_before_gc': {'object_count': 1, 'malloc_size': 1}} if name == 'active-owned' else {}))
                for name in sorted(_module.INACTIVE_RETENTION_CASES)],
         negative_control=dict(**{'pass': True}, exit_code=2, detected_growth=True))
 
@@ -99,7 +100,7 @@ def retention_receipt():
 def test_retention_gate_requires_all_workloads_and_a_measured_old_code_failure(tmp_path):
     path = tmp_path / 'retention.json'
     path.write_text(json.dumps(retention_receipt()), encoding='utf-8')
-    assert _module.validate_inactive_retention_receipt(path) == 4
+    assert _module.validate_inactive_retention_receipt(path) == 5
 
 
 @pytest.mark.parametrize('damage', ['version-bool', 'short-run', 'less-work', 'duplicate',
@@ -132,4 +133,20 @@ def test_retention_gate_rejects_incomplete_or_unmeasured_work(tmp_path, damage):
     path = tmp_path / 'retention.json'
     path.write_text(json.dumps(data), encoding='utf-8')
     with pytest.raises(ValueError, match='Native inactive retention'):
+        _module.validate_inactive_retention_receipt(path)
+
+
+@pytest.mark.parametrize('peak', [None, {}, {'object_count': 1}, {'object_count': True, 'malloc_size': 1},
+                                  {'object_count': 130, 'malloc_size': 1}, {'object_count': 1, 'malloc_size': 65538},
+                                  {'object_count': 0, 'malloc_size': 1}])
+def test_active_window_needs_bounded_measurements_before_collection(tmp_path, peak):
+    report = retention_receipt()
+    row = next(r for r in report['cases'] if r['case'] == 'active-owned')
+    if peak is None:
+        del row['peak_before_gc']
+    else:
+        row['peak_before_gc'] = peak
+    path = tmp_path / 'retention.json'
+    path.write_text(json.dumps(report), encoding='utf-8')
+    with pytest.raises(ValueError, match='active window'):
         _module.validate_inactive_retention_receipt(path)

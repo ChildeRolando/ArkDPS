@@ -12,7 +12,12 @@ const fixtureProvider=Object.freeze(Object.assign(Object.create(null),{
  __nativeOwnedScalar(){throw Error('unexpected scalar read');},
  __nativeOwnedStatus:()=>0,__nativeOwnedPoint:()=>0,
  __nativeOwnedHpObservation:(_hook,_root,prepared)=>prepared,
- __nativeOwnedConsumeHpFailure:()=>0
+ __nativeOwnedConsumeHpFailure:()=>0,
+ __nativeOwnedGraphCheck(kind,revision,epoch,format){
+  fixtureAssert(fixtureCase==='active-owned'&&kind==='scope'&&revision===1&&epoch===0&&format===1,'unexpected graph request');
+  return [1,1,0,0,0,1,42];
+ },
+ __nativeOwnedGraphFailure(){throw Error('unexpected graph failure');}
 }));
 Object.defineProperty(globalThis,'__nativeOwnedProvider',{value:fixtureProvider,writable:false,configurable:false});
 function nativeBindingPoint(_a,_b,inactive){inactive({state:0,frame:0,game_time:0});return null;}
@@ -61,6 +66,25 @@ function fixtureInactive(){
  const ended=__arkdpsReplayEnd(true);fixtureAssert(ended&&!omitNativeInactiveEvent(when),'inactive permission survived End');
  fixturePreviousWhen=when;fixturePreviousRecord=record;
 }
+const fixtureGraph={revision:1,mode_epoch:0,fields:[{root:'absolute',kind:'bytes',bytes:4,
+ role:'scope.class',projection:true,observation:{values:[{kind:'u32',offset:0}]}}]};
+let fixtureStore;
+function fixtureActiveOwned(io){
+ const bytes=new ArrayBuffer(32);
+ new DataView(bytes).setBigUint64(16,9n,true);
+ const args=__arkdpsArguments(bytes,5);
+ const proof=__arkdpsOwnedGraphPrimitives('scope',fixtureGraph);
+ fixtureAssert(__arkdpsVerifiedGraphPrimitives(proof,'scope',fixtureGraph),'unverified scope');
+ const seq=fixtureStore.sequence+1;
+ const owned=fixtureStore.append({sequence:seq,proof:{field:proof.values(0)[0],arg:args[2].toInt32()}});
+ fixtureStore.retainedTags.set(owned,1);
+ fixtureStore.appendContext(seq,{hp:io.hp(0x3000n).toString()});
+ const page=fixtureStore.snapshot(seq-1,seq);
+ fixtureAssert(page.events[0].proof.field===42&&page.events[0].proof.arg===9&&
+               page.hp_context[0].context.hp==='100','owned page changed');
+ fixtureStore.served(seq);
+ fixtureAssert(!fixtureStore.ack(seq).error&&fixtureStore.retainedBytes===0,'unreleased page');
+}
 function fixturePreparedHp(){
  const record=fixtureRecord(false);__arkdpsReplayBegin(record);
  fixtureHpPacket=[1,4,0,0,0,0,0x2000n,7,0,100n,0,30,4294967296n,0,30,4294967296n];
@@ -68,6 +92,7 @@ function fixturePreparedHp(){
  fixtureAssert(__arkdpsIsPreparedHpObservation(io,fixtureHpContract,0x3000n),'prepared identity rejected');
  fixtureAssert(!__arkdpsIsPreparedHpObservation({},fixtureHpContract,0x3000n),'forged HP object authorized');
  fixtureAssert(io.identity(0x3000n)[1]===7&&io.hp(0x3000n)===100n&&io.clock()[0]===30,'prepared facts changed');
+ if(fixtureCase==='active-owned')fixtureActiveOwned(io);
  fixtureAssert(__arkdpsReplayEnd(true),'prepared End rejected');
  fixtureAssert(!__arkdpsIsPreparedHpObservation(io,fixtureHpContract,0x3000n),'old HP lease authorized');
  fixtureHpPacket=null;
@@ -89,6 +114,7 @@ function fixtureSampling(){
 }
 function __fixtureStart(name){
  fixtureCase=name;
+ if(name==='active-owned')fixtureStore=new ArkdpsEventStore();
  nativeCaptureScopes.set(1,Object.freeze({available:true,mode_epoch:0,context:Object.freeze({autochess:true})}));
  if(name==='sampling-publication'){
   const store=new ArkdpsEventStore();__arkdpsPublicationJournal.bindStore(store.view());
@@ -96,7 +122,7 @@ function __fixtureStart(name){
 }
 function __fixtureRound(){
  for(let n=0;n<1000;n++){
-  if(fixtureCase==='prepared-hp')fixturePreparedHp();
+  if(fixtureCase==='prepared-hp'||fixtureCase==='active-owned')fixturePreparedHp();
   else if(fixtureCase==='sampling-publication')fixtureSampling();
   else fixtureInactive();
  }
