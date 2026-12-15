@@ -2605,7 +2605,7 @@ const EVENT_BUFFER_LIMIT=100000,HP_CONTEXT_BUFFER_LIMIT=10000;
 const eventStore=new ArkdpsEventStore({maxEvents:EVENT_BUFFER_LIMIT});
 const queue=eventStore.events,hpContext=eventStore.contexts;
 // Internal provenance only; never a new or rewritten field on the wire event.
-const queueSettlementScopes=new WeakMap();
+const queueSettlementScopes=eventStore.retainedTags;
 let hpContextDropped=0;
 let autoChessRoundStart=null,autoChessUnclaimedZero=null;
 const AUTOCHESS_ROUND_START_EVENT_LIMIT=2048;
@@ -2650,12 +2650,14 @@ function str(p){if(p.isNull())return null;const n=p.add(0x10).readS32();if(n<0||
 function fp(p){return p.readS64().toNumber()/4294967296;}
 // Several independent settlement checks need the same decoded identity.
 // Retain successful primitives only, never a pointer or an attribution verdict.
-const entityReadsByPoint=new WeakMap();
+// Only one replay can be active. The next opaque identity retires the
+// previous table (at most eight primitive records), even without a GC.
+let currentEntityReads=null;
 function entityReadSlot(p){
  const point=typeof __arkdpsOwnedIdentityPoint==='function'?__arkdpsOwnedIdentityPoint(p):null;
  if(!point)return null;
- let entities=entityReadsByPoint.get(point);
- if(!entities){entities=new Map();entityReadsByPoint.set(point,entities);}
+ if(currentEntityReads?.point!==point)currentEntityReads={point,entities:new Map()};
+ const entities=currentEntityReads.entities;
  let slot=entities.get(p.value);
  if(!slot&&entities.size<8){slot={};entities.set(p.value,slot);}
  return slot;

@@ -78,4 +78,50 @@ function read(store,journal,token,served=n=>store.served(n)){
  assert.deepEqual(Array.from(batch.events,event=>event.sequence),[3]);
  assert.equal(journal.ack(3,n=>store.ack(n)).acknowledged,3);
 }
+{
+ // Deliberately retain snapshots across ACK. They remain readable, but must
+ // cease to certify a size or a scope once the validated prefix is retired.
+ const store=new c.Store(),view=store.view(),tags=store.retainedTags;
+ const certifies=(events,contexts)=>c.Store.fitsPage(view,events,contexts,1024*1024);
+ for(let n=1;n<=3;n++){
+  const event=store.append({sequence:n,proof:{nested:[n]}});
+  tags.set(event,n+10);
+  store.appendContext(n,{step:n});
+ }
+ const future=store.appendContext(4,{step:4});
+ const {events,hp_context:contexts}=store.snapshot(0,3);
+ const bytes=store.retainedBytes;
+ assert.equal(view.retainedTags,undefined);
+ assert(Object.isFrozen(events[0].proof.nested));
+ assert(certifies(events,contexts));
+ assert(!certifies([{...events[0]}],[]));
+ assert(store.ack(1).error);
+ store.served(3);
+ store.events[1]=Object.freeze({...events[1]});
+ assert.throws(()=>store.ack(2),/invalid event store retained prefix/);
+ assert.equal(store.retainedBytes,bytes);
+ assert.equal(store.retainedFloor,0);
+ assert(certifies(events,contexts));
+ assert.equal(tags.get(events[0]),11);
+ store.events[1]=events[1];
+ assert.equal(store.ack(1).acknowledged,1);
+ assert.equal(store.ack(1).acknowledged,1);
+ assert.equal(tags.has(events[0]),false);
+ assert.equal(tags.get(events[1]),12);
+ assert.equal(events[0].proof.nested[0],1);
+ assert.equal(contexts[0].context.step,1);
+ assert(!certifies([events[0]],[]));
+ assert(!certifies([],[contexts[0]]));
+ assert(certifies(events.slice(1),[...contexts.slice(1),future]));
+ assert.equal(store.discardRetained(),3);
+ assert.equal(store.acknowledged,1);
+ assert.equal(store.retainedBytes,0);
+ for(const record of events){assert(!tags.has(record));assert(!certifies([record],[]));}
+ for(const item of [...contexts,future])assert(!certifies([],[item]));
+ assert(store.ack(3).error);
+ const next=store.append({sequence:4});
+ tags.set(next,21);
+ assert(certifies([next],[]));
+ assert.equal(tags.get(next),21);
+}
 console.log('PASS_CANONICAL_EVENT_STORE ownership/immutability/budget/publish/read/ACK failure boundaries');

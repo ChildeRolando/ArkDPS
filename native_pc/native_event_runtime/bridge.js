@@ -465,6 +465,19 @@ function __arkdpsReplayOptional(role,read){
  }
  return {available:true,value:__arkdpsReplayWitness(role,read)};
 }
+// A proof is valid only for the current Begin. Release its backing packet at
+// End, even if the caller holds an expired handle. Never put these tables on
+// the externally visible replay token or wait for a weak-key GC sweep.
+let __arkdpsGraphProofs=null,__arkdpsPreparedHpObservations=null;
+const __arkdpsRetireReplay=owner=>{
+ try{if(owner.hp_io_active!==false)owner.hp_io_active=false;}
+ finally{
+  __arkdpsReplay=null;
+  __arkdpsGraphProofs=null;
+  __arkdpsPreparedHpObservations=null;
+  __arkdpsControlledFrames.delete(owner);
+ }
+};
 function __arkdpsReplayEnd(compact=false){
  if(__arkdpsReplay===null)throw new Error('no replay active');
  const owner=__arkdpsReplay;try{
@@ -484,7 +497,7 @@ function __arkdpsReplayEnd(compact=false){
 
  if(compact===true)return complete;
  return Object.freeze({complete,structural_gaps:Object.freeze([...replay.structural]),unreadable_reads:replay.unreadable});
- }finally{if(owner.hp_io_active!==false)owner.hp_io_active=false;__arkdpsReplay=null;}
+ }finally{__arkdpsRetireReplay(owner);}
 }
 // Only the native recovery owner can retire a bridge frame that escaped End.
 // The owner has already closed ingress and retired the exact native lease.
@@ -494,8 +507,7 @@ function __arkdpsAbortReplayResourceFailure(){
  if(typeof __arkdpsNativeResourceAbortAllowed!=='function'||__arkdpsNativeResourceAbortAllowed(owner===null?null:owner.ticket)!==true)return false;
  if(owner!==null){
   if(!owner.native||owner.structuralFailed||owner.queueRecoveryUnsafe===true)return false;
-  owner.hp_io_active=false;
-  __arkdpsReplay=null;
+  __arkdpsRetireReplay(owner);
  }
  return true;
 }
@@ -643,8 +655,8 @@ function __arkdpsNativeAddress(address){
 }
 // Read geometry comes from the same immutable compiled capture contract;
 // there is no independent HP read-plan registry. Values belong to this lease.
-const __arkdpsHpObservationGeometry=new WeakMap(),__arkdpsPreparedHpObservations=new WeakMap(),__arkdpsHpInteger=__integer;
-const __arkdpsHpIoInstances=new WeakSet(),__arkdpsHpGapOwner=__arkdpsReplayGap;
+const __arkdpsHpObservationGeometry=new WeakMap(),__arkdpsHpInteger=__integer;
+const __arkdpsHpGapOwner=__arkdpsReplayGap;
 function __arkdpsHpIoGap(message,native=__arkdpsReplay?.native){
  // Error path only. A source-level receiver/lifetime failure must also poison
  // the native stream, independently of whether a diagnostic is caught.
@@ -653,7 +665,10 @@ function __arkdpsHpIoGap(message,native=__arkdpsReplay?.native){
 }
 class __ArkDpsHpObservation {
  #replay;#packet;#geometry;#root;#attributes=null;#typed=false;
- constructor(replay,packet,geometry,receiver,root,typed=false){this.#typed=typed;this.#replay=replay;this.#packet=packet;this.#geometry=geometry;this.#root=root;__arkdpsHpIoInstances.add(this);Object.freeze(this);}
+ constructor(replay,packet,geometry,receiver,root,typed=false){this.#typed=typed;this.#replay=replay;this.#packet=packet;this.#geometry=geometry;this.#root=root;Object.freeze(this);}
+ static #check(value){
+  if(!value||typeof value!=='object'||!(#replay in value))__arkdpsHpIoGap('foreign HP observation receiver');
+ }
  #fail(message){return __arkdpsHpIoGap(message,this.#replay.native);}
  #active(){if(this.#replay!==__arkdpsReplay||this.#replay.hp_io_active!==true)this.#fail('HP observation lease ended');}
  #object(receiver){this.#active();let root;try{root=__arkdpsHpInteger(receiver);}catch(error){this.#fail('invalid HP observation receiver');}this.#active();if(root!==this.#root)this.#fail('HP observation receiver changed');}
@@ -673,16 +688,16 @@ class __ArkDpsHpObservation {
   }
   return field.at+1;
  }
- identity(receiver){if(!__arkdpsHpIoInstances.has(this))__arkdpsHpIoGap('foreign HP observation receiver');this.#object(receiver);const at=this.#fact('hp.identity');return [this.#packet[at],this.#packet[at+1]];}
- born(receiver){if(!__arkdpsHpIoInstances.has(this))__arkdpsHpIoGap('foreign HP observation receiver');this.#object(receiver);return this.#packet[this.#fact('hp.born')];}
- id(receiver){if(!__arkdpsHpIoInstances.has(this))__arkdpsHpIoGap('foreign HP observation receiver');this.#object(receiver);return this.#packet[this.#fact('hp.id')];}
- hp(receiver){if(!__arkdpsHpIoInstances.has(this))__arkdpsHpIoGap('foreign HP observation receiver');this.#object(receiver);return this.#packet[this.#fact('hp.before')];}
- clock(){if(!__arkdpsHpIoInstances.has(this))__arkdpsHpIoGap('foreign HP observation receiver');this.#active();const open=this.#fact('clock_open'),close=this.#fact('clock_close'),values=[this.#packet[open],this.#packet[open+1],this.#packet[close]];if(this.#geometry.names.clock_close.kinds.length>1)values.push(this.#packet[close+1]);return values;}
- closing(receiver){if(!__arkdpsHpIoInstances.has(this))__arkdpsHpIoGap('foreign HP observation receiver');this.#object(receiver);const at=this.#fact('hp.closing');return [this.#packet[at],this.#packet[at+1]];}
- trapClass(receiver){if(!__arkdpsHpIoInstances.has(this))__arkdpsHpIoGap('foreign HP observation receiver');this.#object(receiver);return __arkdpsReplayCheckpoint('body',this.#replay.record.checkpoint??0,()=>ptr(receiver).readPointer().value);}
- attributes(receiver){if(!__arkdpsHpIoInstances.has(this))__arkdpsHpIoGap('foreign HP observation receiver');this.#object(receiver);return this.#attributes??(this.#attributes=Object.freeze({}));}
- attributeCount(handle){if(!__arkdpsHpIoInstances.has(this))__arkdpsHpIoGap('foreign HP observation receiver');this.#active();if(handle!==this.#attributes||handle===null)this.#fail('foreign HP attribute observation');return this.#packet[this.#fact('attributes.count')];}
- attributeWords(handle){if(!__arkdpsHpIoInstances.has(this))__arkdpsHpIoGap('foreign HP observation receiver');this.#active();if(handle!==this.#attributes||handle===null)this.#fail('foreign HP attribute observation');const at=this.#fact('attributes.slot0');return [this.#packet[at],this.#packet[at+1],this.#packet[at+2]];}
+ identity(receiver){__ArkDpsHpObservation.#check(this);this.#object(receiver);const at=this.#fact('hp.identity');return [this.#packet[at],this.#packet[at+1]];}
+ born(receiver){__ArkDpsHpObservation.#check(this);this.#object(receiver);return this.#packet[this.#fact('hp.born')];}
+ id(receiver){__ArkDpsHpObservation.#check(this);this.#object(receiver);return this.#packet[this.#fact('hp.id')];}
+ hp(receiver){__ArkDpsHpObservation.#check(this);this.#object(receiver);return this.#packet[this.#fact('hp.before')];}
+ clock(){__ArkDpsHpObservation.#check(this);this.#active();const open=this.#fact('clock_open'),close=this.#fact('clock_close'),values=[this.#packet[open],this.#packet[open+1],this.#packet[close]];if(this.#geometry.names.clock_close.kinds.length>1)values.push(this.#packet[close+1]);return values;}
+ closing(receiver){__ArkDpsHpObservation.#check(this);this.#object(receiver);const at=this.#fact('hp.closing');return [this.#packet[at],this.#packet[at+1]];}
+ trapClass(receiver){__ArkDpsHpObservation.#check(this);this.#object(receiver);return __arkdpsReplayCheckpoint('body',this.#replay.record.checkpoint??0,()=>ptr(receiver).readPointer().value);}
+ attributes(receiver){__ArkDpsHpObservation.#check(this);this.#object(receiver);return this.#attributes??(this.#attributes=Object.freeze({}));}
+ attributeCount(handle){__ArkDpsHpObservation.#check(this);this.#active();if(handle!==this.#attributes||handle===null)this.#fail('foreign HP attribute observation');return this.#packet[this.#fact('attributes.count')];}
+ attributeWords(handle){__ArkDpsHpObservation.#check(this);this.#active();if(handle!==this.#attributes||handle===null)this.#fail('foreign HP attribute observation');const at=this.#fact('attributes.slot0');return [this.#packet[at],this.#packet[at+1],this.#packet[at+2]];}
 }
 // A public prototype supplies methods, never a native proof or constructor.
 Object.setPrototypeOf(__ArkDpsHpObservation.prototype,null);
@@ -735,7 +750,8 @@ function __arkdpsCreateHpObservation(contract,receiver,prepared){
  }
  if(!typed)try{Object.freeze(packet);}catch(error){__arkdpsReplayGap('mutable HP observation packet');}
  const io=new __ArkDpsHpObservation(replay,packet,geometry,receiver,root,typed);
- if(prepared!==undefined)__arkdpsPreparedHpObservations.set(io,{replay,contract,root});
+ if(replay!==__arkdpsReplay)__arkdpsReplayGap('HP observation lease ended');
+ if(prepared!==undefined)(__arkdpsPreparedHpObservations??=new Map()).set(io,{replay,contract,root});
  return io;
 }
 function __arkdpsOwnedHpObservation(contract,receiver){return __arkdpsCreateHpObservation(contract,receiver,undefined);}
@@ -745,7 +761,7 @@ function __arkdpsPreparedHpObservation(contract,receiver,packet){
  if(io===null)__arkdpsReplayGap('unsupported prepared HP contract');return io;
 }
 function __arkdpsIsPreparedHpObservation(io,contract,receiver){
- const state=__arkdpsPreparedHpObservations.get(io);
+ const state=__arkdpsPreparedHpObservations?.get(io);
  if(!state||state.replay!==__arkdpsReplay||state.contract!==contract)return false;
  if(receiver!==undefined){try{if(__integer(receiver)!==state.root)return false;}catch(error){return false;}}
  return true;
@@ -807,15 +823,20 @@ function __arkdpsOwnedGraphReadBatch(kind,graph,chunk){
  if(bytes===undefined)__arkdpsNativeReadFailure(__arkdpsNativeCall('__nativeOwnedStatus'));
  return new __ArkDpsOwnedBatch(bytes,geometry.chunks[chunk],1);
 }
-const __arkdpsGraphChecks=new WeakMap(),__arkdpsGraphProofs=new WeakMap();
+const __arkdpsGraphChecks=new WeakMap();
+const __arkdpsBindGraphProof=(proof,state)=>{
+ if(state.replay!==__arkdpsReplay)__arkdpsReplayGap('owned graph proof lease ended');
+ (__arkdpsGraphProofs??=new Map()).set(proof,state);
+ return proof;
+};
 function __arkdpsVerifiedGraphProof(proof,kind,graph){
- const state=__arkdpsGraphProofs.get(proof);
+ const state=__arkdpsGraphProofs?.get(proof);
  return state!==undefined&&state.format===0&&state.replay===__arkdpsReplay&&state.kind===kind&&state.graph===graph;
 }
 class __ArkDpsVerifiedGraph {
  constructor(){Object.freeze(this);}
  slot(index){
-  const state=__arkdpsGraphProofs.get(this);
+  const state=__arkdpsGraphProofs?.get(this);
   if(!state||state.format!==0||state.replay!==__arkdpsReplay)__arkdpsReplayGap('owned graph proof lease ended');
   const projected=state.geometry.indices[index];
   if(!Number.isInteger(index)||index<0||projected===undefined||projected<0)__arkdpsReplayGap('unprojected owned graph field');
@@ -861,7 +882,7 @@ function __arkdpsOwnedGraphCheck(kind,graph){
  const bytes=__arkdpsNativeCall('__nativeOwnedGraphCheck',kind,geometry.revision,geometry.mode);
  if(bytes===undefined)return __arkdpsGraphReadFailure(kind,geometry,replay);
  const batch=new __ArkDpsOwnedBatch(bytes,geometry,1);
- const proof=new __ArkDpsVerifiedGraph();__arkdpsGraphProofs.set(proof,{format:0,replay,kind,graph,geometry,batch});return proof;
+ return __arkdpsBindGraphProof(new __ArkDpsVerifiedGraph(),{format:0,replay,kind,graph,geometry,batch});
 }
 // A primitive projection certifies the same complete GraphCheck; it is not a
 // separately registered read plan. Only the successful native factory mints it.
@@ -869,20 +890,20 @@ const __arkdpsPrimitiveGeometry=new WeakMap();
 class __ArkDpsGraphPrimitives {
  constructor(){Object.freeze(this);}
  values(index){
-  const state=__arkdpsGraphProofs.get(this);
+  const state=__arkdpsGraphProofs?.get(this);
   if(!state||state.format!==1||state.replay!==__arkdpsReplay)__arkdpsReplayGap('owned primitive graph lease ended');
   const offset=state.flat.offsets[index];
   if(!Number.isInteger(index)||index<0||offset===undefined||offset<0)__arkdpsReplayGap('unprojected primitive graph field');
   return Object.freeze(state.flat.packet.slice(offset,offset+state.geometry.codecs[index].length));
  }
  flat(){
-  const state=__arkdpsGraphProofs.get(this);
+  const state=__arkdpsGraphProofs?.get(this);
   if(!state||state.format!==1||state.replay!==__arkdpsReplay)__arkdpsReplayGap('owned primitive graph lease ended');
   return state.flat;
  }
 }
 function __arkdpsVerifiedGraphPrimitives(io,kind,graph){
- const state=__arkdpsGraphProofs.get(io);
+ const state=__arkdpsGraphProofs?.get(io);
  return state!==undefined&&state.format===1&&state.replay===__arkdpsReplay&&state.kind===kind&&state.graph===graph;
 }
 function __arkdpsOwnedGraphPrimitives(kind,graph){
@@ -938,7 +959,7 @@ function __arkdpsOwnedGraphPrimitives(kind,graph){
   Object.freeze(packet);
  }
  const flat=Object.freeze({packet,offsets:geometry.offsets});
- const io=new __ArkDpsGraphPrimitives();__arkdpsGraphProofs.set(io,{format:1,replay,kind,graph,geometry,flat});return io;
+ return __arkdpsBindGraphProof(new __ArkDpsGraphPrimitives(),{format:1,replay,kind,graph,geometry,flat});
 }
 function __arkdpsOwnedSourceReference(modifier,klass,includeHit=false){
  const replay=__arkdpsReplay;
@@ -1117,31 +1138,35 @@ class NativePointer {
 function ptr(value){return value instanceof NativePointer?value:new NativePointer(value);}
 // The engine passes an owned copy of every integer argument slot. Preserve
 // dense-array behavior, but build a pointer only when its value is inspected.
-const __deferredArgument=Symbol(),__argumentViews=new WeakMap(),__argumentMasks=new WeakMap();
-function __materializeArgument(array,key){
- const index=Number(key);
- if((__argumentMasks.get(array)&(1<<index))===0)__arkdpsReplayGap('uncaptured native argument '+index,undefined,18);
- const pointer=new NativePointer(__argumentViews.get(array).getBigUint64(Number(key)*8,true));
- array[key]=pointer;
- return pointer;
-}
-const __argumentHandler={
+const __deferredArgument=Symbol();
+// The Proxy owns its view. Escaped argument arrays keep their own immutable
+// input bytes and mask, independent of later dispatches.
+class __ArkDpsArgumentHandler {
+ #view;#mask;
+ constructor(view,mask){this.#view=view;this.#mask=mask;}
+ #materialize(array,key){
+  const index=Number(key);
+  if((this.#mask&(1<<index))===0)__arkdpsReplayGap('uncaptured native argument '+index,undefined,18);
+  const pointer=new NativePointer(this.#view.getBigUint64(index*8,true));
+  array[key]=pointer;
+  return pointer;
+ }
  get(array,key,receiver){
   const value=Reflect.get(array,key,receiver);
-  return value===__deferredArgument?__materializeArgument(array,key):value;
- },
+  return value===__deferredArgument?this.#materialize(array,key):value;
+ }
  getOwnPropertyDescriptor(array,key){
   const descriptor=Reflect.getOwnPropertyDescriptor(array,key);
-  if(descriptor?.value===__deferredArgument)descriptor.value=__materializeArgument(array,key);
+  if(descriptor?.value===__deferredArgument)descriptor.value=this.#materialize(array,key);
   return descriptor;
- },
+ }
  defineProperty(array,key,descriptor){
   if(descriptor.writable===false&&!Object.hasOwn(descriptor,'value')&&
      Reflect.getOwnPropertyDescriptor(array,key)?.value===__deferredArgument)
-   __materializeArgument(array,key);
+   this.#materialize(array,key);
   return Reflect.defineProperty(array,key,descriptor);
  }
-};
+}
 function __arkdpsArguments(bytes,mask=null){
  if(!(bytes instanceof ArrayBuffer)||bytes.byteLength%8!==0||bytes.byteLength>128)__arkdpsReplayGap('invalid native argument bytes');
  const count=bytes.byteLength/8,allowed=(1<<count)-1;
@@ -1155,8 +1180,7 @@ function __arkdpsArguments(bytes,mask=null){
   return args;
  }
  const args=Array(count).fill(__deferredArgument);
- __argumentViews.set(args,view);__argumentMasks.set(args,mask);
- return new Proxy(args,__argumentHandler);
+ return new Proxy(args,new __ArkDpsArgumentHandler(view,mask));
 }
 const Memory={alloc(size){if(__arkdpsReplay!==null)__arkdpsReplayGap('native allocation during replay');return ptr(__alloc(size));}};
 function __module(name){

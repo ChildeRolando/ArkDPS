@@ -6,6 +6,15 @@ function finiteProbeItem(_key,item){
 }
 // Charge normalized JSON conservatively in both the event store and publication journal.
 function probeRetentionBytes(text){return text.length*3;}
+// This traversal owns no per-item state. A self-referential local function
+// would leave one cycle per record for the VM to collect after ACK.
+function freezeOwnedProbeValue(item){
+ if(item&&typeof item==='object'){
+  for(const child of Object.values(item))freezeOwnedProbeValue(child);
+  Object.freeze(item);
+ }
+ return item;
+}
 function ownProbeValue(value,rawValues=null){
  const isRaw=rawValues&&JSON.isRawJSON;
  let raw=false;
@@ -15,15 +24,17 @@ function ownProbeValue(value,rawValues=null){
  }:finiteProbeItem);
  if(typeof text!=='string')throw Error('invalid normalized value');
  const owned=JSON.parse(text);
- const freeze=item=>{if(item&&typeof item==='object'){for(const child of Object.values(item))freeze(child);Object.freeze(item);}return item;};
  // JSON.rawJSON can expand on reserialization (1e20 becomes 21 digits).
  // Keep the original retention charge but size such pages exactly.
  if(raw)rawValues.add(owned);
- return {value:freeze(owned),bytes:probeRetentionBytes(text)};
+ return {value:freezeOwnedProbeValue(owned),bytes:probeRetentionBytes(text)};
 }
 class ArkdpsEventCapacityError extends Error {}
 class ArkdpsEventStore {
  #acknowledged=0;#floor=0;#readThrough=0;#bytes=0;#costs=new WeakMap();#view;
+ // Queue-local provenance is never part of the serialized item or reader view.
+ #retainedTags=new WeakMap();
+ get retainedTags(){return this.#retainedTags;}
  static #viewCosts=new WeakMap();
  static #rawValues=typeof JSON.isRawJSON==='function'?new WeakSet():null;
  // Only a real view can use the costs of its own frozen JSON values. Each
@@ -96,6 +107,21 @@ class ArkdpsEventStore {
   if(!Number.isSafeInteger(through)||through<this.#floor||through>this.sequence)throw Error('event store served range unavailable');
   this.#readThrough=Math.max(this.#readThrough,through);
  }
+ // Forget proof of the size and scope only after validating the entire
+ // prefix. Old snapshots stay frozen, but cannot certify a later page.
+ #releasePrefix(eventCount,contextCount){
+  for(let i=0;i<eventCount;i++){
+   const event=this.events[i];
+   this.#retainedTags.delete(event);
+   this.#costs.delete(event);
+   ArkdpsEventStore.#rawValues?.delete(event);
+  }
+  for(let i=0;i<contextCount;i++){
+   const item=this.contexts[i];
+   this.#costs.delete(item);
+   ArkdpsEventStore.#rawValues?.delete(item);
+  }
+ }
  ack(through){
   if(!Number.isSafeInteger(through)||through<0||through>this.#readThrough)
    return {acknowledged:this.#acknowledged,error:'event acknowledgement exceeds the read watermark'};
@@ -108,6 +134,7 @@ class ArkdpsEventStore {
   for(let i=0;i<count;i++)released+=this.#costs.get(this.contexts[i]);
   if(!Number.isSafeInteger(released)||released<0||released>this.#bytes)throw Error('invalid event store retained prefix');
   // Validate before committing, and do not allocate removed-prefix arrays.
+  this.#releasePrefix(countEvents,count);
   this.events.copyWithin(0,countEvents);this.events.length-=countEvents;
   this.contexts.copyWithin(0,count);this.contexts.length-=count;
   this.#bytes-=released;
@@ -115,6 +142,7 @@ class ArkdpsEventStore {
  }
  discardRetained(){
   // Keep the business sequence monotonic, with no ACK for discarded records.
+  this.#releasePrefix(this.events.length,this.contexts.length);
   this.#floor=this.sequence;
   this.#readThrough=this.#floor;
   this.events.length=0;this.contexts.length=0;this.#bytes=0;
