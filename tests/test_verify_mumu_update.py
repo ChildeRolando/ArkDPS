@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +11,24 @@ from test_battle_history import record
 HEAD = '7' * 40
 VERSION = '2.8.01'
 STAGE = 'Obt/Weekly/level_weekly_killcost_5'
+
+
+def test_ark49_static_evidence_does_not_credit_pc_or_historical_runs():
+    from acceptance import prepare_ark41
+    from acceptance.local_runtime import ark41_offline, serve
+
+    path = Path(__file__).resolve().parents[1] / 'acceptance/local_runtime/evidence/ark49-android-maa-20261215.json'
+    report = json.loads(path.read_bytes())
+    empty = ark41_offline.aggregate([])
+    assert {key: report[key] for key in empty} == empty
+    assert report['exit_code'] != 0 and report['decision'] == 'no_go' and not report['go_configurations']
+    assert report['candidate']['head'] == prepare_ark41.NEXT_BATTLE_CANDIDATE['head']
+    assert report['candidate']['archive_sha256'] == prepare_ark41.NEXT_BATTLE_CANDIDATE['sha256']
+    assert report['server']['archive_sha256'] == serve.SERVER_ZIP_SHA
+    assert report['server']['android']['clientVersion'] == report['official']['reference_version']
+    assert report['server']['android']['resVersion'] != report['official']['version_id']
+    assert report['historical']['head'] != report['candidate']['head']
+    assert report['historical']['ended'] is False
 
 
 @pytest.fixture
@@ -82,6 +101,16 @@ def test_nonzero_published_baseline_verifies_birth_native_damage_and_saved_victo
     assert result['character_birth_sequences'] == [11]
     assert result['positive_attributed_damage_sources'] == ['char_smoke']
     assert result['native_counter_checks'] == 10 and result['native_from_zero_verified'] is False
+
+
+@pytest.mark.parametrize('kind', ['drain', 'lifecycle_observation'])
+def test_victory_cannot_hide_an_event_beyond_the_final_publication(tmp_path, smoke, kind):
+    write, journal, events, _ = smoke
+    tail = {'events': [dict(events[-1], sequence=13, frame=12, game_time=12)]}
+    journal.insert(7, (kind, tail if kind == 'drain' else {'events': {'drain': tail}}))
+    write()
+    with pytest.raises(ValueError, match='final watermark'):
+        verify_smoke(tmp_path)
 
 
 @pytest.mark.parametrize(('fault', 'message'), [

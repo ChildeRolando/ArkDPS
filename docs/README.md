@@ -46,7 +46,7 @@
 - [累计恢复与召唤归属补充实验](recovery-validation.md) — 设备端观察器、并发召唤、技能配置纠错。
 - [OF-2 只读采集实机测试站位](of2-test-plan.md) — OF-2 路线、时序与具体站位。
 - [重连后的历史数据](reconnect-research.md) — 已知证据与未决能力。
-- [MAA 实验作业目录](../acceptance/maa/README.md) — 可执行作业、回调和失败记录。
+- [MAA 实验作业目录](../acceptance/maa/README.md) — ARK-49 官服 Android 2.8.01 的资源与实例缺口、OF-2 复核、历史作业及回调。
 
 ## 调研与对标
 

@@ -54,6 +54,67 @@ def test_missing_raw_event_fails_reconciliation(tmp_path):
         module.verify(tmp_path)
 
 
+@pytest.mark.parametrize('fault', ['cut_before_tail', 'same_count_stale_tail', 'missing_count',
+                                   'wrong_count', 'missing_last_sample', 'metadata_only', 'boolean_clock'])
+def test_maa_capture_cannot_report_a_shortened_or_unknown_window_as_complete(tmp_path, fault):
+    records, path = evidence(tmp_path)
+    last = deepcopy(records[-1])
+    last['data'].update(frame=3, game_time=2, event_status='finished')
+    summary = dict(head='candidate', error=None, maa_job_sha256='a' * 64,
+                   samples=3, last_sample=deepcopy(last['data']))
+    records.append(last)
+    if fault == 'cut_before_tail':
+        records.pop()
+    elif fault == 'same_count_stale_tail':
+        records[-1] = records[-2]
+    elif fault == 'missing_count':
+        del summary['samples']
+    elif fault == 'wrong_count':
+        summary['samples'] += 1
+    elif fault == 'missing_last_sample':
+        del summary['last_sample']
+    elif fault == 'metadata_only':
+        records.insert(0, {'kind': 'metadata', 'data': {'maa_job_sha256': summary.pop('maa_job_sha256')}})
+        records.pop()
+    else:
+        summary['last_sample']['game_time'] = True
+        last['data']['game_time'] = 1
+    (tmp_path / 'summary.json').write_text(json.dumps(summary), encoding='utf-8')
+    path.write_text('\n'.join(map(json.dumps, records)), encoding='utf-8')
+    with pytest.raises(ValueError, match='MAA publications differ'):
+        module.verify(tmp_path)
+    diagnostic = module.verify(tmp_path, allow_incomplete=True)
+    assert diagnostic['complete'] is False and 'MAA publications differ' in diagnostic['capture_error']
+
+
+@pytest.mark.parametrize('gap', [{'event_status': 'unknown'}, {'session': 'other'}])
+def test_maa_prefix_diagnostic_stops_at_first_unreliable_publication(tmp_path, gap):
+    records, path = evidence(tmp_path)
+    tail = deepcopy(records[-1])
+    tail['data'].update(frame=3, game_time=2, event_status='finished')
+    records[-1]['data']['event_watermark']['sequence'] = 1
+    bad = deepcopy(records[-1])
+    bad['data'].update(gap)
+    records.extend([bad, tail])
+    summary = dict(head='candidate', error=None, maa_job_sha256='a' * 64,
+                   samples=4, last_sample=tail['data'])
+    (tmp_path / 'summary.json').write_text(json.dumps(summary), encoding='utf-8')
+    path.write_text('\n'.join(map(json.dumps, records)), encoding='utf-8')
+    with pytest.raises(ValueError, match='reliable event session'):
+        module.verify(tmp_path)
+    diagnostic = module.verify(tmp_path, allow_incomplete=True)
+    assert diagnostic['complete'] is False and diagnostic['final_sequence'] == 1
+
+
+def test_maa_recording_window_still_reconciles_when_bound_to_summary(tmp_path):
+    records, _ = evidence(tmp_path)
+    summary = dict(head='candidate', error=None, maa_job_sha256='a' * 64,
+                   samples=2, last_sample=records[-1]['data'])
+    (tmp_path / 'summary.json').write_text(json.dumps(summary), encoding='utf-8')
+    result = module.verify(tmp_path)
+    assert result['complete'] and result['verification_scope'] == 'single_capture_published_counter_window'
+
+
 def test_friendly_damage_is_retained_but_not_compared_as_outgoing_counter_damage(tmp_path):
     records, path = evidence(tmp_path)
     first, last = records[0]['data'], records[2]['data']

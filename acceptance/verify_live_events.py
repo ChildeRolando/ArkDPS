@@ -1641,6 +1641,27 @@ def pc_source_completeness(directory, records, summary, *, native_session=None):
                 partial_reasons=capture.partial_reasons)
 
 
+def _maa_window(summary, records, publications):
+    """Return the reliable Copilot prefix and any reason it cannot count as a complete window."""
+    if summary.get('platform') == 'native_pc':
+        return publications, None
+    # MuMu CLI captures can omit platform. Either copy of the job marker
+    # identifies a Copilot capture if the other record has been truncated.
+    if 'maa_job_sha256' not in summary and not any(
+            row['kind'] == 'metadata' and 'maa_job_sha256' in row['data'] for row in records):
+        return publications, None
+    for index, sample in enumerate(publications):
+        if (sample.get('event_status') not in ('recording', 'finished')
+                or sample.get('session') != publications[0].get('session')):
+            # Never join two sides of an unknown interval in prefix diagnostics.
+            return publications[:index], 'MAA capture does not have one reliable event session'
+    if (type(summary.get('samples')) is not int or summary['samples'] != len(publications)
+            or not publications or json.dumps(summary.get('last_sample'), sort_keys=True, allow_nan=False)
+            != json.dumps(publications[-1], sort_keys=True, allow_nan=False)):
+        return publications, 'MAA publications differ from the capture summary'
+    return publications, None
+
+
 def verify(directory, *, source_owners=(), require_partial=False, require_zero=False,
            allow_incomplete=False, pc_settlements=False, pc_mechanisms=(), native_session=None,
            pc_f32_counters=False, pc_f32_source_domain=None):
@@ -1669,7 +1690,12 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
             if record['kind'] == 'published' and record['data'].get('native_session')}) > 1:
         raise ValueError('multiple native battles require an explicit native session selector')
     publications = [record['data'] for record in records if record['kind'] == 'published']
-    failed_run = bool(summary.get('error')) or not publications or publications[-1]['event_status'] not in ('recording', 'finished')
+    publications, window_error = _maa_window(summary, records, publications)
+    if window_error and not allow_incomplete:
+        raise ValueError(window_error)
+    capture_error = summary.get('error') or window_error
+    failed_run = (bool(capture_error) or not publications
+                  or publications[-1].get('event_status') not in ('recording', 'finished'))
     if failed_run and allow_incomplete:
         publications = [sample for sample in publications if sample['event_status'] in ('recording', 'finished')]
     if not publications or publications[0]['frame'] == publications[-1]['frame']:
@@ -1886,7 +1912,7 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
     if require_zero and not zeros:
         raise ValueError('no zero-absorption callback was observed')
     result = {'head': summary['head'], 'session': last['session'],
-            'complete': bool(complete), 'capture_error': summary.get('error'),
+            'complete': bool(complete), 'capture_error': capture_error,
             'verification_scope': 'single_capture_published_counter_window',
             'pc_settlement_mechanisms_verified': pc_settlements,
             'coverage_start': first['game_time'],
