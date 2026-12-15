@@ -6288,5 +6288,71 @@
     "limitations": [
       "The supervised receipts and ledger establish unattended execution. The audit verifies recorded ACKs only. Normal settlement, lossless exit, fully offline cold start and the causes of the SDK and startup failures remain unverified."
     ]
+  },
+  "review_sk5_probe_and_connection_identity": {
+    "findings": [
+      "R61",
+      "R62"
+    ],
+    "reviewed_head": "cfead134fad2789c481b9848771140d013c0ed32",
+    "scope": "Offline review of the retained CN PC 2.8.01 SK-5 sandbox series 168dc1c0 and six historical attempts. No new client run.",
+    "repair": [
+      "Use the frozen release manifest digest for each candidate. Verify all four script files against that manifest while assembling their immutable bytes. Compare the complete observer source record, including normalized and assembled hashes and the submitted hash for the CN build without optional prefixes. Check before the first command and again for each selected session.",
+      "Require one error-free, compatible, ready connection. Bind its integer PID and creation time to the outer connection, host and READY. Check the Windows game directory, three build fingerprints and recorded connection environment against the client and post-connection receipts."
+    ],
+    "regression_owners": [
+      "tests/test_sk5_data_audit.py",
+      "tests/test_ark41_offline.py",
+      "tests/test_bound_battle_audit.py"
+    ],
+    "verification": {
+      "environment": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py -k 'probe_identity or connection_diagnostics or native_first_frozen_readiness or retained_source_must_use or existing_source_verifier or build_is_checked'",
+      "sensitivity": "Of 133 tests selected with -k 'probe_identity or connection_diagnostics', 125 failed and 8 passed against cfead134 in memory, adapting only the positional stream arguments. Removing the observer identity comparison and connection_ok check in memory on the repair produced 51 failures and 82 passes.",
+      "fixture_correction": "An intermediate missing-provider case raised KeyError in the fixture. The independent bootstrap receipt now keeps its own provider when the observer field is removed.",
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_sk5_controller_identity.py tests/test_sk5_native_first_audit.py tests/test_sdk_exit_policy.py tests/test_ark41_offline.py tests/test_sk5_data_audit.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_bound_battle_audit.py tests/test_no_legacy_tk.py tests/test_battle_lifecycle.py tests/test_collection_session.py tests/test_lifecycle_full_cycle_panel.py tests/test_lifecycle_quality_isolation.py tests/test_next_native_battle_start.py tests/test_battle_history.py tests/test_lifecycle_events.py tests/test_multiplayer_integration.py tests/test_desktop_refresh_budget.py tests/test_event_retry.py tests/test_event_window_recovery.py tests/test_autochess_scope_end.py tests/test_desktop_native_autochess_projection.py tests/test_multiplayer_projection_snapshot.py tests/test_native_pc_repeated_battle_start.py tests/test_native_sampling_acquisition.py tests/test_native_pc_frida_probe.py tests/test_native_hook_portable.py::test_retained_inventory_is_exact_and_never_changes_runtime_admission tests/test_native_transport_recovery.py::test_large_range_is_paged_against_same_publication_without_ack tests/test_native_transport_recovery.py::test_second_battle_must_keep_the_same_origin_on_both_halves_of_a_split_response tests/test_deployment_lifecycle.py tests/test_capture_replay_diagnostics.py tests/test_settlement_failure_samples.py tests/test_settlement_snapshot.py tests/test_event_probe_source.py tests/test_compare_pc_live_probes.py",
+      "memory_controls": {
+        "method": "Use coexistence.main and the original request with equal-length capture.jsonl substitutions via Path.open in memory. One change per journal, in b25769c1, 48f80def, de3ab1de order. Verify original journal bytes after each group.",
+        "line_4_probe_source": [
+          "Change one hex digit of adapter_sha256, runtime_sha256 or submitted_sha256 respectively.",
+          "Use the adapter_sha256, assembled_sha256 or submitted_sha256 from rc.58 run 6ed3d5c4 respectively."
+        ],
+        "line_2_diagnostics": [
+          "Increment process_pid, increment process_created_filetime by one tick or set connection_ok false respectively.",
+          "Set status to error, version_status to incompatible or native_game_root to a different directory respectively.",
+          "Replace diagnostics with the earlier process record from 6ed3d5c4 in each journal."
+        ],
+        "baseline": "All five groups returned 0 with six rounds and three warnings per group.",
+        "repaired": "All five groups returned 1. Six wrong_production_payload and nine invalid_connection_diagnostics refusals. No per-round results or warnings.",
+        "prior": "The 15 R59 and R60 controls in review_sk5_readiness_and_capture_configuration remained rejected. Four invalid_observer_ready, eight event_diagnostic and three capture_boundary refusals."
+      },
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <fresh canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "91817d107b783dbf3b560f6ad72aca3e06569728378042f076ed37b1b9400141",
+        "comparison": "Only the three modified tool digests differ from cfead134. Rechecked 84 sealed files, 57 audit inputs, 1,244 publications, six recorded terminal ACKs and archive readbacks, and both earlier failure indexes covering seven failed attempts."
+      },
+      "supervisor_series": "live_series_168dc1c0.verification.live_record_command and python -I -B -X utf8 check_actor.py returned 0. Only the original three supervised starts count.",
+      "compatibility": "All six live_series_168dc1c0.verification.retained_original_cases matched their original exit codes, statuses and reasons. Two passed with warnings and four were refused.",
+      "focused": "171 passed.",
+      "regression": "4635 passed with zero skips."
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "File and receipt consistency cannot independently prove runtime execution or ACK transport. Unattended starts rely on the supervised ledger. Normal settlement, lossless exit, fully offline cold start and the causes of earlier startup and SDK failures remain unverified."
+    ]
   }
 }

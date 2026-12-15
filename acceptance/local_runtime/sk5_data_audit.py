@@ -15,10 +15,10 @@ from decimal import Decimal
 import math
 import re
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from uuid import UUID
 
-from acceptance.prepare_ark41 import RC58_CANDIDATE, sk5_candidate
+from acceptance.prepare_ark41 import RC58_CANDIDATE, archived_probe, sk5_candidate
 from acceptance.compare_pc_live_probes import (
     _same, _verify_terminal, _verify_terminal_archive, _verify_terminal_response, _verify_terminal_tail,
 )
@@ -26,9 +26,11 @@ from battle_lifecycle import BattleRuntime
 from capture_battles import replay_journal
 from damage_settlement import DamageSettlement
 from deployment_lifecycle import lifecycle_proof
-from event_probe import NATIVE_PC_CONTRACT, _native_pc_mark_binding_valid, verified_native_battle_start
+from event_probe import (NATIVE_PC_CONTRACT, _native_pc_mark_binding_valid, native_pc_event_source,
+                         verified_native_battle_start)
 from event_stream import baseline_barrier
 from native_pc.native_hook_source import NativeHookEventProbe
+from native_pc.probe_native_pc import PC_2801_BUILD_ID, PC_2801_FILES
 
 HEAD = RC58_CANDIDATE["head"]
 SCENARIO = "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7"
@@ -490,10 +492,48 @@ def advance_event_clock(previous, point):
     return frame, when
 
 
-def production_source(source, pin):
-    return (isinstance(source, dict) and source.get("provider") == "arkdps-native-hooks"
-            and source.get("frida_required") is False
-            and source.get("dll_sha256") == pin["members_sha256"][PRODUCTION_DLL])
+def production_source(directory, pin):
+    """Both frozen SK-5 packages use the CN build layout without any optional source prefixes."""
+    try:
+        assembled = archived_probe(directory / "coexistence/candidate/ArkDPS", pin)
+        submitted = native_pc_event_source(assembled.source, PC_2801_BUILD_ID)
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
+        raise Refused("wrong_production_payload") from error
+    return dict(assembled.audit(), provider="arkdps-native-hooks", protocol=1, frida_required=False,
+                experimental=False, live_acceptance="not_verified_for_this_run",
+                submitted_sha256=digest(submitted.encode("utf-8")),
+                dll_sha256=pin["members_sha256"][PRODUCTION_DLL])
+
+
+def check_connection(connected, ready, summary, root):
+    """Match the single reported connection to the host and both post-connection receipts."""
+    identity = [root["pid"], root["birth_filetime"]]
+    require(all(type(part) is int for part in identity)
+            and all(_same(row.get("pid"), identity[0]) and _same(row.get("process_instance"), identity)
+                    for row in (connected, ready)), "wrong_ready_identity")
+    reason = "invalid_connection_diagnostics"
+    diag = connected.get("diagnostics")
+    require(isinstance(diag, dict) and diag.get("connection_ok") is True
+            and diag.get("status") == "ready_unique" and diag.get("version_status") == "compatible"
+            and diag.get("platform") == "native_pc" and diag.get("error") == ""
+            and "code" in diag and diag["code"] is None
+            and _same([diag.get("process_pid"), diag.get("process_created_filetime")], identity), reason)
+    # Compare Windows names lexically. Never resolve a path supplied by the journal on the host.
+    game = PureWindowsPath(root["image"]).parent
+    require(game.is_absolute() and all(
+        isinstance(row.get("native_game_root"), str) and PureWindowsPath(row["native_game_root"]) == game
+        for row in (diag, ready, summary)), reason)
+    build = PC_2801_BUILD_ID
+    require(diag.get("version_actual") == diag.get("version_expected") == build
+            and ready.get("game_version") == summary.get("game_version") == build, reason)
+    files = [dict(file=name, sha256=sha, sha256_matches=True) for name, sha in PC_2801_FILES.items()]
+    expected_build = dict(known_build=True, amd64=True, source_build=build, files=files)
+    require(_same(diag.get("details"), dict(fixed_module_bytes_match=True, build=expected_build)), reason)
+    env = connected.get("environment")
+    require(isinstance(env, dict) and env.get("platform") == "native_pc"
+            and env.get("game_client_version") == env.get("game_client_expected") == build
+            and env.get("version_status") == "compatible"
+            and all(_same(row["log_header"].get("environment"), env) for row in (ready, summary)), reason)
 
 
 def pinned_capture(record, pin):
@@ -538,19 +578,22 @@ def mitigation_ready(point):
             and diagnostics.get("factory_error") is None)
 
 
-def check_native_readiness(seen, ready, root, pin):
-    """The frozen controller must already have a ready production observer for this process."""
-    require(list(seen) == ["metadata", "connected", "observer_ready", "native_pc_bootstrap"],
-            "missing_native_readiness")
+def check_native_readiness(seen, ready, root, pin, expected_probe, *, native_first):
+    """Both startup orders need the pinned observer. Only native-first freezes a bootstrap lease."""
+    if native_first:
+        require(list(seen) == ["metadata", "connected", "observer_ready", "native_pc_bootstrap"],
+                "missing_native_readiness")
+    require("connected" in seen, "connection_outside_boundary")
+    observer = seen.get("observer_ready")
+    require(isinstance(observer, dict) and isinstance(expected_probe, dict)
+            and expected_probe.get("dll_sha256") == pin["members_sha256"][PRODUCTION_DLL]
+            and _same(observer.get("probe_source"), expected_probe), "wrong_production_payload")
+    if not native_first:
+        return None
     identity = [root["pid"], root["birth_filetime"]]
-    require(all(_same(row.get("pid"), identity[0]) and _same(row.get("process_instance"), identity)
-                for row in (seen["connected"], ready))
-            and ready.get("head") == pin["head"] and ready.get("native_pc_event_backend") == "native"
+    require(ready.get("head") == pin["head"] and ready.get("native_pc_event_backend") == "native"
             and ready.get("status") == "observer_ready" and ready.get("event_status") == "ready"
             and ready["event_error"] is None, "wrong_ready_identity")
-    observer = seen["observer_ready"]
-    source = observer.get("probe_source")
-    require(production_source(source, pin), "wrong_production_payload")
     ready_fields = ("enemy_entry_ready", "source_character_uid_ready", "skill_ready", "skill_cast_state_ready",
                     "mitigation_no_event_ready", "mitigation_factory_ready")
     error_fields = ("enemy_entry_error", "source_character_uid_error", "skill_finish_error", "skill_cast_state_error",
@@ -561,13 +604,14 @@ def check_native_readiness(seen, ready, root, pin):
     boot = seen["native_pc_bootstrap"]
     lease = boot.get("lease")
     require(boot.get("status") == "ready" and boot["error"] is None and boot["code"] is None
-            and boot.get("provider") == source["provider"] and boot.get("frida_required") is False
+            and boot.get("provider") == expected_probe["provider"] and boot.get("frida_required") is False
             and boot.get("cancelled") is False and boot.get("material_ready") is True
             and type(boot.get("ready_generation")) is int and boot["ready_generation"] > 0
             and type(boot.get("active_observers")) is int and boot["active_observers"] > 0
             and isinstance(lease, dict) and _same([lease.get("pid"), lease.get("created")], identity)
             and isinstance(lease.get("source_build"), str) and lease["source_build"],
             "invalid_native_bootstrap")
+    require(lease["source_build"] == PC_2801_BUILD_ID, "wrong_source_build")
     return lease["source_build"]
 
 
@@ -740,7 +784,7 @@ def check_last_sample(line, archive, sample):
             and _same(last, dict(sample, observed_at=last["observed_at"])), "invalid_terminal_archive")
 
 
-def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, profile="rc58",
+def check_stream(raw, controller, root, summary, histories, timeline, expected_probe, exit_ns, profile="rc58",
                  *, native_ready_ns=None, replay_seed=SCENARIO_SEED):
     """Reconcile complete JSON lines, every drain, and every published revision."""
     hits, leaves = controller["rounds"], controller["sandbox_leaves"]
@@ -769,10 +813,10 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     feed = pending_sample = pending_roster = None
     pending_refresh = False
     source_build = None
-    markers = {"metadata", "connected", "lifecycle_summary", "stopped", "coverage_closed"}
+    markers = {"metadata", "connected", "observer_ready", "lifecycle_summary", "stopped", "coverage_closed"}
     errors = {"failure", "error", "history_save_error", "archive_error"}
     if native_ready_ns is not None:
-        markers.update(("observer_ready", "native_pc_bootstrap"))
+        markers.add("native_pc_bootstrap")
         errors.update(("observer_error", "native_pc_bootstrap_error"))
     seen = {}
     offset, last_wall, event_seq, last_lifecycle, samples = 0, 0, 0, 0, 0
@@ -799,10 +843,12 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             prefix = command["boundary"]
             require(prefix["sessions"] == prefix["battles"] == published_scopes, "controller_boundary")
             require(last_wall <= ns_to_seconds(command["started_ns"]), "capture_after_command")
-            if start == first_boundary and native_ready_ns is not None:
+            if start == first_boundary:
                 source_build = check_native_readiness(
-                    seen, controller["arkpie_ready"], root, sk5_candidate(profile))
-                require(native_ready_ns <= command["started_ns"], "ready_after_command")
+                    seen, controller["arkpie_ready"], root, sk5_candidate(profile), expected_probe,
+                    native_first=native_ready_ns is not None)
+                if native_ready_ns is not None:
+                    require(native_ready_ns <= command["started_ns"], "ready_after_command")
         # Adjacent 100 ns ticks can share a float, including after the last command.
         msg = decode(line, exact_clocks=True)
         kind, x, wall = msg["kind"], msg["data"], msg["wall"]
@@ -824,6 +870,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
         # The controller waits for READY, freezes the journal, then starts replay.
         if kind == "connected":
             require(offset <= first_boundary, "connection_outside_boundary")
+            check_connection(x, controller["arkpie_ready"], summary, root)
         if native_ready_ns is not None and kind == "observer_game_init_ready":
             require(isinstance(x, dict) and type(x.get("pid")) is int and x["pid"] == root["pid"],
                     "wrong_ready_identity")
@@ -1164,7 +1211,8 @@ def _audit(key, run_dir=None, run_root=None, profile="rc58"):
     if co.get("preload_order") == "native-first":
         ready_ns = (d / cap / "READY.json").stat().st_mtime_ns
         require(ns_to_seconds(ready_ns) >= summary["started_at"], "ready_before_capture")
-    rounds = check_stream(raw, control, root, summary, archives, timeline, exit_ns, profile,
+    expected_probe = production_source(d, pin)
+    rounds = check_stream(raw, control, root, summary, archives, timeline, expected_probe, exit_ns, profile,
                           native_ready_ns=ready_ns, replay_seed=seed)
     # Reopen after close. The stamps and recorded history_saved events must both
     # precede client shutdown. This does not assert persistence after power loss.

@@ -7,7 +7,7 @@ import re
 from uuid import UUID
 
 from acceptance import prepare_ark41 as preparation
-from acceptance.compare_pc_live_probes import read_capture
+from acceptance.compare_pc_live_probes import _same, read_capture
 from event_probe import verified_native_battle_start
 from . import sdk_exit_policy as exits
 from . import sk5_data_audit as data
@@ -88,6 +88,7 @@ def producer_start_evidence(directory, source, hit):
 def guarded_sources(directory, controller, profile='rc58'):
     """Reuse the production journal verifier without promoting its partial coverage."""
     pin = preparation.sk5_candidate(profile)
+    expected = data.production_source(directory, pin)
     reports = []
     for hit in controller['rounds']:
         try:
@@ -98,9 +99,8 @@ def guarded_sources(directory, controller, profile='rc58'):
         exits.require(source.terminal and set(source.partial_reasons) <= {'late_or_nonzero_baseline'},
                       'guarded_source_incomplete')
         manifest = source.manifest
-        submitted = manifest['observed_probe_sources']
-        exits.require(manifest['head'] == pin['head'] and submitted and all(
-            data.production_source(item, pin) for item in submitted), 'wrong_production_payload')
+        exits.require(manifest['head'] == pin['head'] and _same(manifest['observed_probe_sources'], [expected]),
+                      'wrong_production_payload')
         producer = producer_start_evidence(directory, source, hit)
         reports.append({
             'round': hit['round'], 'native_session': hit['native_session'],

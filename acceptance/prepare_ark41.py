@@ -212,6 +212,24 @@ def verify_members(files, pin):
         require_digest(expected, files.get(name), f'{pin["archive"]}:{name}')
 
 
+def archived_probe(candidate, pin):
+    """Reassemble only the pinned script bytes. Never import or execute the retained package."""
+    from event_probe import assemble_probe_source
+
+    def read(path, expected):
+        if path.resolve(strict=True) != path:
+            raise ValueError('redirected probe file')
+        return read_pinned_small_file(path, expected)
+
+    manifest_sha = _ARCHIVED_LAYOUTS[pin['head']][0]
+    manifest = json.loads(read(candidate / 'metadata/release.json', manifest_sha))
+
+    def read_member(path):
+        return read(path, manifest['files'][path.relative_to(candidate).as_posix()])
+
+    return assemble_probe_source('native_pc', directory=candidate / 'collector', read_file=read_member)
+
+
 def package_identity(candidate, files, pin):
     collector = candidate / 'collector'
     manifest = portable_manifest(collector)

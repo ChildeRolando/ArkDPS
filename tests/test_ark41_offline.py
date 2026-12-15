@@ -10,6 +10,7 @@ import pytest
 from acceptance.local_runtime import ark41_offline as offline
 from acceptance.local_runtime import coexistence
 from test_sk5_data_audit import (
+    CONNECTION_CASES, connection_case,
     CHECKPOINT_CASES, SETTLEMENT_CASES, checkpoint_fixture, settlement_fixture,
     CAPTURE_CASES, MARK_QUALITY_CASES, OBSERVER_CASES, QUALITY_CASES, ROW_CASES, quality_fixture, startup_fixture,
     DAMAGE_CASES, HIT_CASES, LEAVE_CASES, LIFECYCLE_CASES, LOADED, OBSERVATION_CASES, PROGRESS_CASES,
@@ -17,7 +18,7 @@ from test_sk5_data_audit import (
     SEED_CASES, SUMMARY_CASES, owner_fixture, request_fixture,
     first_hit_fixture, fixture, leave_fixture, lifecycle_fixture, observation_fixture, progress_fixture,
     projection_fixture, publication_fixture, read_identity_fixture, read_pair_fixture, seed_fixture,
-    summary_fixture, terminal_refresh_fixture,
+    summary_fixture, terminal_refresh_fixture, probe_fixture,
 )
 
 
@@ -206,13 +207,14 @@ def test_changed_seal_and_valid_negative_control_never_pass(tmp_path, monkeypatc
     ({'dll': 'unknown'}, 'wrong_production_payload'),
 ])
 def test_existing_source_verifier_and_packaged_identity_are_required(tmp_path, monkeypatch, change, reason):
-    dll = change.get('dll', offline.preparation.RC58_CANDIDATE['members_sha256'][offline.PRODUCTION_DLL])
+    payload = probe_fixture(offline.preparation.RC58_CANDIDATE, tmp_path, monkeypatch)
+    if 'dll' in change:
+        payload['dll_sha256'] = change['dll']
     source = SimpleNamespace(
         terminal=change.get('terminal', True), partial_reasons=change.get('partial_reasons', []),
         first_mark={'frame': 0, 'game_time': 0, 'sequence': 0},
         initial_prefix_evidence={'verified': False},
-        manifest={'head': offline.data.HEAD, 'source_authenticity_verified': False, 'observed_probe_sources': [
-            {'provider': 'arkdps-native-hooks', 'dll_sha256': dll, 'frida_required': False}]})
+        manifest={'head': offline.data.HEAD, 'source_authenticity_verified': False, 'observed_probe_sources': [payload]})
     monkeypatch.setattr(offline, 'read_capture', lambda *args, **kwargs: source)
     with pytest.raises(offline.exits.Refusal, match=reason):
         offline.guarded_sources(tmp_path, {'rounds': [{'round': 1, 'native_session': 'real-scope'}]})
@@ -293,10 +295,7 @@ def test_each_round_requires_audited_source_inception_even_at_physical_frame_zer
     records = multi_capture(capture)
     for record in records:
         if record['kind'] == 'observer_ready':
-            record['data']['probe_source'] = {
-                'provider': 'arkdps-native-hooks', 'frida_required': False,
-                'dll_sha256': offline.preparation.RC58_CANDIDATE['members_sha256'][offline.PRODUCTION_DLL],
-            }
+            record['data']['probe_source'] = probe_fixture(offline.preparation.RC58_CANDIDATE, run, monkeypatch)
     write_records(capture, records)
     summary = json.loads((capture / 'summary.json').read_text())
     summary['head'] = offline.data.HEAD
@@ -552,12 +551,11 @@ def test_retained_producer_origin_is_bound_to_first_guarded_mark(tmp_path, monke
     capture.mkdir(parents=True)
     journal = capture / 'capture.jsonl'
     journal.write_text('\n'.join(map(json.dumps, records)) + '\n', encoding='utf-8')
+    payload = probe_fixture(offline.preparation.RC58_CANDIDATE, tmp_path, monkeypatch)
     for source in sources.values():
         source.manifest = dict(
             head=offline.data.HEAD, journal_sha256='0' * 64 if broken == 'digest' else offline.exits.sha(journal),
-            source_authenticity_verified=False, observed_probe_sources=[dict(
-                provider='arkdps-native-hooks', frida_required=False,
-                dll_sha256=offline.preparation.RC58_CANDIDATE['members_sha256'][offline.PRODUCTION_DLL])])
+            source_authenticity_verified=False, observed_probe_sources=[payload])
     monkeypatch.setattr(offline, 'read_capture', lambda *args, native_session: sources[native_session])
     if broken != 'none':
         with pytest.raises(offline.FILE_ERRORS):
@@ -668,6 +666,13 @@ def test_build_is_checked_in_both_ready_and_journal():
         offline.data.check_stream(*case, profile=NEW_PROFILE)
     case[0] = case[0].replace(offline.data.HEAD.encode(), NEW_BUILD['head'].encode())
     case[1]['arkpie_ready']['head'] = case[3]['head'] = NEW_BUILD['head']
+    with pytest.raises(offline.data.Refused, match='wrong_production_payload'):
+        offline.data.check_stream(*case, profile=NEW_PROFILE)
+    old_source = json.dumps(case[6]).encode()
+    case[6] = probe_fixture(NEW_BUILD)
+    new_source = json.dumps(case[6]).encode()
+    assert len(old_source) == len(new_source) and case[0].count(old_source) == 1
+    case[0] = case[0].replace(old_source, new_source)
     rows = offline.data.check_stream(*case, profile=NEW_PROFILE)
     assert rows[1]['retained_source_prefix']['version'] == 2
     assert all(row['terminal_ack'] for row in rows)
@@ -675,16 +680,56 @@ def test_build_is_checked_in_both_ready_and_journal():
         offline.data.check_stream(*case)
 
 
+@pytest.mark.parametrize('profile', ['rc58', NEW_PROFILE])
+@pytest.mark.parametrize('conflict', ['adapter_sha256', 'assembled_sha256', 'submitted_sha256',
+                                     'manifest', 'bytes', 'missing', 'matched_replacement', 'none'])
+def test_guarded_probe_identity(tmp_path, monkeypatch, profile, conflict):
+    pin = offline.preparation.sk5_candidate(profile)
+    other = NEW_BUILD if profile == 'rc58' else offline.preparation.RC58_CANDIDATE
+    payload = probe_fixture(pin, tmp_path, monkeypatch)
+    package = tmp_path / 'coexistence/candidate/ArkDPS'
+    manifest = package / 'metadata/release.json'
+    script = package / 'collector/event_probe_native_pc.js'
+    if conflict == 'manifest':
+        manifest.write_bytes(manifest.read_bytes() + b' ')
+    elif conflict == 'bytes':
+        script.write_bytes(script.read_bytes().replace(b'\r\n', b'\n'))
+    elif conflict == 'missing':
+        script.unlink()
+    elif conflict == 'matched_replacement':
+        # Even a self-consistent replacement script, manifest entry and receipt must fail.
+        script.write_bytes(script.read_bytes().replace(pin['head'].encode(), other['head'].encode()))
+        alternate = probe_fixture(other)
+        manifest.write_bytes(manifest.read_bytes().replace(payload['adapter_sha256'].encode(),
+                                                          alternate['adapter_sha256'].encode()))
+        payload = dict(alternate, dll_sha256=payload['dll_sha256'])
+    elif conflict != 'none':
+        payload[conflict] = probe_fixture(other)[conflict]
+    source = SimpleNamespace(
+        terminal=True, partial_reasons=[], first_mark=dict(frame=0, game_time=0, sequence=0),
+        initial_prefix_evidence={'verified': False},
+        manifest=dict(head=pin['head'], source_authenticity_verified=False, observed_probe_sources=[payload]))
+    monkeypatch.setattr(offline, 'read_capture', lambda *args, **kwargs: source)
+    monkeypatch.setattr(offline, 'producer_start_evidence', lambda *args: {'verified': True})
+    control = {'rounds': [dict(native_session='x', round=1)]}
+    if conflict == 'none':
+        assert offline.guarded_sources(tmp_path, control, profile)[0]['source_start_verified']
+    else:
+        with pytest.raises((offline.exits.Refusal, offline.data.Refused), match='wrong_production_payload'):
+            offline.guarded_sources(tmp_path, control, profile)
+
+
 @pytest.mark.parametrize('correct_head,correct_dll', [(True, False), (False, True), (True, True)])
 def test_retained_source_must_use_new_build_and_member(monkeypatch, tmp_path, correct_head, correct_dll):
     old = offline.preparation.RC58_CANDIDATE
     dll = (NEW_BUILD if correct_dll else old)['members_sha256'][offline.PRODUCTION_DLL]
+    payload = probe_fixture(NEW_BUILD, tmp_path, monkeypatch)
+    payload['dll_sha256'] = dll
     source = SimpleNamespace(
         terminal=True, partial_reasons=[], first_mark=dict(frame=0, game_time=0, sequence=0),
         initial_prefix_evidence={'verified': False},
         manifest={'head': (NEW_BUILD if correct_head else old)['head'], 'source_authenticity_verified': False,
-                  'observed_probe_sources': [dict(provider='arkdps-native-hooks', dll_sha256=dll,
-                                                  frida_required=False)]})
+                  'observed_probe_sources': [payload]})
     monkeypatch.setattr(offline, 'read_capture', lambda *args, **kwargs: source)
     monkeypatch.setattr(offline, 'producer_start_evidence', lambda *args: {'verified': True})
     control = {'rounds': [dict(native_session='x', round=1)]}
@@ -933,7 +978,7 @@ def framework_log(case):
 def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first=False,
                    ready_ns=6_000_000_000, seed_case=None, alter_replay=None, full_replay=False):
     import os
-    raw, controller, root, summary, histories, timeline, exit_ns = args
+    raw, controller, root, summary, histories, timeline, _, exit_ns = args
     pin = NEW_BUILD if native_first else offline.preparation.RC58_CANDIDATE
     key = str(uuid4())
     frozen = Path(offline.data.__file__).parent / 'scenarios/ark39-sk5.json'
@@ -943,7 +988,8 @@ def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first
         scenario = scenario.replace(b'20261203', b'20261204')
         monkeypatch.setattr(offline.data, 'SCENARIO', offline.data.digest(scenario))
     scenario_sha = offline.data.digest(scenario)
-    root.update(in_copy=True, image='owned-fixture.exe', exit_code_hex='0x00000000',
+    probe_fixture(pin, tmp_path, monkeypatch)
+    root.update(in_copy=True, exit_code_hex='0x00000000',
                 exit_filetime=offline.data.EPOCH + exit_ns // 100)
     plan = dict(run_id=key, coexistence=dict(variant='minimal', scenario_sha256=scenario_sha,
                 candidate_sha256=pin['sha256'], framework_sha256=offline.data.FRAMEWORK))
@@ -1203,6 +1249,32 @@ def test_damage_projection_gates_sdk_warning(tmp_path, monkeypatch, generation, 
 def test_drain_quality_gates_sdk_warning(tmp_path, monkeypatch, generation, delay, field, value):
     args = quality_fixture(generation, delay, field, value, native_first=True)
     check_native_warning(tmp_path, monkeypatch, args, 'event_diagnostic', args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('field,value', CONNECTION_CASES)
+def test_connection_diagnostics_gate_sdk_warning(tmp_path, monkeypatch, field, value):
+    args = connection_case(field, value, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, 'invalid_connection_diagnostics', 6_000_000_000)
+
+
+@pytest.mark.parametrize('field', list(probe_fixture(NEW_BUILD)))
+@pytest.mark.parametrize('missing', [True, False])
+def test_probe_identity_gates_sdk_warning(tmp_path, monkeypatch, field, missing):
+    def alter(kind, data):
+        if kind == 'observer_ready':
+            source = data['probe_source']
+            if missing:
+                del source[field]
+            else:
+                value = source[field]
+                if type(value) is bool:
+                    source[field] = int(value)
+                elif type(value) is int:
+                    source[field] = float(value)
+                else:
+                    source[field] = ('0' if value[0] != '0' else '1') + value[1:]
+    check_native_warning(tmp_path, monkeypatch, fixture(alter, native_first=True),
+                         'wrong_production_payload', 6_000_000_000)
 
 
 @pytest.mark.parametrize('source,field,value', CAPTURE_CASES + OBSERVER_CASES)

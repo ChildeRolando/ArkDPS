@@ -91,6 +91,10 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 采集先记启动时间，再把 `metadata` 写成日志首条记录。启动时间可以等于该行的 `wall`，晚于该行则返回 `capture_start_mismatch`。元数据行位置错误返回 `journal_metadata_order`。控制器等到采集就绪后才冻结首局日志并发出回放命令。首局冻结部分必须包含完整的 `connected` 行。
 
+`connected.data.diagnostics` 必须明确记录唯一连接就绪、版本兼容且没有错误。PID 和创建时间须为整数，并与宿主、连接外层和 READY 的进程身份一致。游戏目录按 Windows 路径比较，须与宿主映像所在目录一致。核对 CN PC 2.8.01 三个文件、实际和预期构建，以及连接后写入 READY 和汇总的环境。诊断冲突返回 `invalid_connection_diagnostics`。
+
+两个候选包的版本标签相同，脚本身份不同。复核按候选提交固定 `metadata/release.json` 摘要，从本轮留存包读取并核对四份脚本的原始字节。用 `assemble_probe_source` 重算文件、换行归一化后的源码与组装摘要，再按同一客户端构建重算 `submitted_sha256`。首次回放前的 `observer_ready.data.probe_source` 和逐局来源清单都须匹配，缺证或冲突返回 `wrong_production_payload`。两类拒绝都不发布逐局结果或 SDK 告警。复核只读文件，不能独立证明当时实际执行了这些字节。
+
 每局发令前，控制器都记录日志字节位置和此前已发布的会话、战斗 ID。审计按完整行核对两处 `boundary.offset`。首局之前不得有发布，第二局的冻结范围须包含首局命中发布，`sessions` 和 `battles` 必须与该位置前的实际发布一致。审计按 JSON 原始十进制秒检查日志的 `wall` 非递减，并与各局的整数纳秒 `started_ns` 精确比较。冻结末行等时可通过，晚 100 ns 也会返回 `capture_after_command`。
 
 两局共用一个 `lifecycle_header.feed`。审计在采用任何观察的序号、代次或事件之前核对 `data.feed`，等待和无事件记录也须匹配。缺失或重复的日志头、其他来源的观察及当前固定配置未验证的分段交接均以 `observation_feed` 拒绝。物理采样的 `session` 必须同时等于 `<feed>:<generation>` 和本局 `battle_id`，其 `native_session` 必须匹配本局原生会话。

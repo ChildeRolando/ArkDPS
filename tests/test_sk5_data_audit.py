@@ -8,10 +8,50 @@ import unittest
 import pytest
 
 from acceptance.local_runtime import sk5_data_audit as audit
+from acceptance import prepare_ark41 as preparation
 from damage_settlement import DamageSettlement
+from event_probe import assemble_probe_source, native_pc_event_source
+from native_pc.probe_native_pc import PC_2801_BUILD_ID, PC_2801_FILES
 
 
 LOADED = "录像回放已装载：scenario.json，2 个操作，seed=20261203，普通关卡"
+
+
+def probe_fixture(pin, directory=None, monkeypatch=None):
+    """Two distinct tiny, inert packages with the same version label."""
+    files = {
+        'event_probe_native_pc.js': (b'// ArkDPS event probe adapter v1; loaded with event_probe_runtime.js.\r\n'
+                                     + b'// ' + pin['head'].encode()),
+        'event_probe_runtime.js': b'// runtime\r\n',
+        'event_probe_store.js': b'// store\n',
+        'event_probe_autochess.js': b'// context\r',
+    }
+    if directory is not None:
+        package = directory / 'coexistence/candidate/ArkDPS'
+        (package / 'collector').mkdir(parents=True)
+        (package / 'metadata').mkdir()
+        for name, raw in files.items():
+            (package / 'collector' / name).write_bytes(raw)
+        manifest = json.dumps(dict(head=pin['head'], files={
+            'collector/' + name: audit.digest(raw) for name, raw in files.items()})).encode()
+        (package / 'metadata/release.json').write_bytes(manifest)
+        layout = preparation._ARCHIVED_LAYOUTS[pin['head']]
+        monkeypatch.setitem(preparation._ARCHIVED_LAYOUTS, pin['head'], (audit.digest(manifest), *layout[1:]))
+    assembled = assemble_probe_source('native_pc', read_file=lambda path: files[path.name])
+    submitted = native_pc_event_source(assembled.source, PC_2801_BUILD_ID)
+    return dict(assembled.audit(), provider='arkdps-native-hooks', protocol=1, frida_required=False,
+                experimental=False, live_acceptance='not_verified_for_this_run',
+                submitted_sha256=audit.digest(submitted.encode()),
+                dll_sha256=pin['members_sha256'][audit.PRODUCTION_DLL])
+
+
+def connection_fixture(root):
+    build = dict(known_build=True, amd64=True, source_build=PC_2801_BUILD_ID,
+                 files=[dict(file=k, sha256=v, sha256_matches=True) for k, v in PC_2801_FILES.items()])
+    return dict(status='ready_unique', platform='native_pc', connection_ok=True, error='', code=None,
+                process_pid=root['pid'], process_created_filetime=root['birth_filetime'],
+                version_actual=PC_2801_BUILD_ID, version_expected=PC_2801_BUILD_ID, version_status='compatible',
+                native_game_root='D:/Game/', details=dict(build=build, fixed_module_bytes_match=True))
 
 
 def first_read(index, sequence):
@@ -151,7 +191,7 @@ def set_settlement(stats, count):
 def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, native_first=False,
             bootstrap_wall=None, init_ready=None, second_wall=None, refresh_round=None):
     """Use memory only. A complete source records both battles and two production readbacks."""
-    root = dict(pid=2, birth_filetime=audit.EPOCH + 10_000_000)
+    root = dict(pid=2, birth_filetime=audit.EPOCH + 10_000_000, image='D:/game/Arknights.exe')
     control = dict(rounds=[], sandbox_leaves=[])
     archives = {}
     raw = bytearray()
@@ -166,36 +206,39 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
         raw.extend(f'{{"kind": "{kind}", "wall": {wall}, "data": {json.dumps(data)}}}\n'.encode())
         return start, len(raw)
 
-    head = audit.HEAD
+    pin = preparation.RC58_CANDIDATE
     if native_first:
-        from acceptance.prepare_ark41 import NEXT_BATTLE_CANDIDATE as pin
-        head = pin['head']
+        pin = preparation.NEXT_BATTLE_CANDIDATE
         control.update(framework_load_order='after-arkpie')
-    config = dict(head=head, stage='SK-5', platform='native_pc', native_pc_event_backend='native',
-                  event_observation=True, require_events=True, started_at=epoch+2, native_game_root='game',
+    env = dict(platform='native_pc', version_status='compatible', game_client_version=PC_2801_BUILD_ID,
+               game_client_expected=PC_2801_BUILD_ID)
+    config = dict(head=pin['head'], stage='SK-5', platform='native_pc', native_pc_event_backend='native',
+                  event_observation=True, require_events=True, started_at=epoch+2, native_game_root=r'D:\game',
                   baseline_poll_seconds=0.2, steady_poll_seconds=0.1, capture_seconds_after_baseline=300,
                   frida_remote=None, adb=None, serial=None,
-                  log_header=dict(source='foreground_capture', environment={'version': 'connected'}))
+                  log_header=dict(source='foreground_capture', environment=env))
     control['arkpie_ready'] = dict(copy.deepcopy(config), status='observer_ready', event_status='ready',
-                                  event_error=None, pid=identity[0], process_instance=identity)
+                                  event_error=None, pid=identity[0], process_instance=identity, game_version=PC_2801_BUILD_ID)
     emit("metadata", epoch+2, dict(config, log_header=dict(source='foreground_capture', environment={})))
     ready_wall = epoch+3 if connected_wall is None else connected_wall
-    emit("connected", ready_wall, dict(pid=root['pid'], process_instance=identity))
+    emit("connected", ready_wall, dict(pid=root['pid'], process_instance=identity,
+                                       diagnostics=connection_fixture(root), environment=copy.deepcopy(env)))
+    expected_probe = probe_fixture(pin)
     if native_first:
         if init_ready is not None:
             emit('observer_game_init_ready', epoch+3, init_ready)
-        source = dict(provider='arkdps-native-hooks', frida_required=False,
-                      dll_sha256=pin['members_sha256']['collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll'])
-        emit('observer_ready', epoch+4, dict(probe_source=source, enemy_entry_ready=True,
+        emit('observer_ready', epoch+4, dict(probe_source=expected_probe.copy(), enemy_entry_ready=True,
                                              source_character_uid_ready=True, mitigation_ready=True,
                                              mitigation_factory_ready=True, mitigation_no_event_ready=True,
                                              mitigation_diagnostics=dict(no_event_ready=True, factory_ready=True),
                                              skill_ready=True, skill_cast_state_ready=True))
         ready_wall = epoch+5 if bootstrap_wall is None else bootstrap_wall
         emit('native_pc_bootstrap', ready_wall, dict(
-            provider=source['provider'], frida_required=False, status='ready', error=None, code=None,
+            provider='arkdps-native-hooks', frida_required=False, status='ready', error=None, code=None,
             cancelled=False, ready_generation=1, active_observers=1, material_ready=True,
-            lease=dict(pid=identity[0], created=identity[1], source_build='fixture-build')))
+            lease=dict(pid=identity[0], created=identity[1], source_build=PC_2801_BUILD_ID)))
+    else:
+        emit('observer_ready', ready_wall, dict(probe_source=expected_probe.copy()))
     emit("lifecycle_header", ready_wall, dict(feed="case"))
     for n in (1, 2):
         hit, leave, timeline, events = record(n, doubles=(n == 2), epoch=epoch)
@@ -224,6 +267,9 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                 item["sequence"] = sequence
                 item["game_time"] = item["frame"] / 32
             sample, sample_mark = first_read(n, sequence)
+            if native_first:
+                sample['battle_metadata']['source_build'] = PC_2801_BUILD_ID
+                sample['native_window_guard']['source_build'] = sample_mark['source_build'] = PC_2801_BUILD_ID
             sample.update(frame=frame, game_time=frame/32)
             sample_mark.update(frame=frame, game_time=frame/32,
                                native_frame=frame, native_fixed_time=str(frame << 27))
@@ -303,8 +349,8 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
     emit("coverage_closed", epoch+29, stats)
     emit("stopped", epoch+30, {})
     summary = dict(config, last_sample=final, final_statistics=stats, ended_at=epoch+30, samples=samples,
-                   retries=0, process_instance=identity)
-    return [bytes(raw), control, root, summary, archives, first_timeline, (epoch+32)*10**9]
+                   retries=0, process_instance=identity, game_version=PC_2801_BUILD_ID)
+    return [bytes(raw), control, root, summary, archives, first_timeline, expected_probe, (epoch+32)*10**9]
 
 
 @pytest.mark.parametrize('metadata,summary,valid', [
@@ -1483,6 +1529,78 @@ def test_damage_projection_team_total(kind, reason):
 
     with pytest.raises(audit.Refused, match=reason):
         audit.check_stream(*fixture(alter))
+
+
+@pytest.mark.parametrize('field', ['adapter_sha256', 'assembled_sha256', 'submitted_sha256'])
+def test_concurrent_probe_identity_rejects_other_candidate(field):
+    other = probe_fixture(preparation.NEXT_BATTLE_CANDIDATE)
+
+    def alter(kind, data):
+        if kind == 'observer_ready':
+            data['probe_source'][field] = other[field]
+
+    with pytest.raises(audit.Refused, match='wrong_production_payload'):
+        audit.check_stream(*fixture(alter))
+
+
+CONNECTION_CASES = [
+    ('process_pid', 3), ('process_pid', 2.0), ('process_created_filetime', audit.EPOCH + 10_000_001),
+    ('process_created_filetime', float(audit.EPOCH + 10_000_000)), ('connection_ok', False),
+    ('connection_ok', 1), ('error', 'disconnected'), ('code', 'error'), ('status', 'error'),
+    ('version_status', 'incompatible'), ('version_expected', 'other'), ('version_actual', 'other'),
+    ('platform', 'other'), ('native_game_root', 'D:/another'), ('native_game_root', 'game'),
+    ('details.fixed_module_bytes_match', 1), ('details.build.known_build', False),
+    ('details.build.amd64', 1), ('details.build.source_build', 'foreign'), ('details.build.files', []),
+] + [(key, DROP) for key in connection_fixture(dict(pid=2, birth_filetime=1))]
+
+
+def connection_case(field, value, *, native_first):
+    def alter(kind, data):
+        if kind == 'connected':
+            target = data['diagnostics']
+            *path, key = field.split('.')
+            for part in path:
+                target = target[part]
+            if value is DROP:
+                del target[key]
+            else:
+                target[key] = value
+    return fixture(alter, native_first=native_first)
+
+
+@pytest.mark.parametrize('field,value', CONNECTION_CASES)
+def test_connection_diagnostics_on_concurrent_capture(field, value):
+    with pytest.raises(audit.Refused, match='invalid_connection_diagnostics'):
+        audit.check_stream(*connection_case(field, value, native_first=False))
+
+
+@pytest.mark.parametrize('target', ['ready', 'summary', 'root', 'both'])
+def test_connection_diagnostics_bind_to_host_and_capture(target):
+    args = fixture()
+    ready, root, summary = args[1]['arkpie_ready'], args[2], args[3]
+    if target == 'root':
+        root['image'] = 'D:/elsewhere/Arknights.exe'
+    else:
+        if target != 'summary':
+            ready['game_version'] = 'other'
+        if target != 'ready':
+            summary['game_version'] = 'other'
+    with pytest.raises(audit.Refused, match='invalid_connection_diagnostics'):
+        audit.check_stream(*args)
+
+
+@pytest.mark.parametrize('source', ['connected', 'ready', 'summary', 'all'])
+def test_connection_diagnostics_reject_contradictory_environment(source):
+    def alter(kind, data):
+        if kind == 'connected' and source in ('connected', 'all'):
+            data['environment']['version_status'] = 'incompatible'
+
+    args = fixture(alter)
+    for key, row in [('ready', args[1]['arkpie_ready']), ('summary', args[3])]:
+        if source in (key, 'all'):
+            row['log_header']['environment']['version_status'] = 'incompatible'
+    with pytest.raises(audit.Refused, match='invalid_connection_diagnostics'):
+        audit.check_stream(*args)
 
 
 CAPTURE_CASES = [

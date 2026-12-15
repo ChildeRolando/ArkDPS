@@ -11,7 +11,7 @@ from test_sk5_data_audit import bind_physical_read, fixture, set_settlement
 
 
 def journal(count, fault=None):
-    raw, ctrl, root, summary, archives, timeline, limit = fixture()
+    raw, ctrl, root, summary, archives, timeline, probe, limit = fixture()
     entries = list(map(json.loads, raw.splitlines()))
     by_time = {x['wall']: x['data'] for x in entries if x['kind'] != 'published'}
     sample, mark, _, observer, _ = second_run(count=0)
@@ -161,7 +161,7 @@ def journal(count, fault=None):
         raw.extend(json.dumps(entry).encode()+b'\n')
         if entry['kind']=='published' and shot in (12, 22):
             ctrl['rounds'][int(shot == 22)]['publication'].update(offset=begin, end=len(raw))
-    return [bytes(raw), ctrl, root, summary, archives, timeline, limit]
+    return [bytes(raw), ctrl, root, summary, archives, timeline, probe, limit]
 
 
 @pytest.mark.parametrize('count', [0, 1, 2, 3])
