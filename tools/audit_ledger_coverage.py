@@ -1,4 +1,4 @@
-"""Reconcile a single, continuous v8/C8 scope from its original releases.
+"""Reconcile original v8/C8 releases, one scope at a time.
 
 Diagnostics explain missing facts. They have no authority over amounts.
 The journal, acknowledgement, historical reduction and counter scopes
@@ -19,6 +19,7 @@ if __name__ == '__main__' and not __package__:
 
 from atomic_components import UnappliedModifier
 from atomic_hp import atomic_settlement_resolutions
+from boss_catalog import valid_rank_catalog
 
 
 
@@ -99,6 +100,15 @@ class LedgerAudit:
         self.non_enemy = []
         self.examples = []
         self.issues = Counter()
+        self.zero_resource = Counter()
+        self.rank_bound = False
+        self.rank_catalog = None
+
+    def observe_catalog(self, window):
+        rank = window.get('enemy_rank_catalog')
+        require('enemy_rank_catalog' not in window or valid_rank_catalog(rank), 'invalid rank catalog')
+        require(not self.rank_bound or self.rank_catalog == rank, 'rank catalog changed within a battle')
+        self.rank_bound, self.rank_catalog = True, rank
 
     def add(self, batch):
         require(batch.get('partial_damage_version') == 8 and batch.get('atomic_hp_settlement_version') == 8,
@@ -173,6 +183,11 @@ class LedgerAudit:
                             counts['stationary_units'] += 1
                     continue
                 shield, complete, nominal, terminal, pair = components(fact, parts.get(seq))
+                if loss == 0 and complete and shield == 0:
+                    self.zero_resource['counted_hits'] += 1
+                    if nominal is not None:
+                        self.zero_resource['positive_offers'] += 1
+                        self.zero_resource['nominal'] += nominal
                 self.total['layers'] += len(fact.get('shield_layers') or [])
                 for counts in groups:
                     add_hit(counts, loss, shield, complete, nominal, terminal, pair)
@@ -265,6 +280,8 @@ class LedgerAudit:
             queued = self.coverage['non_enemy_samples']
             outside['non_enemy'] = dict(samples=self.non_enemy, undelivered=queued - len(self.non_enemy),
                                         unsampled=self.coverage['non_enemy_calls'] - queued)
+        if self.rank_catalog is not None:
+            outside['enemy_rank_catalog'] = self.rank_catalog
         return dict(identity=self.identity, through=self.cursor, batches=self.batches, totals=self.total, **outside,
                     by_source=self.sources, by_target_uid=self.targets, issues=self.issues,
                     gaps=self.gaps, diagnostic_totals=self.coverage, samples=self.notes, examples=self.examples)
@@ -286,6 +303,8 @@ def compare_history(audit, data):
 
     stats = BattleRecord.from_dict(data).statistics
     require(stats.get('hp_settlement_basis') == 'atomic_hp_v8_ledger_only', 'expected ledger-only history')
+    if audit.rank_bound:
+        require(stats.get('enemy_rank_catalog') == audit.rank_catalog, 'unrelated history rank catalog')
     require(stats.get('unapplied_modifiers', 0) == audit.total['unapplied'], 'unapplied history count mismatch')
     metadata = data['metadata']
     watermark = metadata.get('event_source_final_watermark') or {}
@@ -336,7 +355,102 @@ def compare_history(audit, data):
                 unassigned=stats.get('settlement_unassigned'), native_counters=native)
 
 
-def audit_capture(files, history=None, *, expected_head=None):
+class BattleSeries:
+    """One ordinary PC desktop run, fresh ledger per verified opening."""
+
+    def __init__(self):
+        self.scopes = {}
+        self.after = {}
+        self.opening_events = {}
+        self.process = None
+
+    def select(self, row, receipts):
+        from event_probe import verified_native_battle_start
+
+        generation, window = row['generation'], row['events']
+        require(type(generation) is int and generation > 0, 'invalid generation')
+        previous = next(reversed(self.scopes), None)
+        if generation == previous:
+            require('native_battle_start_events' not in (window.get('drain') or {}),
+                    'repeated opening in generation')
+            return self.scopes[generation], row
+        start = receipts.confirmed
+        require(not receipts.pending and start == receipts.seen and not receipts.issues,
+                'unconfirmed prefix at opening')
+        if previous is not None:
+            prior = receipts.generations.get(previous, {})
+            require(generation > previous and prior.get('terminal_confirmed')
+                    and prior['through'] == self.scopes[previous].cursor == start,
+                    'new battle before confirmed terminal')
+        drain = window.get('drain')
+        require(row.get('kind') == 'sample' and type(drain) is dict and type(window.get('after')) is dict
+                and type(row.get('sample')) is dict and row['sample'].get('session') == f"{row['feed']}:{generation}",
+                'missing first ordinary sample')
+        boundary = verified_native_battle_start(row['sample'], drain, window['after'])
+        require(boundary is not None and boundary[0]['sequence'] == start,
+                'missing or discontinuous native opening')
+        process = tuple(row['sample']['native_window_guard']['process_instance_before'])
+        require(self.process in (None, process), 'process changed between battles')
+        prefix = boundary[1]
+        require(type(drain['through']) is int and type(drain['after']) is int
+                and drain['through'] == window['sequence'] == start + len(prefix)
+                and drain['after'] in (start, drain['through']), 'invalid retained opening range')
+        if previous is not None:
+            last = self.scopes[previous].identity
+            point = boundary[0]
+            # Unloading can advance either native counter between the previous
+            # release and the next playing transition. No event may be skipped.
+            require(last and drain['source_build'] == last['source_build'] and point['version'] == 2
+                    and drain['native_session'] != last['native_session']
+                    and point['previous_native_generation'] >= last['native_generation']
+                    and point['previous_damage_settlement_scope'] >= last['damage_settlement_scope']
+                    and drain['native_generation'] > last['native_generation']
+                    and drain['damage_settlement_scope'] > last['damage_settlement_scope'],
+                    'reused or unrelated native scope')
+        self.process = process
+        self.after[generation], self.opening_events[generation] = start, len(prefix)
+        audit = self.scopes[generation] = LedgerAudit()
+        audit.cursor = start
+        if prefix:
+            # The storage envelope is an empty baseline, followed logically by
+            # the independently verified range. Never edit the input batch.
+            row = dict(row, events=dict(window, drain=dict(drain, after=start, events=prefix)))
+        return audit, row
+
+    def report(self, receipts, directory):
+        delivery = receipts.report()
+        require(self.scopes and list(self.scopes) == list(receipts.generations)
+                and delivery['status'] == 'observed_prefix_confirmed', 'incomplete series delivery')
+        archives = {}
+        for path in sorted(directory.glob('*.json')):
+            raw = path.read_bytes()
+            record = json.loads(raw)
+            g = record['generation']
+            require(type(g) is int and g in self.scopes and g not in archives
+                    and record['battle_id'] == f'{receipts.feed}:{g}', 'unrelated or duplicate history')
+            archives[g] = record, sha256(raw).hexdigest()
+        require(archives.keys() == self.scopes.keys(), 'missing series history')
+        results = []
+        for g, audit in self.scopes.items():
+            group = receipts.generations[g]
+            require(group.get('terminal_confirmed') and group.get('terminal_owner_confirmed')
+                    and group['after'] == self.after[g] and group['through'] == audit.cursor,
+                    'missing or mismatched terminal receipt')
+            require(audit.identity and all(v is not None for v in audit.identity.values()), 'missing capture identity')
+            record, digest = archives[g]
+            history = compare_history(audit, record)
+            report = audit.report()
+            report.update(generation=g, after=self.after[g], retained_opening_events=self.opening_events[g],
+                          history=dict(history, sha256=digest), zero_resource=audit.zero_resource)
+            results.append(report)
+        require(delivery['by_source'].get('native_battle_start_events', 0) == sum(self.opening_events.values()),
+                'missing opening delivery')
+        return dict(battles=results, through=results[-1]['through'], delivery=delivery)
+
+
+def audit_capture(files, history=None, *, expected_head=None, history_dir=None):
+    require(history is None or history_dir is None, 'select a single record or a directory')
+    series = BattleSeries() if history_dir is not None else None
     delivery_tools = run_path(str(Path(__file__).with_name('audit_event_receipts.py')))
     audit, receipts, sources = LedgerAudit(), delivery_tools['EventReceipts'](), {}
     run = None
@@ -359,7 +473,10 @@ def audit_capture(files, history=None, *, expected_head=None):
                     run = identity
                     continue
                 require(kind != 'log_header', 'unexpected header inside part')
-                receipts.ingest(kind, data, line)
+                original = data
+                if series is not None and kind == 'lifecycle_observation' and 'sequence' in (data.get('events') or {}):
+                    audit, data = series.select(data, receipts)
+                receipts.ingest(kind, original, line)
                 if kind != 'lifecycle_observation':
                     continue
                 window = data.get('events') or {}
@@ -370,11 +487,16 @@ def audit_capture(files, history=None, *, expected_head=None):
                 drain = window.get('drain')
                 if drain is not None:
                     require(drain['through'] == window['sequence'], 'window bound mismatch')
+                    if data.get('kind') == 'sample':
+                        audit.observe_catalog(window)
                     audit.add(drain)
                 else:
                     require(audit.cursor == window['sequence'], 'missing drain')
         require(path.stat().st_size > 0, 'empty part')
         sources[path.name] = digest.hexdigest()
+    if series is not None:
+        result = series.report(receipts, history_dir)
+        return dict(result, desktop_run_id=run[0], head=run[1], sources=sources)
     result = audit.report()
     delivery = receipts.report()
     require(all(value is not None for value in audit.identity.values()), 'missing capture identity')
@@ -386,23 +508,32 @@ def audit_capture(files, history=None, *, expected_head=None):
     return result
 
 
+def reconciled(report):
+    history = report['history']
+    return bool(report['totals']['hits'] and not report['diagnostic_totals']['orphan_targets']
+                and not report['issues'] and (not history or (
+                    history['final_ack'] and not history['assigned_minus_original']
+                    and not (history['unassigned'] or {}).get('hits'))))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('captures', type=Path, help='Frozen directory containing exactly one continuous capture')
-    parser.add_argument('--history', type=Path, help='Matching single-player battle record')
+    records = parser.add_mutually_exclusive_group()
+    records.add_argument('--history', type=Path, help='Matching single-player battle record')
+    records.add_argument('--history-dir', type=Path,
+                         help='Audit consecutive ordinary PC battles with one matching JSON record per battle')
     parser.add_argument('--head', help='Require this full candidate commit')
     args = parser.parse_args()
     try:
-        result = audit_capture(args.captures.glob('*.jsonl'), args.history, expected_head=args.head)
+        result = audit_capture(args.captures.glob('*.jsonl'), args.history, expected_head=args.head,
+                               history_dir=args.history_dir)
     except (KeyError, TypeError, ValueError, OSError, OverflowError, AttributeError) as error:
         parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))
-    delivery, history = result['delivery'], result['history']
-    if (not result['totals']['hits'] or result['diagnostic_totals']['orphan_targets']
-            or result['issues'] or delivery['status'] != 'observed_prefix_confirmed'
-            or delivery['confirmed_through'] != result['through']
-            or delivery['terminal_review'] or history and (not history['final_ack'] or history['assigned_minus_original']
-                                                           or (history['unassigned'] or {}).get('hits'))):
+    delivery = result['delivery']
+    if (delivery['status'] != 'observed_prefix_confirmed' or delivery['confirmed_through'] != result['through']
+            or delivery['terminal_review'] or not all(map(reconciled, result.get('battles', [result])))):
         return 1
     return 0
 

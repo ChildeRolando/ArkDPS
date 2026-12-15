@@ -90,7 +90,24 @@ class EventReceipts:
             source = 'successor_head'
         else:
             _check(self.split is None, 'missing_head')
-            if (drain and not drain.get('events') and end > self.seen
+            if drain and ('native_battle_start_events' in drain or 'native_battle_start_events_complete' in drain):
+                # The original baseline is empty. Validate the separate retained
+                # range as delivery only. Business binding belongs to the ledger.
+                prefix = drain['native_battle_start_events']
+                _check(row['kind'] == 'sample' and g not in self.generations and not self.pending
+                       and not any(k in event for k in ('scope_successor_tail', 'terminal_tail_version'))
+                       and 'autochess_round_start_events' not in drain
+                       and drain['native_battle_start_events_complete'] is True and drain['events'] == []
+                       and _index(drain['after']) in (self.seen, end)
+                       and _index(drain['through']) == _index(drain['native_battle_start_read_through']) == end
+                       and _index(drain['initial_boundary']['sequence']) == self.seen == self.confirmed
+                       and _index(drain['native_battle_start_read_after']) == self.seen
+                       and _index(drain['native_battle_start_committed_sequence']) == self.seen
+                       and type(prefix) is list and len(prefix) == end - self.seen
+                       and all(_index(e['sequence']) == i for i, e in enumerate(prefix, self.seen + 1)),
+                       'incomplete_native_battle_prefix')
+                source = 'native_battle_start_events'
+            elif (drain and not drain.get('events') and end > self.seen
                     and drain.get('autochess_round_start_events_complete') is True):
                 _check(not _events(drain, end), 'unexpected_round_start_batch')
                 prefix = drain['autochess_round_start_events']
