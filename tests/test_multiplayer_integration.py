@@ -12,6 +12,7 @@ import pytest
 
 from battle_history import BattleRecord
 from battle_lifecycle import BattleRuntime
+from boss_catalog import CURRENT_RANKS
 from connection import ConnectionConfig
 from desktop_bridge import DesktopState
 from panel_model import Ranking, RateBasis
@@ -149,7 +150,7 @@ def test_one_accepted_batch_drives_four_players_and_replay_without_extra_acquisi
 
 
 def test_non_autochess_stage_does_not_construct_or_publish_player_projection(monkeypatch):
-    def forbidden():
+    def forbidden(*, enemy_rank_catalog=None):
         raise AssertionError('ordinary stage must not construct player statistics')
     monkeypatch.setattr('multiplayer_battle.MultiplayerBattleStatistics', forbidden)
     battle = NativeBattle('main_01-07')
@@ -258,12 +259,22 @@ def test_optional_player_projection_fault_does_not_close_local_capture_or_lose_a
     assert 'fixture fault' in battle.runtime.sessions.multiplayer_error
 
 
-def test_optional_player_constructor_fault_does_not_block_local_first_ack(monkeypatch):
-    def unavailable():
+@pytest.mark.parametrize('quality,expected', [
+    ({}, None),
+    (dict(partial_damage_version=8, atomic_hp_settlement_version=8), CURRENT_RANKS),
+])
+def test_optional_player_constructor_fault_does_not_block_local_first_ack(monkeypatch, quality, expected):
+    received = []
+
+    def unavailable(*, enemy_rank_catalog=None):
+        received.append(enemy_rank_catalog)
         raise RuntimeError('optional player constructor fixture fault')
+
     monkeypatch.setattr('multiplayer_battle.MultiplayerBattleStatistics', unavailable)
     battle = NativeBattle()
+    battle.quality_changes.update(quality)
     battle.poll()
+    assert received == [expected]
     assert battle.runtime.sessions.event_status == 'recording'
     assert battle.commits == [0] and not battle.runtime.sessions.capture.closed
     assert 'fixture fault' in battle.runtime.sessions.multiplayer_error
