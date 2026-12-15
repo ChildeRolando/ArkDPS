@@ -23,7 +23,8 @@ const configs = {
   no_formula:{incoming:64,fault:'no_formula'}, ambiguous:{incoming:52,fault:'ambiguous'},
   late_entry:{incoming:58,fault:'late_entry'}, late_change:{incoming:62,fault:'late_change'},
   early_debit:{incoming:58,fault:'early_debit'}, late_extra:{incoming:52,fault:'late_extra'},
-  amplified_over_pre:{incoming:125}, drain:{layers:[12,28,null]},
+  amplified_over_pre:{incoming:125}, direct_gain:{pre:32}, shield_gain:{pre:32,layers:[10,40]},
+  drain:{layers:[12,28,null]},
   exact:{}, excess_debit:{fault:'excess_debit'}, large:{base:2097152,pre:4194304},
 };
 for (const fault of ['skip_assignment','foreign_copy','mutated_extra','mutated_value'])
@@ -114,11 +115,50 @@ def test_confirm_adjusted_formula_before_debit_only(flows, case, nominal, hp, te
     loss, decision = resolve(sample)
     assert (loss, decision.nominal, decision.terminal) == (hp, nominal, terminal)
     assert decision.shield_total_known and decision.shield == 0
-    assert decision.mitigation == ((100, nominal) if nominal <= 100 else None)
+    assert decision.mitigation == (100, nominal)
     proof = receipt(sample)['nominal']['match']
     assert proof['unit_return_at'] == 0
     assert proof['formula_bits'] == proof['entry_bits'] == str(40 << 32)
     assert proof['return_bits'] == str(nominal << 32)
+
+
+@pytest.mark.parametrize('case,pre,after', [
+    ('amplified_over_pre', 100, 125), ('direct_gain', 32, 40), ('shield_gain', 32, 40),
+])
+def test_formula_sign_is_an_outcome_not_a_binding_rule(flows, case, pre, after):
+    sample = flows[case]
+    fact = receipt(sample)
+    assert fact['version'] == 6
+    assert fact['mitigation'] == [str(pre << 32), str(40 << 32)]
+    assert resolve(sample)[1].mitigation == (pre, after)
+
+
+@pytest.mark.parametrize('case', ['amplified_over_pre', 'shield_gain'])
+@pytest.mark.parametrize('fault', ['rounded', 'zero', 'changed_formula', 'old_pair', 'trailing', 'no_nominal'])
+def test_preflight_checks_the_formula_points_before_reducing_a_signed_pair(flows, case, fault):
+    sample = deepcopy(flows[case])
+    fact = receipt(sample)
+    if fault == 'old_pair':
+        fact.update(version=5, mitigation=dict(before=32, after=fact['nominal']['amount']))
+    elif fault == 'no_nominal':
+        fact['nominal'] = None
+    elif fault == 'changed_formula':
+        fact['mitigation'][1] = str((40 << 32) + 1)
+    elif fault == 'trailing':
+        fact['mitigation'].append('1')
+    else:
+        fact['mitigation'][0] = '0' if fault == 'zero' else str(2**53 + 1)
+    with pytest.raises(ValueError, match='atomic HP'):
+        resolve(sample)
+
+
+def test_original_component_version_still_accepts_only_its_own_pair(flows):
+    sample = deepcopy(flows['exact'])
+    receipt(sample).update(version=5, mitigation=dict(before=100, after=40))
+    assert resolve(sample)[1].mitigation == (100, 40)
+    receipt(sample)['mitigation'] = [str(100 << 32), str(40 << 32)]
+    with pytest.raises(ValueError, match='atomic HP'):
+        resolve(sample)
 
 
 @pytest.mark.parametrize('case', ['no_formula', 'ambiguous', 'late_entry', 'early_debit', 'late_change', 'late_extra'])
@@ -151,6 +191,7 @@ def test_formula_transition_must_match_both_native_points_before_first_debit(flo
     ('amplified_lethal', 9, 0, 63, 54), ('clipped', 7.125, 2.125, 9.25, 0),
     ('drain', 0, 40, 40, 0), ('many', 20.875, 19.125, 40, 0),
     ('early_debit', 58, 0, None, 0), ('no_formula', 64, 0, None, 0),
+    ('amplified_over_pre', 125, 0, 125, 0), ('shield_gain', 0, 40, 40, 0),
 ])
 def test_receipt_to_terminal_history_with_independent_audit(flows, case, loss, absorbed, nominal, overkill, tmp_path):
     from test_atomic_hp_interval_integration import ROOT_CID, terminal_history_roundtrip
@@ -185,6 +226,10 @@ def test_receipt_to_terminal_history_with_independent_audit(flows, case, loss, a
     with pytest.raises(ValueError):
         tool['compare_history'](ledger, archived)
     lane = stats['rows'][ROOT_CID]['settled_damage']
+    if case in ('amplified_over_pre', 'shield_gain'):
+        assert 'mitigation' not in incomplete
+        assert lane['observed_mitigation_before'] == totals['mitigation_before'] < nominal
+        assert lane['observed_mitigation_after'] == totals['mitigation_after'] == nominal
     assert totals['hp'] == lane['known_hp_damage'] == loss
     assert totals['observed_shield'] == lane['known_shield_damage'] == absorbed
     assert totals['effective_hits'] == lane['effective_evidence']['verified_hits'] == 1

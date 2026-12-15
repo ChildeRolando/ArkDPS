@@ -17,6 +17,7 @@ import sys
 if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from atomic_components import UnappliedModifier
 from atomic_hp import atomic_settlement_resolutions
 
 
@@ -67,7 +68,14 @@ def components(fact, result):
     nominal = (fact.get('nominal') or {}).get('amount')
     terminal = (fact.get('terminal') or {}).get('state')
     pair = fact.get('mitigation')
-    pair = (pair['before'], pair['after']) if pair else None
+    if pair and fact['version'] == 6:
+        before_bits, formula_bits = map(int, pair)
+        match = fact['nominal'].get('match')
+        require(formula_bits == (int(match['entry_bits']) if match else nominal * 2**32),
+                'formula source mismatch')
+        pair = before_bits / 2**32, nominal
+    elif pair:
+        pair = pair['before'], pair['after']
     actual = ((result.shield, result.shield_total_known, result.nominal, result.terminal, result.mitigation)
               if result else (None, False, None, None, None))
     require(actual == (shield, complete, nominal, terminal, pair), 'component mismatch')
@@ -140,10 +148,22 @@ class LedgerAudit:
                 target = body['targets'][frame['target_index']]
                 require(loss == (debits[owner] if target['verified'] else None), 'writer mismatch')
                 fact = raw.get(owner, {})
+                groups = (self.total, self.sources[hit.get('source') or '<unattributed>'],
+                          self.targets[hit['target_uid']])
+                if 'unapplied' in fact:
+                    receipt = parts.get(seq)
+                    proof = fact['unapplied']
+                    require(type(receipt) is UnappliedModifier and loss == 0
+                            and frame['hp_span'][0] == frame['hp_span'][1]
+                            and int(proof['match']['entry_bits']) == receipt.formula_bits
+                            and (not receipt.formula_bits or frame['hp_endpoints'] == [0, 0]),
+                            'unapplied modifier conflicts with its original')
+                    for counts in groups:
+                        counts['unapplied'] += 1
+                    continue
                 shield, complete, nominal, terminal, pair = components(fact, parts.get(seq))
                 self.total['layers'] += len(fact.get('shield_layers') or [])
-                for counts in (self.total, self.sources[hit.get('source') or '<unattributed>'],
-                               self.targets[hit['target_uid']]):
+                for counts in groups:
                     add_hit(counts, loss, shield, complete, nominal, terminal, pair)
                 known = loss is not None, complete, nominal is not None, terminal is not None, pair is not None
                 gaps = {k for k, ok in zip(AXES, known) if not ok}
@@ -168,8 +188,10 @@ class LedgerAudit:
 
     def _verify_coverage(self, batch):
         coverage = batch.get('ledger_coverage') or {}
+        unapplied = coverage.get('unapplied', 0)
         require(coverage.get('version') == 1 and type(coverage.get('hits')) is int
-                and coverage['hits'] == self.total['hits'], 'missing or mismatched coverage')
+                and type(unapplied) is int and unapplied == self.total['unapplied']
+                and coverage['hits'] == self.total['hits'] + unapplied, 'missing or mismatched coverage')
         require(type(coverage.get('output_observer')) is bool, 'missing output observer status')
         if not coverage['output_observer']:
             self.issues['output_observer_unavailable'] = 1
@@ -196,7 +218,7 @@ class LedgerAudit:
 
     def report(self):
         require(self.coverage is not None, 'missing ledger coverage')
-        if not self.total['hits']:
+        if not self.total['hits'] and not self.total['unapplied']:
             self.issues['no_original_hits'] = 1
         return dict(identity=self.identity, through=self.cursor, batches=self.batches, totals=self.total,
                     by_source=self.sources, by_target_uid=self.targets, issues=self.issues,
@@ -219,6 +241,7 @@ def compare_history(audit, data):
 
     stats = BattleRecord.from_dict(data).statistics
     require(stats.get('hp_settlement_basis') == 'atomic_hp_v8_ledger_only', 'expected ledger-only history')
+    require(stats.get('unapplied_modifiers', 0) == audit.total['unapplied'], 'unapplied history count mismatch')
     metadata = data['metadata']
     watermark = metadata.get('event_source_final_watermark') or {}
     require(watermark.get('sequence') == audit.cursor and all(value is not None and watermark.get(k) == value

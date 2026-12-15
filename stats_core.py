@@ -152,6 +152,7 @@ class Statistics:
         self.settlement_bar_origins = {}
         self.settlement_supplements = {}
         self.settlement_unassigned = {'hits': 0, 'hp': 0.0, 'shield': 0.0}
+        self.unapplied_modifiers = 0
         self.settlement_boss_unassigned = 0
         self.settlement_unscoped_hits = 0
         self.settlement_unscoped = False
@@ -2210,6 +2211,8 @@ class Statistics:
             if self._ledger_only:
                 result['atomic_hp_settlement_version'] = 8
                 result['hp_settlement_basis'] = LEDGER_ONLY_BASIS
+                if self.unapplied_modifiers:
+                    result['unapplied_modifiers'] = self.unapplied_modifiers
             elif self.atomic_hp_settlement_version in (2, 3, 4, 5, 6, 7):
                 capability = int(self.atomic_hp_settlement_version)
                 result['atomic_hp_settlement_version'] = capability

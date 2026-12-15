@@ -2570,6 +2570,8 @@ let enemyMaxHpReady=false;
 // C8 binds originals at Apply, even when the optional output observer is
 // unavailable. Outputs still identify conflicts or unowned activity.
 const outputObserverAvailable=cfg.methods.filter(m=>m.owner==='Entity'&&m.name==='OnAfterOutputDamage').length===1;
+const ledgerCallsObservable=atomicHitEvidence&&['Unit.OnTakeDamage','BlockDamage._AssignDynamicVar'].every(
+ key=>cfg.methods.filter(m=>m.owner+'.'+m.name===key).length===1);
 const enemyDamageReady=!!enemyEntryConfig&&(atomicHitEvidence?
  cfg.methods.filter(m=>m.owner==='Entity'&&m.name==='ApplyModifier').length===1:outputObserverAvailable);
 let enemyDamageUnknown=false;
@@ -4123,7 +4125,7 @@ function atomicOutputPendingFrame(owner,output,target,identity,type,when){
 // Bounded separate lanes keep the opening controls from crowding out a
 // later problem. Sampling limits apply only to the optional comparison log.
 function newHitReferenceSamples(){
- return {positive:0,zero:0,unverified:0,hits:0,gaps:{},orphanTargets:0,orphanHp:0};
+ return {positive:0,zero:0,unverified:0,hits:0,unapplied:0,gaps:{},orphanTargets:0,orphanHp:0};
 }
 let hitReferenceSamples=newHitReferenceSamples();
 const HIT_SAMPLE_BLOCKS=4;
@@ -4138,8 +4140,14 @@ function hitReferenceBits(mod,held){
 }
 function hitReferenceOpen(frame){
  // Positive and stationary callbacks share the transaction's bounded budget.
- frame.scope.hitReference={applyOpen:hitReferenceBits(frame.scope.mod,frame.scope.atomicSourceReference?.hitAccumulator),unitAttempts:0,units:0,
-  executions:0,assignments:0};
+ const scope=frame.scope;
+ const ref=scope.hitReference={applyOpen:hitReferenceBits(scope.mod,scope.atomicSourceReference?.hitAccumulator),
+  unitAttempts:0,units:0,executions:0,assignments:0};
+ // The modifier snapshot already contains the signed delta. Its endpoints
+ // can contradict a non-settlement, never substitute for a resource write.
+ if(scope.atomicNominalEntryBits===0n||frame.hpEndpoints[0]===0)try{
+  ref.deltaOpen=fixedBits(scope.mod.add(0x48).readS64());
+ }catch(_){/* Missing endpoints cannot establish non-settlement. */}
 }
 function hitReferenceBlock(ref,call,args){
  if(ref.units!==1||ref.unitClose!==undefined)ref.unscoped=true;
@@ -4186,6 +4194,36 @@ function hitReferenceUnitExit(invocation,when){
  const tx=atomicTransactions.get(atomicTxKey(scope.when,scope.tid));
  if(tx&&!enemyHpWrites.has(atomicTargetKey(scope.target)))ref.unitAt=tx.transfers.length;
 }
+function ledgerObservationBound(frame,end){
+ const scope=frame.scope;
+ return atomicShieldCopyMethod&&atomicSourceReferenceClasses&&scope.atomicHpReturn===end&&
+  frame.atomicHpEvent?.proof?.method==='Entity.ApplyModifier'&&frame.componentCapture?.identity_verified&&
+  [1,2,3].includes(frame.damageType)&&!scope.atomicSourceConflict&&!scope.settlementDomainUncertain&&
+  !scope.targetObservationCrossThreadActivity&&!scope.targetHitAmbiguous&&!scope.nestedModifierConflict;
+}
+// A formula is an offer. A leaf with no available input or HP balance can
+// close without settlement only when *both* observation channels are intact.
+// No Unit, block or HP writer (even a stationary one) may have participated.
+function unappliedModifier(frame,ledger,end,match){
+ const scope=frame.scope,ref=scope.hitReference,hit=frame.atomicHpEvent;
+ const [opening,closing]=frame.hpEndpoints;
+ if(!match||!ref||!ledgerCallsObservable||!ledgerObservationBound(frame,end)||ref.nested||
+    !Number.isFinite(opening)||opening<0||opening!==closing||opening>0&&match.entry_bits!=='0'||
+    match.entry_bits!==match.return_bits||frame.entrySequence+1!==hit.sequence||
+    frame.hpSpan[0]!==frame.hpSpan[1]||frame.atomicHpDebit!==0||frame.atomicShieldDebit!==0||
+    ledger.crossThreadDirty||ledger.hpDiscontinuity||!ledger.consistentUid||
+    frame.componentActivityEpoch!==(ledger.componentActivityEpoch??0)||
+    frame.componentFinishCount!==(ledger.componentFinishCount??0)||
+    ref.unitAttempts!==0||ref.units!==0||ref.executions!==0||ref.assignments!==0||
+    ref.capacity||ref.unmatched||ref.unscoped||ref.applyOpen!==0n||ref.applyClose!==0n||
+    frame.shieldComponentIssue||frame.shieldCopyPending||frame.shieldLayers?.length||
+    scope.numericShieldUnknown||scope.unmatchedShield||scope.unclockedShield||ref.deltaOpen!==0n)return null;
+ const deltaClose=fixedBits(scope.mod.add(0x48).readS64());
+ if(deltaClose!==0n)return null;
+ return {match,cancel_reason:frame.componentCapture.cancel,apply_entry_bits:String(ref.applyOpen),
+  apply_return_bits:String(ref.applyClose),delta_entry_bits:String(ref.deltaOpen),delta_return_bits:String(deltaClose),
+  unit_attempts:ref.unitAttempts,executions:ref.executions,assignments:ref.assignments};
+}
 // Certify the accumulator on this hit only. The transfer amount comes from
 // the matching native returns. Amounts and ordered assignments can veto it,
 // but their difference or sum alone can never establish a missing endpoint.
@@ -4193,11 +4231,7 @@ function hitAccumulatorReceipt(frame,shield,end){
  const scope=frame.scope,ref=scope.hitReference;
  if(!ref)return null;
  ref.stage='binding';
- if(!atomicShieldCopyMethod||!atomicSourceReferenceClasses||scope.atomicHpReturn!==end||
-    frame.atomicHpEvent?.proof?.method!=='Entity.ApplyModifier'||!frame.componentCapture?.identity_verified||
-    ![1,2,3].includes(frame.damageType)||scope.atomicSourceConflict||scope.settlementDomainUncertain||
-    scope.targetObservationCrossThreadActivity||scope.targetHitAmbiguous||scope.nestedModifierConflict||
-    ref.unitAttempts!==1||ref.units!==1)return null;
+ if(!ledgerObservationBound(frame,end)||ref.unitAttempts!==1||ref.units!==1)return null;
  ref.stage='endpoints';
  if(ref.applyOpen!==0n||ref.unitOpen!==0n||typeof ref.unitClose!=='bigint'||ref.unitClose<0n||
     ref.unitClose!==ref.applyClose||ref.unitClose>BigInt(Number.MAX_SAFE_INTEGER))return null;
@@ -4284,8 +4318,8 @@ function ledgerGapReasons(frame,ledger,target){
  return gaps;
 }
 function ledgerCoverage(){
- const {hits,gaps,orphanTargets,orphanHp}=hitReferenceSamples;
- return {version:1,hits,gaps:{...gaps},orphan_targets:orphanTargets,orphan_hp:orphanHp,
+ const {hits,unapplied,gaps,orphanTargets,orphanHp}=hitReferenceSamples;
+ return {version:1,hits,...(unapplied?{unapplied}:{}),gaps:{...gaps},orphan_targets:orphanTargets,orphan_hp:orphanHp,
   output_observer:outputObserverAvailable};
 }
 function publishHitReference(frame,ledger,bodySequence,target){
@@ -4294,6 +4328,7 @@ function publishHitReference(frame,ledger,bodySequence,target){
  const scope=frame.scope,report=hitReferenceSamples;
  report.hits++;
  const fact=frame.publishedFact;
+ if(fact?.unapplied){report.unapplied++;return;}
  const closed=target.verified&&fact?.hit_accumulator&&fact.nominal&&fact.terminal&&fact.mitigation;
  const lane=closed?(ref.unitClose>0n?'positive':'zero'):'unverified';
  let gaps=null,novel=false;
@@ -4359,6 +4394,19 @@ function ledgerTerminal(frame,ledger,hit){
   return {state:'finished',finish_sequence:finish.sequence,transfer_index:index};
  return null;
 }
+// The final amount already has an independent receipt (formula transition
+// or first owned shield input). Bind the two remaining fixed-point operands
+// to that same calculation. The sign of the change is an outcome.
+function ledgerFormulaPair(scope,nominal,pair){
+ const formula=scope.mitigation;
+ if(!nominal||!pair||pair.after!==nominal.amount||!formula||
+    formula.raw!==scope.atomicNominalEntryBits||typeof formula.beforeRaw!=='bigint'||
+    !(formula.beforeRaw>0n&&formula.raw>0n)||BigInt(Number(formula.raw))!==formula.raw||
+    BigInt(Number(formula.beforeRaw))!==formula.beforeRaw||
+    Number(formula.beforeRaw)/4294967296!==pair.before)return null;
+ if(nominal.method==='shield_incoming'&&Number(formula.raw)/4294967296!==nominal.amount)return null;
+ return [String(formula.beforeRaw),String(formula.raw)];
+}
 function atomicCaptureComponentFacts(frame,ledger,end){
  if(!atomicHpMain||!ledger||!frame.atomicHpEvent){
   if(atomicShieldTotal&&!frame.atomicHpEvent)atomicShieldTotalFail(frame,'unbound_original','emit');
@@ -4395,10 +4443,22 @@ function atomicCaptureComponentFacts(frame,ledger,end){
   // V5 owns a unique formula result and its exact Apply entry/return bits.
   // Older output certificates still control their own optional pair, not
   // this separate nominal proof. A post-shield remainder cannot use it.
-  const matched=atomicNominalResult&&cancel===0&&!shield?.length&&Number.isFinite(amount)&&amount>0&&
+  const matched=atomicNominalResult&&cancel===0&&!shield?.length&&Number.isFinite(amount)&&
+   (amount>0||atomicHitEvidence&&amount===0)&&
    (atomicHitEvidence||scope.mitigation?.after===amount)?
    atomicFormulaNominalMatch(scope,frame,hit,end,amount,accumulator):null;
-  if(matched)nominal={method:'formula_matched_result',amount,cancel_reason:0,match:matched};
+  if(atomicHitEvidence&&matched&&!accumulator&&frame.atomicHpDebit===0){
+   const unapplied=unappliedModifier(frame,ledger,end,matched);
+   if(unapplied){
+    frame.componentFact={version:6,frame_id:frame.frameId,entry_sequence:frame.entrySequence,
+     exit_sequence:sequence,target_cid:hit.target,source_instance_uid:hit.source_instance_uid,unapplied};
+    return;
+   }
+  }
+  // A bare offered value is not nominal damage. Without a resource movement
+  // or a closed Unit observation, the operation remains unresolved.
+  if(matched&&amount>0&&(!atomicHitEvidence||accumulator||frame.atomicHpDebit>0))
+   nominal={method:'formula_matched_result',amount,cancel_reason:0,match:matched};
   if(capture.details_status==='eligible'){
   // The return can already be a post-shield remainder. A bare positive value
   // therefore proves no nominal amount without an independent formula match.
@@ -4415,7 +4475,7 @@ function atomicCaptureComponentFacts(frame,ledger,end){
    if(matched){
     try{pair=mitigationEvidence(scope,type,amount);}catch(e){/* The matched result owns nominal independently. */}
    }else pair=mitigationEvidence(scope,type,amount);
-   if(!nominal&&pair&&!scope.mitigation.nominalDirect)nominal={method:'formula_matched_return',amount,cancel_reason:0};
+   if(!atomicHitEvidence&&!nominal&&pair&&!scope.mitigation.nominalDirect)nominal={method:'formula_matched_return',amount,cancel_reason:0};
    if(nominal&&pair)mitigation={before:pair.mitigation_before,after:pair.mitigation_after};
   }
   }
@@ -4429,6 +4489,7 @@ function atomicCaptureComponentFacts(frame,ledger,end){
    nominal=null;mitigation=null;
    if(atomicHitEvidence)capture.details_status='nominal_conflict';
   }
+  else if(atomicHitEvidence)mitigation=ledgerFormulaPair(scope,nominal,mitigation);
   else if(mitigation&&!(mitigation.before>=mitigation.after&&mitigation.after===nominal?.amount)){
    mitigation=null;
    // The owned incoming value proves its own nominal amount. The v4 formula
@@ -4461,7 +4522,7 @@ function atomicCaptureComponentFacts(frame,ledger,end){
   }
   const total=atomicShieldTotalClose(frame,end);
   if(nominal||shield?.length||terminal||total||accumulator)frame.componentFact={
-   version:atomicHitEvidence?5:total?3:nominal?.method==='formula_matched_result'?2:1,frame_id:frame.frameId,
+   version:atomicHitEvidence?6:total?3:nominal?.method==='formula_matched_result'?2:1,frame_id:frame.frameId,
    entry_sequence:frame.entrySequence,exit_sequence:sequence,target_cid:hit.target,
    source_instance_uid:hit.source_instance_uid,nominal,mitigation,shield_layers:shield,terminal,
    ...(atomicHitEvidence?{hit_accumulator:accumulator}:total?{shield_total:total}:{})};
@@ -4540,25 +4601,33 @@ function atomicEmitHpCommit(tx,scope,end){
   if(ledger.outsideEnemyDomain||!ledger.consistentUid){
    if(atomicShieldTotal)atomicShieldTotalFail(frame,'identity_changed','emit');continue;
   }
-  const fact={...frame.componentFact,shield_layers:atomicShieldComponentFacts(frame)};
-  if(fact.shield_total&&!atomicShieldTotalFinalLayers(frame,fact.shield_layers)){
-   delete fact.shield_total;fact.version=fact.nominal?.method==='formula_matched_result'?2:1;
+  const fact=frame.componentFact.unapplied?frame.componentFact:
+   {...frame.componentFact,shield_layers:atomicShieldComponentFacts(frame)};
+  if(fact.unapplied){
+   if(!targets[frame.targetIndex].verified||frame.shieldComponentIssue||frame.shieldCopyPending||
+      frame.shieldLayers?.length)continue;
+  }else{
+   if(fact.shield_total&&!atomicShieldTotalFinalLayers(frame,fact.shield_layers)){
+    delete fact.shield_total;fact.version=fact.nominal?.method==='formula_matched_result'?2:1;
+   }
+   if(fact.nominal?.method==='shield_incoming'&&!fact.shield_layers?.length){fact.nominal=null;fact.mitigation=null;}
+   if(atomicHitEvidence){
+    if(!targets[frame.targetIndex].verified)fact.terminal=null;
+   }else if(!((frame.parentFrameId===0&&targets[frame.targetIndex].verified)||intervalOwners.has(frame.frameId)))
+    fact.terminal=null;
+   // A later frame can invalidate a shared layer. It cannot validate a
+   // formerly absent receipt, nor turn a positive amount into explicit zero.
+   if(fact.hit_accumulator&&(frame.shieldComponentIssue||frame.shieldCopyPending||
+      (fact.shield_layers?.length??0)!==frame.scope.hitReference.assignments)){
+    fact.hit_accumulator=null;frame.scope.hitReference.stage='layer_invalidated';
+   }
+   if(atomicHitEvidence&&fact.nominal?.match&&
+      (!fact.hit_accumulator&&!(frame.atomicHpDebit>0&&targets[frame.targetIndex].verified)||
+       fact.nominal.match.unit_return_at!==undefined&&(!fact.hit_accumulator||!targets[frame.targetIndex].verified))){
+    fact.nominal=null;fact.mitigation=null;
+   }
+   if(!fact.nominal&&!fact.shield_layers?.length&&!fact.terminal&&!fact.shield_total&&!fact.hit_accumulator)continue;
   }
-  if(fact.nominal?.method==='shield_incoming'&&!fact.shield_layers?.length){fact.nominal=null;fact.mitigation=null;}
-  if(atomicHitEvidence){
-   if(!targets[frame.targetIndex].verified)fact.terminal=null;
-  }else if(!((frame.parentFrameId===0&&targets[frame.targetIndex].verified)||intervalOwners.has(frame.frameId)))
-   fact.terminal=null;
-  // A later frame can invalidate a shared layer. It cannot validate a
-  // formerly absent receipt, nor turn a positive amount into explicit zero.
-  if(fact.hit_accumulator&&(frame.shieldComponentIssue||frame.shieldCopyPending||
-     (fact.shield_layers?.length??0)!==frame.scope.hitReference.assignments)){
-   fact.hit_accumulator=null;frame.scope.hitReference.stage='layer_invalidated';
-  }
-  if(fact.nominal?.match?.unit_return_at!==undefined&&(!fact.hit_accumulator||!targets[frame.targetIndex].verified)){
-   fact.nominal=null;fact.mitigation=null;
-  }
-  if(!fact.nominal&&!fact.shield_layers?.length&&!fact.terminal&&!fact.shield_total&&!fact.hit_accumulator)continue;
   const next=atomicComponentBudgetAfter(fact,componentBytes+(components.length?1:0),tx.frames.size===1);
   if(next>atomicComponentLimit){componentOmitted++;frame.componentOmitted=true;if(atomicShieldTotal)atomicShieldTotalFail(frame,'capacity','emit');continue;}
   components.push(fact);componentBytes=next;
@@ -6730,16 +6799,18 @@ function captureMitigation(scope,source){
 function atomicFormulaNominalMatch(scope,frame,hit,end,amount,accumulator){
  const result=scope.mitigation,matched=result?.nominalMatch,raw=scope.atomicNominalEntryBits;
  if(!matched||scope.atomicHpReturn!==end||scope.mitigationModifierReused||![1,2,3].includes(frame.damageType)||
-    !sameMitigationTime(scope.when,end)||result.type!==frame.damageType||raw===undefined||raw<=0n||
+    !sameMitigationTime(scope.when,end)||result.type!==frame.damageType||raw===undefined||raw<0n||
+    raw===0n&&!atomicHitEvidence||
     result.raw!==raw||
     matched.sourceUid!==hit.source_instance_uid||matched.targetUid!==frame.uid||
     matched.sourceId!==frame.source||matched.targetId!==hit.target||
     !result.source.equals(scope.nativeModifierSource)||!result.target.equals(scope.target))return null;
  const final=fixedBits(scope.mod.add(0x30).readS64());
- if(final<=0n||Number(final)/4294967296!==amount||atomicHitEvidence&&BigInt(Number(final))!==final)return null;
+ if(final<0n||Number(final)/4294967296!==amount||atomicHitEvidence&&BigInt(Number(final))!==final)return null;
  const match={formula_bits:String(result.raw),entry_bits:String(raw),return_bits:String(final),
   source_instance_uid:matched.sourceUid,target_uid:String(matched.targetUid),damage_type:result.type};
  if(raw===final)return match;
+ if(raw===0n||final===0n)return null;
  // Unit's return proves an adjustment only when the formula was still
  // present at entry, no shield moved, and the return preceded this hit's
  // first debit. Never use a clipped HP amount to reconstruct the offer.
@@ -7716,6 +7787,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      // The independent-writer certificate requires an unnested raw call,
      // including foreign/unknown calls absent from the money stack.
      if(!atomicHitEvidence){this.hpWriterUncertain=true;for(const parent of raw)parent.hpWriterUncertain=true;}
+     else if(raw.at(-1)?.hitReference)raw.at(-1).hitReference.nested=true;
     }else{raw=[];activeApplyScopes.set(this.tid,raw);}
     raw.push(this);
    }else if(atomicHitEvidence&&(this.name==='Unit.OnTakeDamage'||this.name==='BlockDamage.Execute'||

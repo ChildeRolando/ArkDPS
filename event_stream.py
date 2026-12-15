@@ -11,7 +11,7 @@ from math import isfinite
 
 from stats_core import ENEMY_STATE_KINDS, Statistics
 from deployment_lifecycle import lifecycle_proof
-from atomic_components import ComponentResolution
+from atomic_components import ComponentResolution, UnappliedModifier
 from atomic_hp import atomic_settlement_resolutions
 from event_probe import BarrierBusy, StreamGap, contract_for
 
@@ -250,6 +250,21 @@ class EventStream:
                 or type(self.statistics.damage_settlement_version) is not int
                 or self.statistics.damage_settlement_version != 8):
             self._fail('invalid consumer HP evidence decision')
+        if type(damage_components) is UnappliedModifier:
+            # This positional-only decision cannot be supplied by the original.
+            # Retain order and deduplication without observing a deployment,
+            # starting a skill, altering an elemental bar or paying a hit.
+            decision = damage_components
+            if (kind != 'damage_settlement' or hp_evidence is not True
+                    or self.statistics.atomic_hp_settlement_version != 8
+                    or type(amount) not in (int, float) or amount != 0
+                    or (sequence, source_instance_uid, target_uid, damage_type) != (
+                        decision.sequence, decision.source_instance_uid, decision.target_uid, decision.damage_type)):
+                self._fail('invalid unapplied modifier decision')
+            if not skip_scope and (not settlement_identity or settlement_identity[0] != 'foreign'):
+                self.statistics.unapplied_modifiers += 1
+            self._record_receipt(sequence, frame, game_time, payload, replay_record)
+            return
         if damage_components is not None and (type(damage_components) is not ComponentResolution
                 or kind != 'damage_settlement' or self.statistics.damage_settlement_version != 8
                 or self.statistics.atomic_hp_settlement_version not in (4, 5, 6, 7, 8)):

@@ -209,6 +209,9 @@ def _validate_hp_evidence(lane, statistics):
 
 def _validate_statistics_hp_evidence(statistics):
     ledger_only = statistics.get('atomic_hp_settlement_version') == 8
+    if 'unapplied_modifiers' in statistics:
+        count = statistics['unapplied_modifiers']
+        _require(ledger_only and type(count) is int and 0 < count < 2**53, 'invalid unapplied modifier count')
     if ledger_only or statistics.get('hp_settlement_basis') == LEDGER_ONLY_BASIS:
         _require(ledger_only and type(statistics['atomic_hp_settlement_version']) is int
                  and type(statistics.get('damage_settlement_version')) is int
