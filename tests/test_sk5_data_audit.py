@@ -153,7 +153,8 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
             wall = second + delay
             total += 153 * sum(e['kind'] == 'damage_settlement' for e in batch)
             sample['rows'][0].update(id=audit.ACTOR, damage=total)
-            sample.update(session=name, observed_at=wall, global_total=total, sum_damage=total)
+            sample.update(session=name, observed_at=wall, global_total=total, sum_damage=total,
+                          paused=False, read_ms=0.0, event_capability={'status': 'ready', 'error': None})
             observation = dict(feed="case", sequence=lifecycle, kind="sample", generation=n,
                                sample=sample, events=dict(drain=dr, sequence=sequence,
                                    before=copy.deepcopy(sample_mark), after=sample_mark))
@@ -168,6 +169,8 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                 sample['state'] = 3
                 if delay == 6:
                     observation['events'] = None
+            # Keep the display copy independent of changes to the recorded physical read.
+            final = copy.deepcopy(sample)
             emit("lifecycle_observation", wall, observation)
             mark = dict(sequence=sequence, frame=frame, game_time=frame/32, native_process_pid=2, native_generation=n,
                         native_session=native)
@@ -181,15 +184,14 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                        lifecycle_presence_complete=True, presence_complete=True)
             stats = dict(session=name, adapter_session=name, snapshot_revision=revision, game_time=frame/32,
                          ended=False, totals_complete=True, coverage_start=0, rows={audit.ACTOR: row})
-            final = dict(frame=frame, game_time=frame/32, native_rows=copy.deepcopy(sample['rows']),
+            final.update(native_rows=final['rows'],
                          rows=[dict(id=audit.ACTOR, name="actor", damage=total, physical=total, arts=None,
                                     true=None, elemental=None, dps=total / (frame/32), recent_dps=None,
                                     share=1.0 if total else 0)],
-                         global_total=total, sum_damage=total, global_heal=sample['global_heal'],
-                         session=name, battle_id=name, native_session=native, statistics=copy.deepcopy(stats),
+                         battle_id=name, statistics=copy.deepcopy(stats),
                          state=2, lifecycle_state="finalizing" if observation["kind"] == "terminal" else "playing",
                          event_watermark=mark, event_status="recording", event_error=None,
-                         observed_at=wall, snapshot_revision=revision, statistics_complete=True)
+                         snapshot_revision=revision, statistics_complete=True)
             begin, end = emit("published", wall, final)
             if frame == 770:
                 hit.update(publication=dict(offset=begin, end=end, wall=wall, observed_at=wall),
@@ -492,6 +494,97 @@ def test_observation_binding_through_terminal(case, reason):
         assert len(audit.check_stream(*args)) == 2
 
 
+READ_IDENTITY_CASES = [
+    (1, 'missing_guard', 'invalid_first_read'),
+    (2, 'missing_guard', 'invalid_sample_read'), (2, 'birth', 'invalid_sample_read'),
+    (2, 'paired_pid', 'invalid_sample_read'), (2, 'serial', 'invalid_sample_read'),
+    (2, 'before', 'invalid_sample_read'), (2, 'after', 'invalid_sample_read'),
+    (2, 'drain', 'invalid_sample_read'), (2, 'mark_generation', 'invalid_sample_read'),
+    (2, 'paired_platform', 'invalid_sample_read'), (2, 'guard_frame', 'invalid_sample_read'),
+    (2, 'paired_battle_type', 'invalid_sample_read'),
+    (5, 'birth', 'invalid_sample_read'), (5, 'missing_guard', 'invalid_sample_read'),
+    (1, 'pub_guard', 'publication_identity'), (2, 'pub_battle', 'publication_identity'),
+    (2, 'pub_pid', 'publication_identity'), (2, 'pub_birth', 'publication_identity'),
+    (2, 'pub_stage_id', 'publication_identity'), (2, 'pub_platform', 'publication_identity'),
+    (2, 'pub_source_build', 'publication_identity'), (2, 'pub_metadata', 'publication_identity'),
+    (2, 'pub_missing_battle', 'publication_identity'), (2, 'pub_guard_type', 'publication_identity'),
+    (5, 'pub_battle', 'publication_identity'), (6, 'pub_guard', 'publication_identity'),
+    (1, 'pub_missing_read_ms', 'publication_identity'), (1, 'pub_time_type', 'sample_publication_mismatch'),
+    (2, 'pub_paused_type', 'publication_identity'),
+    (2, 'pub_heal', 'publication_identity'), (5, 'pub_capability', 'publication_identity'),
+    (6, 'pub_presence', 'publication_identity'),
+]
+
+
+def read_identity_fixture(generation, delay, case, *, native_first=False):
+    def alter(kind, data):
+        if kind == 'lifecycle_observation' and not case.startswith('pub_'):
+            point = data['sample']
+        elif kind == 'published' and case.startswith(('pub_', 'paired_')):
+            point = data
+        else:
+            return
+        if point['observed_at'] != generation * 10 + delay:
+            return
+        guard = point['native_window_guard']
+        if case in ('missing_guard', 'pub_guard'):
+            del point['native_window_guard']
+        elif case in ('birth', 'paired_pid'):
+            index = 1 if case == 'birth' else 0
+            for side in ('before', 'after'):
+                guard['process_instance_' + side][index] += 1
+        elif case == 'guard_frame':
+            guard['before']['frame'] += 1
+        elif case == 'serial':
+            guard['battle_serial'] += 1
+        elif case in ('before', 'after', 'drain'):
+            data['events'][case]['native_identity']['level'] = '0x90000'
+        elif case == 'mark_generation':
+            data['events']['before']['native_generation'] = 3 - generation
+        elif case == 'paired_platform':
+            del point['battle_metadata']['platform']
+        elif case == 'paired_battle_type':
+            # Iterating a one-key object would yield the expected digest as well.
+            point['battle_identity'] = {point['battle_identity'][0]: True}
+        elif case == 'pub_battle':
+            point['battle_identity'] = first_read(3 - generation, 0)[0]['battle_identity']
+        elif case == 'pub_missing_battle':
+            del point['battle_identity']
+        elif case == 'pub_pid':
+            guard['process_instance_before'][0] += 1
+        elif case == 'pub_birth':
+            guard['process_instance_after'][1] += 1
+        elif case == 'pub_guard_type':
+            guard['version'] = True
+        elif case == 'pub_metadata':
+            del point['battle_metadata']
+        elif case == 'pub_missing_read_ms':
+            del point['read_ms']
+        elif case == 'pub_time_type':
+            point['observed_at'] = float(point['observed_at'])
+        elif case == 'pub_paused_type':
+            point['paused'] = 0
+        elif case == 'pub_heal':
+            point['global_heal'] += 1
+        elif case == 'pub_capability':
+            del point['event_capability']['error']
+        elif case == 'pub_presence':
+            point['presence_duration_supported'] = False
+        elif case in ('pub_stage_id', 'pub_platform', 'pub_source_build'):
+            point['battle_metadata'][case.removeprefix('pub_')] = 'foreign'
+        else:
+            raise AssertionError(case)
+
+    return fixture(alter, native_first=native_first, refresh_round=generation)
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('delay,case,reason', READ_IDENTITY_CASES)
+def test_read_identity(generation, delay, case, reason):
+    with pytest.raises(audit.Refused, match=reason):
+        audit.check_stream(*read_identity_fixture(generation, delay, case))
+
+
 REFRESH_CASES = [
     ('valid', None), ('pid', 'invalid_sample_read'), ('birth', 'invalid_sample_read'),
     ('missing_guard', 'invalid_sample_read'), ('wrong_serial', 'invalid_sample_read'),
@@ -627,6 +720,8 @@ def test_first_hit_binding(generation, case):
 # Round two has a second settlement at delay 5 and a same-clock refresh at 6.
 PROJECTION_CASES = [
     (1, 'unknown', None), (1, 'no_actor', None), (1, 'zero', None),
+    (1, 'invented_total', 'premature_damage'), (1, 'missing_total', 'premature_damage'),
+    (2, 'unknown', 'published_damage'),
     (1, 'global_total', 'premature_damage'), (1, 'sum_damage', 'premature_damage'),
     (1, 'native', 'premature_damage'), (1, 'invented_zero', 'premature_damage'),
     (1, 'display', 'premature_damage'), (2, 'identity', 'published_damage'),
@@ -655,13 +750,17 @@ def projection_fixture(delay, case, *, native_first=False):
                 sample[case] = 9
             elif case == 'native':
                 sample['rows'][0]['damage'] = 9
-            elif case in ('unknown', 'no_actor', 'invented_zero'):
+            elif case in ('unknown', 'no_actor', 'invented_zero', 'invented_total', 'missing_total'):
                 sample.update(global_total=None, sum_damage=None, rows=[])
         if kind != 'published' or data['observed_at'] != 20 + delay:
             return
         stats = data['statistics']
-        if case in ('unknown', 'no_actor', 'invented_zero'):
+        if case in ('unknown', 'no_actor', 'invented_zero', 'invented_total', 'missing_total'):
             data['native_rows'] = []
+            if case == 'missing_total':
+                del data['global_total']
+            elif case != 'invented_total':
+                data['global_total'] = None
             stats['rows'][audit.ACTOR]['damage'] = None
             if case == 'no_actor':
                 stats['rows'].clear()

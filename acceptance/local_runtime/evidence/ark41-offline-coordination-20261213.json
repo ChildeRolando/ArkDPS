@@ -5910,5 +5910,70 @@
     "limitations": [
       "Unattended execution is supported by the original supervisor records only. The audit checks recorded ACKs. It does not verify normal settlement, lossless exit, fully offline cold start or the cause of prior startup failures."
     ]
+  },
+  "review_sk5_read_identity": {
+    "findings": [
+      "R49",
+      "R50"
+    ],
+    "reviewed_head": "5c64142f15ebf0958587506fb968da9e2d8e2e02",
+    "scope": "Offline audit of live_series_168dc1c0, six historical attempts and memory-only negative controls.",
+    "repair": [
+      "Require the native PC identity of each physical sample and terminal read to match its before and after marks and its drain in the current generation. Keep the separate no-event refresh, end and terminal tail checks.",
+      "Require the three physical identity fields and check every unmodified sample field against the paired publication with JSON types preserved. Compare observed_at separately at the original decimal precision. Keep the display projections for rows, state and sum_damage.",
+      "For an empty pre-hit read with an explicit null native total, preserve that null in the publication and verify a zero display sum. Reject missing, invented or post-hit unknown totals."
+    ],
+    "regression_owners": [
+      "tests/test_sk5_data_audit.py",
+      "tests/test_ark41_offline.py",
+      "tests/test_bound_battle_audit.py"
+    ],
+    "verification": {
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py -k read_identity",
+      "focused": "With the 5c64142 audit loaded in memory, 126 failed and 2 passed. The first battle already rejected a missing guard on the initial read. All 128 passed after repair. Removing the after mark, generation comparison and published guard comparison in memory caused 28 failures.",
+      "memory_controls": {
+        "method": "Substitute equal-length bytes through Path.open on b25769c1 lines 1171 and 1173 and 48f80def lines 1187 and 1189. Use evaluate_attempt and aggregate. Input digests matched before and after repair.",
+        "per_record": [
+          "On the first hit, shift both births by one tick, omit the guard, shift one PID, shift both PIDs in both copies, change the serial or change the before frame.",
+          "Change only the publication to use the second battle identity, a different before PID, a different after birth or the armor_4 stage."
+        ],
+        "baseline": "Both originals and all 20 variants returned 0 with two rounds and one SDK warning each.",
+        "repaired": "Both originals retained their results. All 20 variants returned 1 with no rounds or warnings. 12 invalid_sample_read and 8 publication_identity refusals.",
+        "mixed_cli": "One offline coexistence.main request shifted the b25769c1 sample birth, replaced the 48f80def published battle identity and omitted the de3ab1de sample guard at line 1217. Three passes became three refusals in order, invalid_sample_read, publication_identity and invalid_sample_read. Exit 1, zero warnings and retained_order.verified=false."
+      },
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <fresh canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "7f93a5f922c06a9210dd98b52f4a1afbafe82ac89cc4f1cc0eca1aefd8d6fa53",
+        "comparison": "All 57 audit input hashes matched. Six round reports, guarded sources and shutdown records matched the supervisor receipt. All 1239 physical reads with marks and five terminal refreshes matched the identities in their 1244 publications."
+      },
+      "supervisor_series": "live_series_168dc1c0.verification.live_record_command exited 0. Rechecked the ledger, 84 original file hashes, both earlier indexes and seven separate failures.",
+      "compatibility": "Replayed retained_original_cases. All six attempts retained counts, exit codes, acceptance, status and reasons, including two warnings and four refusals.",
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_sk5_controller_identity.py tests/test_sk5_native_first_audit.py tests/test_sdk_exit_policy.py tests/test_ark41_offline.py tests/test_sk5_data_audit.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_bound_battle_audit.py tests/test_no_legacy_tk.py tests/test_battle_lifecycle.py tests/test_collection_session.py tests/test_lifecycle_full_cycle_panel.py tests/test_lifecycle_quality_isolation.py tests/test_next_native_battle_start.py tests/test_battle_history.py tests/test_lifecycle_events.py tests/test_multiplayer_integration.py tests/test_desktop_refresh_budget.py tests/test_event_retry.py tests/test_event_window_recovery.py tests/test_autochess_scope_end.py tests/test_desktop_native_autochess_projection.py tests/test_multiplayer_projection_snapshot.py tests/test_native_pc_repeated_battle_start.py",
+      "package_cross_check": {
+        "command": "python -I -B -S -X utf8 check_bindings.py",
+        "result_sha256": "5298786fc982b3355fda1e14d19b5303b1e16103f14ab517fa49cc1770aa7a3c",
+        "scope": "The supervisor projection script rechecked the 17594ba package and four captures. It matched 1878 samples, nine terminal reads with events, eight refreshes, 1895 publications and 18 copied fields. Only 1244 publications belong to this series. The separate 72e65796 recording contributes no starts to this count.",
+        "copy_controls": "Checked all 1244 original copies. Individually removing and changing each of the 17 fields compared by check_publication_copy produced 34 publication_identity refusals. Separate tests cover exact observed_at values and types."
+      },
+      "regression": "With PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 the final run passed 2931 tests across 30 files, with zero skips. The extended copy and projection cases initially exposed 26 failures including pre-hit totals. The updated fixture preserves the unknown raw value and independently checks the displayed zero."
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Only the supervisor records establish unattended execution. Offline replay checks recorded ACKs. Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
+    ]
   }
 }

@@ -300,10 +300,15 @@ def check_published_damage(publication, sample, count):
     require(numeq(stats.get("coverage_start"), 0), "archive_coverage")
     require(set(rows) == {ACTOR} or (not count and rows == {}), reason)
     amount = count * DAMAGE
-    for key in ("global_total", "sum_damage"):
-        require(numeq(publication.get(key), amount), reason)
-        if count or sample.get(key) is not None:
-            require(_same(sample.get(key), publication[key]), reason)
+    # An empty pre-hit read can explicitly lack a native total. Only the
+    # projected sum becomes zero. Neither a missing key nor a hit qualifies.
+    require("global_total" in sample and "global_total" in publication
+            and _same(sample["global_total"], publication["global_total"]), reason)
+    if count or sample.get("rows") != [] or sample["global_total"] is not None:
+        require(numeq(publication["global_total"], amount), reason)
+    require(numeq(publication.get("sum_damage"), amount), reason)
+    if count or sample.get("sum_damage") is not None:
+        require(_same(sample.get("sum_damage"), publication["sum_damage"]), reason)
     if rows:
         check_damage(rows[ACTOR], count, reason)
     # Reuse the window's projection, including rates and the distinction between zero and unknown.
@@ -446,7 +451,11 @@ def check_native_readiness(seen, ready, root, pin):
 def physical_sample(entry, hit, feed, wall, previous):
     """Bind the physical read before any drain or publication can use it."""
     sample = entry.get("sample")
-    require(isinstance(sample, dict), "invalid_first_read" if previous is None else "invalid_sample_read")
+    reason = "invalid_first_read" if previous is None else "invalid_sample_read"
+    require(isinstance(sample, dict), reason)
+    metadata = sample.get("battle_metadata")
+    require(isinstance(metadata, dict) and metadata.get("platform") == "native_pc"
+            and metadata.get("stage_id") == LEVEL and isinstance(sample.get("battle_identity"), list), reason)
     require(type(sample.get("state")) is int and sample["state"] == (3 if entry["kind"] == "terminal" else 2),
             "publication_lifecycle")
     require(sample.get("session") == f'{feed}:{entry["generation"]}' == hit["battle_id"]
@@ -458,6 +467,14 @@ def physical_sample(entry, hit, feed, wall, previous):
     else:
         require(observed >= previous["observed_at"], "stale_publication")
     return sample
+
+
+def check_publication_copy(sample, published):
+    """Check every field copied by display_sample, including optional read evidence."""
+    # observed_at was compared as an exact decimal before pairing the records.
+    # The other three fields have dedicated display and lifecycle checks.
+    copied = {k: v for k, v in sample.items() if k not in ("observed_at", "rows", "state", "sum_damage")}
+    require(_same(copied, {k: published[k] for k in copied if k in published}), "publication_identity")
 
 
 def check_publication_lifecycle(sample, published, previous, tail_expected):
@@ -650,6 +667,10 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                 else:
                     require(x['kind'] in ('sample', 'terminal'), 'invalid_sample_read')
                     sample = pending_sample
+                    # The session string alone cannot attest to this physical read.
+                    require(all(_native_pc_mark_binding_valid(sample, point) is True
+                                and point['native_generation'] == x['generation']
+                                for point in (evidence['before'], evidence['after'], dr)), 'invalid_sample_read')
                 seq = baseline_barrier(evidence['before'], sample, evidence['after'],
                                        contract=NATIVE_PC_CONTRACT)
                 NATIVE_PC_CONTRACT.validate_binding(sample, dr)
@@ -746,7 +767,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             issued = ns_to_seconds(hit["started_ns"])
             require(hit["boundary"]["offset"] <= start and clock_number(x.get("observed_at"))
                     and issued < x["observed_at"] and issued < wall, "stale_publication")
-            require(pending_sample is not None and pending_sample["observed_at"] == x["observed_at"]
+            require(pending_sample is not None and type(pending_sample["observed_at"]) is type(x["observed_at"])
+                    and pending_sample["observed_at"] == x["observed_at"]
                     and type(x["frame"]) is int and pending_sample["frame"] == x["frame"],
                     "sample_publication_mismatch")
             if pending_refresh:
@@ -784,6 +806,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                     "invalid_terminal_boundary" if pending_sample.get("state") == 3 else "publication_clock")
             require(numeq(st.get("game_time"), event_mark["game_time"]), "publication_clock")
             check_published_damage(x, pending_sample, count)
+            check_publication_copy(pending_sample, x)
             pending_sample = None
             previous = x
             samples += 1

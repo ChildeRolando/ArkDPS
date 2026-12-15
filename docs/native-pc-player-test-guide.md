@@ -97,6 +97,10 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 每局首读必须落在冻结范围外。即使日志写入时间 `wall` 晚于发令，物理采样的 `sample.observed_at` 早于发令仍返回 `stale_first_read`。采样时间不得倒退或晚于写入时间。每次物理采样都须与一次发布的帧和 `observed_at` 对应，包括没有新事件的终态采样。时间按原始十进制秒核对，采样与发布副本不一致返回 `sample_publication_mismatch`。发布的采样时间和写入时间都必须严格晚于发令，等时返回 `stale_publication`。任一局失证都不输出逐局结果或 SDK 收尾告警。
 
+带事件水位的 `sample` 和 `terminal` 每次都要核对本次物理读取的 `native_window_guard`。采样的进程与出生时间、战局对象、关卡、构建和时钟须与读取前后的 mark 及本次 `drain` 一致，三者的原生代次均须匹配本局。即使采样和发布同时写入同一个错误 PID，也会在首读时返回 `invalid_first_read`，在后续读取时返回 `invalid_sample_read`。
+
+每次发布必须保留同次物理采样的 `battle_identity`、`native_window_guard` 和 `battle_metadata`，包括关卡、平台和构建。审计还逐项核对所有原样复制的字段及类型，包括本次读取才有的可选字段。发布缺失身份或复制内容冲突返回 `publication_identity`。采样时间仍按原始十进制值单独核对，显示状态、行和合计按下文的转换规则核对。两局的身份反例及原件对照见离线证据的 `review_sk5_read_identity`。
+
 当 `terminal` 采样的 `events` 为 `null` 时，审计复用本局最后一个已验证的 mark，核对进程及出生、战局对象、帧和逻辑时间。缺少守卫或绑定冲突返回 `invalid_sample_read`。刷新不推进事件序号。该次采样的 `game_time`、`rows` 和累计值须分别匹配发布水位、`native_rows` 和发布的累计值，否则返回 `sample_publication_mismatch`。尾部检查和归档均使用最新物理采样。即使两次读取同帧同值，归档 `last_sample` 沿用上次的 `observed_at` 也会返回 `invalid_terminal_archive`。
 
 每局控制器的首击回执来自首次出现已观测伤害的发布。审计按记录的字节范围核对该次发布，要求回执的帧、`event_status` 和完整 `event_watermark` 与发布一致，回执、发布和水位的 `game_time` 均匹配已验证的 mark。缺失或冲突返回 `first_hit_proof`。两类回归见 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py`，实录对照见离线证据的 `review_terminal_refresh_and_first_hit`。
@@ -105,7 +109,7 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 每次发布的显示状态取决于 `statistics.ended`。普通采样的原生状态为 2，发布必须为 `playing`、未结束、显示 2、`recording`。终态采样的原生状态为 3，进入 `finalizing`。等待尾部确认时，包括没有新事件的刷新，仍须发布未结束、显示 2、`recording`。已结束的统计对应显示 3 和 `finished`。同一局进入收尾后不能恢复活动，刷新不能改变结束标志。冲突返回 `publication_lifecycle`。两类冲突均不签发逐局结果和 SDK 告警，实录对照见 `review_sk5_leave_and_lifecycle`。
 
-固定 SK-5 的每次发布都要从零覆盖。首击前尚未取得的累计值可保持未知，已读到的 `global_total`、`sum_damage` 及原生伤害行必须与同次发布相符，提前出现伤害返回 `premature_damage`。窗口的 `rows` 由 `BattleRuntime.display_damage_rows` 从同次统计生成。离线审计复用此方法核对完整行、合计与完整性标志，包含干员、伤害、秒伤、近期秒伤、占比和分类型伤害。统计行的伤害未知时不显示该行，实测为零时保留零值行。
+固定 SK-5 的每次发布都要从零覆盖。仅在首击前且原生行为空时，采样中显式为 `null` 的 `global_total` 可在发布中保留为 `null`，此时显示合计 `sum_damage` 为零。缺少原生总量字段、把未知值改写为零或提前出现伤害均返回 `premature_damage`。窗口的 `rows` 由 `BattleRuntime.display_damage_rows` 从同次统计生成。离线审计复用此方法核对完整行、合计与完整性标志，包含干员、伤害、秒伤、近期秒伤、占比和分类型伤害。统计行的伤害未知时不显示该行，实测为零时保留零值行。
 
 命中后按当前已收到的结算事件数核对物理采样、发布累计、干员伤害与 `settled_damage` 的实际扣血、有效伤害、命中数和完整性。每击扣血 153，第二击到达后为 306。无新事件的终态刷新也要核对。开场覆盖缺失仍返回 `archive_coverage`，命中后金额或完整性冲突返回 `published_damage`。每次发布都须核对物理采样、发布、水位及已验证 mark 的逻辑时间。`statistics.game_time` 缺失、非数值或与该时刻冲突返回 `publication_clock`，归档统计时钟偏离末次发布返回 `archive_clock`。
 

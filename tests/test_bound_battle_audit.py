@@ -16,8 +16,11 @@ def journal(count, fault=None):
     by_time = {x['wall']: x['data'] for x in entries if x['kind'] != 'published'}
     sample, mark, _, observer, _ = second_run(count=0)
     dr = read_event_batch(observer, 5, baseline=True)
-    old = ctrl['rounds'][1]['native_session']
-    session = f"{root['pid']}:{root['birth_filetime']}:" + sample['native_session'].split(':')[-1]
+    # Use the same battle serial and corresponding identity as all later reads.
+    first = by_time[21]['sample']
+    session = first['native_session']
+    sample['battle_identity'] = first['battle_identity']
+    sample['native_window_guard']['battle_serial'] = first['native_window_guard']['battle_serial']
     frame = (1, 123, 424, 455)[count]
     sample.update(native_session=session, frame=frame, session=ctrl['rounds'][1]['battle_id'], observed_at=21)
     sample['battle_metadata']['stage_id'] = audit.LEVEL
@@ -65,7 +68,7 @@ def journal(count, fault=None):
     initial['events']['drain'].update(dr)
     dr = initial['events']['drain']
     published = next(row['data'] for row in entries if row['kind']=='published' and row['wall']==21)
-    published.update(frame=frame, game_time=sample['game_time'], native_rows=deepcopy(sample['rows']))
+    published.update(deepcopy(sample), rows=published['rows'], native_rows=deepcopy(sample['rows']))
     published['statistics']['game_time'] = sample['game_time']
     published['event_watermark'].update(sequence=5+count, frame=frame, game_time=mark['game_time'])
     assert verified_native_battle_start(sample, dr, mark)[1] == prefix
@@ -143,7 +146,6 @@ def journal(count, fault=None):
         initial['events']['before']['sequence'] += 1
     if fault == 'cursor':
         dr['after'] += 1
-    entries, ctrl, summary = json.loads(json.dumps([entries, ctrl, summary]).replace(old.split(':')[-1], session.split(':')[-1]))
     raw = bytearray()
     for entry in entries:
         shot = entry['wall']
