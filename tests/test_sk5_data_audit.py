@@ -35,7 +35,7 @@ def first_read(index, sequence):
     return sample, mark
 
 
-def record(index, doubles=False):
+def record(index, doubles=False, *, epoch=0):
     """Build one deterministic session with a possible second hit after the first poll."""
     name = f"case-{index}"
     native = first_read(index, 0)[0]['native_session']
@@ -50,7 +50,7 @@ def record(index, doubles=False):
                            hp_after=3547-153*i, real_delta=-153, amount=153, **actor))
     timeline = dict(damage_hits=[dict(actor=audit.ACTOR, frame=769, value=153, actor_uid=1,
                                      target="foe", target_uid=0)])
-    second = index * 10
+    second = epoch + index * 10
     base = dict(ok=True, battle=1, phase="replay", stage_input="wk_armor_5", stage=audit.LEVEL,
                 replay={"active": "1", "file": "scenario.json", "operations": "1"})
     damage = dict(started="1", partial="0", overrun="0", battle=str(index), actual="153", events="1")
@@ -65,7 +65,8 @@ def record(index, doubles=False):
     return hit, leave, timeline, events
 
 
-def fixture(mutate=None, *, empty_read=False, connected_wall=3):
+def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, native_first=False,
+            bootstrap_wall=None):
     """Use memory only. A complete source records both battles and two production readbacks."""
     root = dict(pid=2, birth_filetime=audit.EPOCH + 10_000_000)
     control = dict(rounds=[], sandbox_leaves=[])
@@ -78,18 +79,37 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=3):
         if mutate:
             mutate(kind, data)
         start = len(raw)
-        raw.extend(json.dumps(dict(kind=kind, wall=wall, data=data)).encode() + b"\n")
+        # Supply exact decimal clock literals before collecting any byte offsets.
+        raw.extend(f'{{"kind": "{kind}", "wall": {wall}, "data": {json.dumps(data)}}}\n'.encode())
         return start, len(raw)
 
-    emit("metadata", 2, dict(head=audit.HEAD, started_at=2))
-    emit("connected", connected_wall, dict(process_instance=identity))
+    head = audit.HEAD
+    if native_first:
+        from acceptance.prepare_ark41 import NEXT_BATTLE_CANDIDATE as pin
+        head = pin['head']
+        control.update(framework_load_order='after-arkpie', arkpie_ready=dict(
+            status='observer_ready', event_status='ready', event_error=None, started_at=epoch+2,
+            pid=identity[0], process_instance=identity, native_pc_event_backend='native',
+            head=head, stage='SK-5', platform='native_pc', event_observation=True, require_events=True))
+    emit("metadata", epoch+2, dict(head=head, started_at=epoch+2))
+    emit("connected", epoch+3 if connected_wall is None else connected_wall,
+         dict(pid=root['pid'], process_instance=identity))
+    if native_first:
+        source = dict(provider='arkdps-native-hooks', frida_required=False,
+                      dll_sha256=pin['members_sha256']['collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll'])
+        emit('observer_ready', epoch+4, dict(probe_source=source, enemy_entry_ready=True,
+                                             source_character_uid_ready=True))
+        emit('native_pc_bootstrap', epoch+5 if bootstrap_wall is None else bootstrap_wall, dict(
+            provider=source['provider'], frida_required=False, status='ready', error=None, code=None,
+            cancelled=False, ready_generation=1, active_observers=1, material_ready=True,
+            lease=dict(pid=identity[0], created=identity[1], source_build='fixture-build')))
     for n in (1, 2):
-        hit, leave, timeline, events = record(n, doubles=(n == 2))
+        hit, leave, timeline, events = record(n, doubles=(n == 2), epoch=epoch)
         native, name = hit["native_session"], hit["battle_id"]
         hit["boundary"] = dict(sessions=list(archives), battles=list(archives), offset=len(raw))
         control["rounds"].append(hit)
         control["sandbox_leaves"].append(leave)
-        second = n * 10
+        second = epoch + n * 10
         reads = [(1, [], 1)] + ([(116, [], 1.5)] if empty_read else [])
         reads += [(770, events[:5], 2), (leave["status"]["frame"], events[5:], 5)]
         total = 0
@@ -156,11 +176,11 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=3):
         emit("archive_ready", second+7, arc)
         archives[name] = copy.deepcopy(arc)
         emit("history_saved", second+8, dict(battle_id=name, written=True, diagnostics=[]))
-    emit("coverage_closed", 29, stats)
-    emit("stopped", 30, {})
-    summary = dict(last_sample=final, final_statistics=stats, started_at=2, ended_at=30, samples=samples,
+    emit("coverage_closed", epoch+29, stats)
+    emit("stopped", epoch+30, {})
+    summary = dict(last_sample=final, final_statistics=stats, started_at=epoch+2, ended_at=epoch+30, samples=samples,
                    retries=0, process_instance=identity)
-    return [bytes(raw), control, root, summary, archives, timeline, 32*10**9]
+    return [bytes(raw), control, root, summary, archives, timeline, (epoch+32)*10**9]
 
 
 @pytest.mark.parametrize('metadata,summary,valid', [
@@ -218,11 +238,22 @@ def test_metadata_cannot_follow_an_earlier_connection():
         audit.check_stream(*args)
 
 
-def test_first_replay_boundary_must_include_an_on_time_connection():
-    # The fixture freezes the complete connected line, then starts at t=10.
-    assert len(audit.check_stream(*fixture(connected_wall=10))) == 2
-    with pytest.raises(audit.Refused, match='capture_after_command'):
-        audit.check_stream(*fixture(connected_wall=10.0000001))
+@pytest.mark.parametrize('epoch,command_ns,wall,valid', [
+    (0, 10_000_000_000, '10', True),
+    (0, 10_000_000_000, '10.0000001', False),
+    (1797285503, 1797285513833151100, '1797285513.8331511', True),
+    (1797285503, 1797285513833151100, '1797285513.8331512', False),
+    (1797285503, 1797285513833151100, '1797285513.8331513', False),
+    (1797285332, 1797285342868435300, '1797285342.8684354', False),
+])
+def test_first_replay_boundary_must_include_an_on_time_connection(epoch, command_ns, wall, valid):
+    args = fixture(connected_wall=wall, epoch=epoch)
+    args[1]['rounds'][0]['started_ns'] = command_ns
+    if valid:
+        assert len(audit.check_stream(*args)) == 2
+    else:
+        with pytest.raises(audit.Refused, match='capture_after_command'):
+            audit.check_stream(*args)
 
 
 def test_first_replay_boundary_cannot_exclude_connection():

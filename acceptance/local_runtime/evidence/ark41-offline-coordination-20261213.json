@@ -5493,5 +5493,66 @@
       "Normal terminal, lossless exit, offline cold start and SDK/startup root causes remain unverified.",
       "The offline audit does not itself prove unattended execution; that remains bound to the external live-series records."
     ]
+  },
+  "review_first_replay_readiness_repair": {
+    "date": "2026-12-15",
+    "findings": ["R32", "R33"],
+    "reviewed_head": "37d0bebe4320908b068edcae0af5a75d80844367",
+    "scope": "Read-only review of live_series_168dc1c0 and offline derived controls",
+    "failure": "A connected-only prefix, failed or foreign bootstrap, or a 100 ns late journal boundary could pass with an SDK warning.",
+    "repair": [
+      "Require ordered, unique connection, production observer and successful bootstrap records in the frozen native-first prefix. Match the candidate DLL, READY, process identity and lease source build to the recorded run. Check READY file time against capture start and first command.",
+      "Keep frozen journal wall values in decimal seconds and compare the last value to the exact integer command clock. Equality is permitted."
+    ],
+    "regression_owners": ["tests/test_sk5_data_audit.py", "tests/test_ark41_offline.py"],
+    "verification": {
+      "baseline": "The first 27 cases gave 20 failures and 7 passes on 37d0beb. Running the final 37 boundary cases with the two reviewed modules loaded from 37d0beb gave 30 failures and 7 passes.",
+      "regression": "1400 passed, zero skipped, exit 0 including all 37 boundary cases. Same 15 test files and environment as live_series_168dc1c0.verification.regression_command, with a fresh output path.",
+      "mutations": "In memory only. Reversing the frozen wall comparison failed 6 of 6 cases. Inverting bootstrap status failed 9 of 31 cases. Source files unchanged.",
+      "supervisor_series": "verify_series.py --final exited 0. Three independent starts, six battles, 1244 publications, three late SDK warnings and a stopped executor.",
+      "complete_cli": {
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "result_sha256": "79e033aa96c042b58c4c0994d07c962ab4eed0a16981112d58e8da8ff01a54f1",
+        "comparison": "Full preparation passed with the existing files. All fields except tool_sha256 match the retained review, including all three fingerprints. The earlier preparation refusal remains recorded under review_capture_json_precision_repair."
+      },
+      "memory_controls": {
+        "method": "Overlay fixed-width controller or journal bytes in memory for evaluate_attempt and aggregate. Each rejection returned 1 with zero warnings, no data_intact or round results.",
+        "b25769c1": {
+          "missing_native_readiness": ["boundary 3646 and command 1797285340000000000 ns", "boundary 6487 before bootstrap"],
+          "invalid_native_bootstrap": ["failed status", "different lease PID", "different lease birth"],
+          "capture_after_command": "original wall 1797285342.8684354 and command 1797285342868435300 ns",
+          "ready_after_command": "READY file 100 ns after command"
+        },
+        "48f80def": {
+          "command_ns": 1797285513833151100,
+          "accepted_wall": "1797285513.8331511",
+          "accepted_result": "exit 0, one SDK warning",
+          "capture_after_command": ["1797285513.8331512", "1797285513.8331513"]
+        },
+        "unchanged_input_sha256_count": 54
+      }
+    },
+    "verification_commands": [
+      "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py -k 'native_first_frozen_readiness or first_replay_boundary_must_include'",
+      "python -I -B -X utf8 verify_series.py 168dc1c0-fcd4-4389-be8e-16ecad63b68d --final",
+      "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <fresh canonical directory>"
+    ],
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "The supervisor's original series proves unattended execution. This offline review does not grant permission to launch another client.",
+      "Independent review pending. Normal terminal, lossless exit, fully offline cold start and startup root cause remain unverified."
+    ]
   }
 }

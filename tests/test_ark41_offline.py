@@ -894,20 +894,11 @@ def test_unbound_receipts_do_not_report_stage_or_duration(tmp_path):
     assert 'observer_wait' not in row['raw_outcome']
 
 
-@pytest.mark.parametrize('capture_start,journal_start,valid', [
-    (2, 2, True), (2.0, 2, True), (4, 2, False),
-    (1.9999999, 1.9999999, True), (2.0000001, 2.0000001, False), (4, 4, False),
-])
-def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
-        tmp_path, monkeypatch, capture_start, journal_start, valid):
+def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first=False,
+                   ready_ns=6_000_000_000):
     import os
-    from test_sk5_data_audit import fixture
-
-    def alter(kind, data):
-        if kind == 'metadata':
-            data['started_at'] = journal_start
-
-    raw, controller, root, summary, histories, timeline, exit_ns = fixture(alter)
+    raw, controller, root, summary, histories, timeline, exit_ns = args
+    pin = NEW_BUILD if native_first else offline.preparation.RC58_CANDIDATE
     key = str(uuid4())
     scenario = b'owned synthetic SK-5 scene'
     scenario_sha = offline.data.digest(scenario)
@@ -915,7 +906,9 @@ def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
     root.update(in_copy=True, image='owned-fixture.exe', exit_code_hex='0x00000000',
                 exit_filetime=offline.data.EPOCH + exit_ns // 100)
     plan = dict(run_id=key, coexistence=dict(variant='minimal', scenario_sha256=scenario_sha,
-                candidate_sha256=offline.data.CANDIDATE, framework_sha256=offline.data.FRAMEWORK))
+                candidate_sha256=pin['sha256'], framework_sha256=offline.data.FRAMEWORK))
+    if native_first:
+        plan['coexistence'].update(framework_phase='after-arkpie', preload_order='native-first')
     save(tmp_path / 'plan.json', plan)
     plan_sha = offline.exits.sha(tmp_path / 'plan.json')
     sdk = dict(run_id=key, root=root, plan_sha256=plan_sha, runtime_ready=True)
@@ -923,7 +916,7 @@ def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
     save(tmp_path / 'private/host-bootstrap.json', dict(run_id=key, root=root, processes=[],
         forced_root_termination=False, coexistence_controller_exit=0,
         sdk_route_summary_sha256=offline.exits.sha(tmp_path / 'sdk-route-summary.json')))
-    ready = dict(started_at=capture_start)
+    ready = controller.get('arkpie_ready', dict(started_at=capture_start))
     controller.update(run_id=key, root=root, plan_sha256=plan_sha, variant='minimal', error=None,
                       capture_thread_stopped=True, capture_errors=[], sandbox_leave_observed=True,
                       framework_loader=dict(success=True), arkpie_ready=ready)
@@ -931,8 +924,8 @@ def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
     capture = tmp_path / 'coexistence/capture'
     save(capture / 'READY.json', ready)
     (capture / 'capture.jsonl').write_bytes(raw)
-    summary.update(head=offline.data.HEAD, stage='SK-5', platform='native_pc', pid=root['pid'],
-                   started_at=capture_start, require_events=True, event_observation=True,
+    summary.update(head=pin['head'], stage='SK-5', platform='native_pc', pid=root['pid'],
+                   started_at=ready['started_at'], require_events=True, event_observation=True,
                    native_pc_event_backend='native', error=None)
     save(capture / 'summary.json', summary)
     timeline.update(stage_code='SK-5', source='replay', source_file='scenario.json')
@@ -947,12 +940,29 @@ def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
         save(tmp_path / offline.data.HISTORY / (offline.data.digest(battle.encode()) + '.json'), history)
     for path in tmp_path.rglob('*'):
         if path.is_file():
-            os.utime(path, ns=(31_000_000_000, 31_000_000_000))
+            stamp = ready_ns if path.name == 'READY.json' else exit_ns - 1_000_000_000
+            os.utime(path, ns=(stamp, stamp))
     # Isolate the shared data audit from separately covered runtime and source policy.
     monkeypatch.setattr(offline.exits, 'classify_tree', lambda *args: 'clean')
     monkeypatch.setattr(offline.exits, 'check_profile', lambda *args: {})
     monkeypatch.setattr(offline.exits, 'verify_execution', lambda *args: None)
     monkeypatch.setattr(offline, 'guarded_sources', lambda *args: [dict(source_start_verified=True)])
+    return key
+
+
+@pytest.mark.parametrize('capture_start,journal_start,valid', [
+    (2, 2, True), (2.0, 2, True), (4, 2, False),
+    (1.9999999, 1.9999999, True), (2.0000001, 2.0000001, False), (4, 4, False),
+])
+def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
+        tmp_path, monkeypatch, capture_start, journal_start, valid):
+    from test_sk5_data_audit import fixture
+
+    def alter(kind, data):
+        if kind == 'metadata':
+            data['started_at'] = journal_start
+
+    key = save_audit_run(tmp_path, monkeypatch, fixture(alter), capture_start=capture_start)
 
     row = offline.check_saved_run(tmp_path, key, tmp_path)
 
@@ -963,3 +973,91 @@ def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
         assert row['reason'] is None and len(row['rounds']) == 2
     else:
         assert row['reason'] == 'capture_start_mismatch' and 'rounds' not in row
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('ready', None), ('equal', None),
+    ('connected_only', 'missing_native_readiness'), ('observer_only', 'missing_native_readiness'),
+    ('missing_observer', 'missing_native_readiness'), ('missing_bootstrap', 'missing_native_readiness'),
+    ('wrong_source', 'wrong_production_payload'), ('wrong_dll', 'wrong_production_payload'),
+    ('observer_failed', 'invalid_observer_ready'), ('failed', 'invalid_native_bootstrap'),
+    ('cancelled', 'invalid_native_bootstrap'), ('not_ready', 'invalid_native_bootstrap'),
+    ('no_observers', 'invalid_native_bootstrap'), ('missing_lease', 'invalid_native_bootstrap'),
+    ('observer_error', 'journal_error'), ('native_pc_bootstrap_error', 'journal_error'),
+    ('observer_ready', 'duplicate_journal_marker'), ('native_pc_bootstrap', 'duplicate_journal_marker'),
+    ('out_of_order', 'missing_native_readiness'), ('early_ready', 'ready_before_capture'),
+    ('error', 'invalid_native_bootstrap'), ('foreign_provider', 'invalid_native_bootstrap'),
+    ('wrong_pid', 'invalid_native_bootstrap'), ('wrong_birth', 'invalid_native_bootstrap'),
+    ('float_birth', 'invalid_native_bootstrap'), ('wrong_build', 'wrong_source_build'),
+    ('connected_pid', 'wrong_ready_identity'), ('ready_pid', 'wrong_ready_identity'),
+    ('ready_late', 'ready_after_command'), ('late_100ns', 'capture_after_command'),
+    ('late_200ns', 'capture_after_command'),
+])
+def test_native_first_frozen_readiness_gates_sdk_warning(tmp_path, monkeypatch, case, reason):
+    from test_sk5_data_audit import fixture
+
+    def alter(kind, data):
+        if kind == 'connected' and case == 'connected_pid':
+            data['pid'] += 1
+        if kind == 'observer_ready':
+            data['probe_source'].update({'wrong_source': dict(provider='other'),
+                                         'wrong_dll': dict(dll_sha256='0' * 64)}.get(case, {}))
+            if case == 'observer_failed':
+                data['enemy_entry_ready'] = False
+        if kind == 'native_pc_bootstrap':
+            data.update({'failed': dict(status='failed'), 'error': dict(error='failure'),
+                         'cancelled': dict(cancelled=True), 'not_ready': dict(ready_generation=0),
+                         'no_observers': dict(active_observers=0),
+                         'foreign_provider': dict(provider='other')}.get(case, {}))
+            lease = data['lease']
+            lease.update({'wrong_pid': dict(pid=3), 'wrong_birth': dict(created=lease['created'] + 1),
+                          'float_birth': dict(created=float(lease['created'])),
+                          'wrong_build': dict(source_build='other')}.get(case, {}))
+            if case == 'missing_lease':
+                del data['lease']
+
+    wall = {'equal': '1797285513.8331511', 'late_100ns': '1797285513.8331512',
+            'late_200ns': '1797285513.8331513'}.get(case)
+    args = fixture(alter, native_first=True, epoch=1797285503, bootstrap_wall=wall)
+    raw, controller = args[:2]
+    first = controller['rounds'][0]
+    first['started_ns'] = 1797285513833151100
+    lines = raw.splitlines(keepends=True)
+    if case in ('connected_only', 'observer_only'):
+        first['boundary']['offset'] = sum(map(len, lines[:2 if case == 'connected_only' else 3]))
+    if case == 'ready_pid':
+        controller['arkpie_ready']['pid'] += 1
+    if case in ('missing_observer', 'missing_bootstrap'):
+        marker = b'observer_ready' if case == 'missing_observer' else b'native_pc_bootstrap'
+        args[0] = raw.replace(marker, b'x' * len(marker), 1)
+    if case == 'out_of_order':
+        lines[2] = lines[2].replace(b'observer_ready', b'native_pc_bootstrap')
+        lines[3] = lines[3].replace(b'native_pc_bootstrap', b'observer_ready')
+        args[0] = b''.join(lines)
+    if case in ('observer_ready', 'native_pc_bootstrap', 'observer_error', 'native_pc_bootstrap_error'):
+        # A second marker after the frozen prefix must not rescue or contradict the first.
+        lines.insert(-1, lines[-1].replace(b'stopped', case.encode()))
+        args[0] = b''.join(lines)
+
+    run = tmp_path / 'run'
+    ready_ns = first['started_ns'] + (100 if case == 'ready_late' else 0)
+    if case == 'early_ready':
+        ready_ns = args[3]['started_at'] * 10**9 - 100
+    key = save_audit_run(run, monkeypatch, args, native_first=True, ready_ns=ready_ns)
+    monkeypatch.setattr(offline.exits, 'attempt_path', lambda *args: run)
+    monkeypatch.setattr(offline.exits, 'classify_tree', lambda *args: 'late_sdk_only')
+    monkeypatch.setattr(offline.exits, 'check_profile', lambda *args: dict(controller='unused', timed_files={}))
+    monkeypatch.setattr(offline.exits, 'check_timed_receipt', lambda *args: None)
+    monkeypatch.setattr(offline, 'verify_retained_package', lambda *args: 1)
+    proof = inspected(key)
+    proof['evidence']['plan.json'] = offline.exits.sha(run / 'plan.json')
+    monkeypatch.setattr(offline.exits, 'inspect', lambda *args: proof)
+    row = offline.evaluate_attempt(dict(run_id=key), tmp_path, tmp_path, tmp_path, NEW_PROFILE)
+    result = offline.aggregate([row])
+    assert row['reason'] == reason
+    if reason is None:
+        assert row['data_intact'] and result['exit_code'] == 0 and len(result['warnings']) == 1
+    else:
+        assert result['exit_code'] == 1 and result['warnings'] == []
+        assert not row.get('data_intact') and not row.get('data_audit_intact')
+        assert 'rounds' not in row and 'exit_decision' not in row

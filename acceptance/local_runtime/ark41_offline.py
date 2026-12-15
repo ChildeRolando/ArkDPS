@@ -15,7 +15,7 @@ from . import sk5_data_audit as data
 
 FILE_ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError,
                ArithmeticError, RecursionError, RuntimeError)
-PRODUCTION_DLL = 'collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll'
+PRODUCTION_DLL = data.PRODUCTION_DLL
 
 
 def verify_preparation(root, profile='rc58'):
@@ -100,9 +100,7 @@ def guarded_sources(directory, controller, profile='rc58'):
         manifest = source.manifest
         submitted = manifest['observed_probe_sources']
         exits.require(manifest['head'] == pin['head'] and submitted and all(
-            item.get('provider') == 'arkdps-native-hooks' and item.get('frida_required') is False
-            and item.get('dll_sha256') == pin['members_sha256'][PRODUCTION_DLL]
-            for item in submitted), 'wrong_production_payload')
+            data.production_source(item, pin) for item in submitted), 'wrong_production_payload')
         producer = producer_start_evidence(directory, source, hit)
         reports.append({
             'round': hit['round'], 'native_session': hit['native_session'],

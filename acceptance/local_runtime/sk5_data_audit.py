@@ -31,6 +31,7 @@ LEVEL = "Obt/Weekly/level_weekly_armor_5"
 HISTORY = "coexistence/capture/state/history"
 EPOCH = 116444736000000000
 DAMAGE = 153
+PRODUCTION_DLL = "collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll"
 
 
 class Refused(ValueError):
@@ -272,7 +273,43 @@ def advance_event_clock(previous, point):
     return frame, when
 
 
-def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, profile="rc58"):
+def production_source(source, pin):
+    return (isinstance(source, dict) and source.get("provider") == "arkdps-native-hooks"
+            and source.get("frida_required") is False
+            and source.get("dll_sha256") == pin["members_sha256"][PRODUCTION_DLL])
+
+
+def check_native_readiness(seen, ready, root, pin):
+    """The frozen controller must already have a ready production observer for this process."""
+    require(list(seen) == ["metadata", "connected", "observer_ready", "native_pc_bootstrap"],
+            "missing_native_readiness")
+    identity = [root["pid"], root["birth_filetime"]]
+    require(all(_same(row.get("pid"), identity[0]) and _same(row.get("process_instance"), identity)
+                for row in (seen["connected"], ready))
+            and ready.get("head") == pin["head"] and ready.get("native_pc_event_backend") == "native"
+            and ready.get("status") == "observer_ready" and ready.get("event_status") == "ready"
+            and ready["event_error"] is None, "wrong_ready_identity")
+    observer = seen["observer_ready"]
+    source = observer.get("probe_source")
+    require(production_source(source, pin), "wrong_production_payload")
+    require(observer.get("enemy_entry_ready") is True and observer.get("source_character_uid_ready") is True
+            and observer.get("enemy_entry_error") is None and observer.get("source_character_uid_error") is None,
+            "invalid_observer_ready")
+    boot = seen["native_pc_bootstrap"]
+    lease = boot.get("lease")
+    require(boot.get("status") == "ready" and boot["error"] is None and boot["code"] is None
+            and boot.get("provider") == source["provider"] and boot.get("frida_required") is False
+            and boot.get("cancelled") is False and boot.get("material_ready") is True
+            and type(boot.get("ready_generation")) is int and boot["ready_generation"] > 0
+            and type(boot.get("active_observers")) is int and boot["active_observers"] > 0
+            and isinstance(lease, dict) and _same([lease.get("pid"), lease.get("created")], identity)
+            and isinstance(lease.get("source_build"), str) and lease["source_build"],
+            "invalid_native_bootstrap")
+    return lease["source_build"]
+
+
+def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, profile="rc58",
+                 *, native_ready_ns=None):
     """Reconcile complete JSON lines, every drain, and every published revision."""
     hits, leaves = controller["rounds"], controller["sandbox_leaves"]
     scopes = [h["battle_id"] for h in hits]
@@ -292,7 +329,17 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     require(check_time < exit_ns, "exit_before_leave")
     require(raw.endswith(b"\n"), "truncated_journal")
     first_boundary = hits[0]["boundary"]["offset"]
-    require(type(first_boundary) is int, "controller_boundary")
+    first_command = hits[0]["started_ns"]
+    require(type(first_boundary) is int and first_boundary > 0 and type(first_command) is int,
+            "controller_boundary")
+    command_wall = Decimal(first_command) / 1_000_000_000
+    frozen_wall = 0
+    source_build = None
+    markers = {"metadata", "connected", "stopped", "coverage_closed"}
+    errors = {"failure", "error", "history_save_error", "archive_error"}
+    if native_ready_ns is not None:
+        markers.update(("observer_ready", "native_pc_bootstrap"))
+        errors.update(("observer_error", "native_pc_bootstrap_error"))
     seen = {}
     offset, last_wall, event_seq, last_lifecycle, samples = 0, 0, 0, 0, 0
     previous, report = None, []
@@ -315,19 +362,27 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
         require(number(wall) and wall >= last_wall and wall * 1e9 < exit_ns, "journal_time")
         last_wall = wall
         counts[kind] = counts.get(kind, 0) + 1
-        require(kind not in ("failure", "error", "history_save_error", "archive_error"), "journal_error")
-        if kind in ("metadata", "connected", "stopped", "coverage_closed"):
+        require(kind not in errors, "journal_error")
+        if kind in markers:
             require(kind not in seen, "duplicate_journal_marker")
             seen[kind] = x
         # The controller waits for READY, freezes the journal, then starts replay.
         if kind == "connected":
             require(offset <= first_boundary, "connection_outside_boundary")
+        # At Unix epoch scale two adjacent 100 ns ticks can share one float.
+        if offset <= first_boundary or kind == "metadata":
+            clocks = decode(line, exact_clocks=True)
+            require(clocks["wall"] >= frozen_wall, "journal_time")
+            frozen_wall = clocks["wall"]
         if offset == first_boundary:
-            require(wall <= hits[0]["started_ns"] / 1_000_000_000, "capture_after_command")
+            require(frozen_wall <= command_wall, "capture_after_command")
+            if native_ready_ns is not None:
+                source_build = check_native_readiness(
+                    seen, controller["arkpie_ready"], root, sk5_candidate(profile))
+                require(native_ready_ns <= first_command, "ready_after_command")
         if kind == "metadata":
             # capture_cli takes started_at before stamping the first journal row.
             require(start == 0, "journal_metadata_order")
-            clocks = decode(line, exact_clocks=True)
             started, summarized = clocks["data"].get("started_at"), summary.get("started_at")
             require(clock_number(started) and clock_number(summarized)
                     and Decimal(str(started)) == Decimal(str(summarized)) and started <= clocks["wall"],
@@ -342,6 +397,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             n = len(report)
             require(n < 2 and archived is None and x["generation"] == n + 1, "drain_generation")
             dr = x["events"]["drain"]
+            if native_ready_ns is not None:
+                require(source_build is not None and dr.get("source_build") == source_build, "wrong_source_build")
             require(dr["native_session"] == nkeys[n] and dr["native_process_pid"] == root["pid"]
                     and dr["native_generation"] == n + 1 and dr["native_stage_id"] == LEVEL,
                     "drain_binding")
@@ -596,7 +653,14 @@ def _audit(key, run_dir=None, run_root=None, profile="rc58"):
         bid = arc["battle_id"]
         require(p.stem == digest(bid.encode()) and bid not in archives, "history_binding")
         archives[bid] = arc
-    rounds = check_stream(raw, control, root, summary, archives, timeline, exit_ns, profile)
+    # Both coordinator paths match READY.json against the controller receipt.
+    # Only the native-first plan pins this startup sequence and file boundary.
+    ready_ns = None
+    if co.get("preload_order") == "native-first":
+        ready_ns = (d / cap / "READY.json").stat().st_mtime_ns
+        require(Decimal(ready_ns) / 1_000_000_000 >= summary["started_at"], "ready_before_capture")
+    rounds = check_stream(raw, control, root, summary, archives, timeline, exit_ns, profile,
+                          native_ready_ns=ready_ns)
     # Reopen after close. The stamps and recorded history_saved events must both
     # precede client shutdown. This does not assert persistence after power loss.
     evidence = [name for name in files.stamps if name.startswith(cap) or name == "coexistence-result.json"]
