@@ -91,6 +91,7 @@ def test_every_reported_certificate_is_conserved(producer):
 
 def test_acked_child_gets_final_diagnostic_without_mutating_legacy_hit(producer):
     report = producer['interleaved_read']
+    assert report['released'] and report['open'] == 0
     assert report['first_pending'] and report['child_unchanged'] and report['next_has_no_attached_cert']
     notes = report['notes']
     assert len(notes) == 2
@@ -98,6 +99,18 @@ def test_acked_child_gets_final_diagnostic_without_mutating_legacy_hit(producer)
     child = next(note for note in notes if note['event_sequence'] == report['child_sequence'])
     assert child['hp_verified'] is True and child['shield_verified'] is False
     assert child['effective_hp_loss'] == 3
+
+
+@pytest.mark.parametrize('platform', ['native_pc', 'mumu'])
+def test_ack_cannot_rebind_a_child_to_an_identical_retagged_copy(producer, platform):
+    report = producer['interleaved_copy'][platform]
+    assert report['released'] and report['open'] == 0
+    assert report['child_unchanged'] and report['first_pending']
+    parent, = report['notes']
+    assert parent['event_sequence'] != report['child_sequence']
+    assert parent['frame_attribution_verified'] is False
+    assert parent['ledger']['frame_attribution_issue'] == 'event_binding_incomplete'
+    assert parent['ledger']['unbound_hp_debit'] == 3
 
 
 def test_sequential_frames_each_open_a_fresh_conserved_transaction(producer):

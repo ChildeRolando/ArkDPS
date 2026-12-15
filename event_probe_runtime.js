@@ -3207,7 +3207,7 @@ function atomicRootTransactionFor(when,thread){
  let tx=atomicTransactions.get(key);
  if(!tx){
   if(atomicTransactions.size>=ATOMIC_TX_LIMIT){atomicLedgerOverflowed++;return null;}
-  tx={scope:damageSettlementScope,thread,frames:new Map(),stack:[],targets:new Map(),
+  tx={scope:damageSettlementScope,thread,frames:new Map(),stack:[],targets:new Map(),originalScopes:new Map(),
    enteredAt:when.game_time,incompleteCause:null};atomicTransactions.set(key,tx);
   if(atomicHitEvidence)tx.transfers=[];
  }
@@ -3958,14 +3958,14 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
 function atomicOriginalEvent(frame){
  return atomicHpMain?frame.atomicHpEvent:frame.scope.settlementRecord;
 }
-function atomicFrameEventMatches(frame,rootFrameId){
+function atomicFrameEventMatches(frame,rootFrameId,originalScopes){
  const event=atomicOriginalEvent(frame),marker=event?.proof?.atomic_hp_pending;
  return event?.kind==='damage_settlement'&&Number.isSafeInteger(event.sequence)&&
   (!atomicHpMain||marker?.version===1&&marker.frame_id===frame.frameId&&marker.root_frame_id===rootFrameId)&&
   event.sequence>frame.entrySequence&&event.sequence<=sequence&&
   event.target_instance===frame.targetId&&event.target_uid===String(frame.uid)&&
   (event.source??null)===frame.source&&(event.source_character_uid??null)===frame.sourceCharacterUid&&
-  event.damage_type===frame.damageType&&queueSettlementScopes.has(event);
+  event.damage_type===frame.damageType&&originalScopes.has(event);
 }
 // Canonical, root-close evidence is distinct from the diagnostic journal.
 // Original hits are immutable and retain their original sequence/skill order.
@@ -4687,6 +4687,12 @@ function atomicFrameExit(scope,end){
  const key=atomicTxKey(scope.when,scope.tid),tx=atomicTransactions.get(key);
  const frame=tx?.frames.get(scope.atomicFrameId);
  if(!frame)return;
+ // The queue can retire a child before its root closes. Bind the exact
+ // frozen original and its observed scope at frame close. This table
+ // belongs to the transaction and never authorizes a queue read.
+ const original=atomicOriginalEvent(frame);
+ if(original&&queueSettlementScopes.has(original))
+  tx.originalScopes.set(original,queueSettlementScopes.get(original));
  if(tx.stack.at(-1)===frame)tx.stack.pop();
  else tx.incompleteCause??='stack_order';
  const ledger=atomicFindTarget(tx,frame.targetId);
@@ -4743,11 +4749,11 @@ function atomicFrameExit(scope,end){
  if(overflowed)atomicLedgerOverflowed++;
  const boundFramesBySequence=new Map();
  for(const frame of tx.frames.values()){
-  frame.atomicEventMatched=atomicFrameEventMatches(frame,scope.atomicFrameId);
+  frame.atomicEventMatched=atomicFrameEventMatches(frame,scope.atomicFrameId,tx.originalScopes);
   const event=atomicOriginalEvent(frame);
   frame.atomicEventBound=frame.atomicEventMatched&&event.frame===frame.scope.when.frame&&
    event.game_time===frame.scope.when.game_time&&
-   queueSettlementScopes.get(event)===frame.scope.when.settlementScope&&matchesOpeningAutoChessScope(frame.scope,event);
+   tx.originalScopes.get(event)===frame.scope.when.settlementScope&&matchesOpeningAutoChessScope(frame.scope,event);
   if(!frame.atomicEventMatched)continue;
   const eventSequence=event.sequence,prior=boundFramesBySequence.get(eventSequence);
   if(prior){

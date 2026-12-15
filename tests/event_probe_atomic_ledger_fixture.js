@@ -150,8 +150,8 @@ function crossTargetSplash(){
 // 6. Interleaved consumption (the real capture loop): read events after each
 //    callback batch, i.e. while the root transaction is still open. A child
 //    that settles before root close must still carry evidence at read time.
-function interleavedRead(){
-  const h=harness(),{f,source,explicit,apply,writeHp,enemy,spawn}=h;
+function interleavedRead(platform='native_pc',replaceOriginal=false){
+  const h=harness({platform}),{f,source,explicit,apply,writeHp,enemy,spawn}=h;
   const target=enemy('enemy_9029_acfnc_2',501);
   const read=()=>f.context.rpc.exports.readEvents(0,f.mark().sequence);
   const parent=f.modifier(source,target,20,0,1);
@@ -166,10 +166,25 @@ function interleavedRead(){
   if(!childHit)throw Error('missing child hit before root close');
   const original=JSON.stringify(childHit);
   f.context.rpc.exports.ackEvents(childHit.sequence);
+  const released=vm.runInContext(`(()=>{
+    const tx=atomicTransactions.values().next().value;
+    const child=Array.from(tx.frames.values()).find(frame=>frame.parentFrameId!==0);
+    const event=child.scope.settlementRecord;
+    if(queueSettlementScopes.has(event)||event.sequence>eventStore.acknowledged)return false;
+    if(${replaceOriginal}){
+      // Even an identical copy with a newly attached queue tag cannot
+      // replace the event held by the still-open transaction.
+      const copy=Object.freeze({...event});
+      queueSettlementScopes.set(copy,child.scope.when.settlementScope);
+      child.scope.settlementRecord=copy;
+    }
+    return true;
+  })()`,f.context);
   f.write(parent.add(0x48),fixed(-5));writeHp(target,192);
   apply.onLeave.call(outer);
   const batch=f.context.rpc.exports.readEvents(childHit.sequence,f.mark().sequence);
-  return {first_pending:first.hp_context.length===0, child_unchanged:JSON.stringify(childHit)===original,
+  return {released,open:vm.runInContext('atomicTransactions.size',f.context),
+    first_pending:first.hp_context.length===0, child_unchanged:JSON.stringify(childHit)===original,
     next_has_no_attached_cert:batch.events.every(e=>!('atomic_settlement' in e)),
     notes:batch.hp_context.filter(note=>note.kind==='atomic_settlement_shadow'),
     child_sequence:childHit.sequence};
@@ -292,5 +307,6 @@ if(require.main===module){
   const out={};
   for(const name of Object.keys(CASES))out[name]=run(name);
   out.interleaved_read=interleavedRead();
+  out.interleaved_copy=Object.fromEntries(['native_pc','mumu'].map(name=>[name,interleavedRead(name,true)]));
   process.stdout.write(JSON.stringify(out));
 }
