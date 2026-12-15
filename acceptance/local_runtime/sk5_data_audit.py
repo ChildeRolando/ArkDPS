@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from dataclasses import dataclass
 from decimal import Decimal
 import math
 import re
@@ -229,6 +230,28 @@ def check_snapshot(hit, leave, seed=SCENARIO_SEED):
             < end["mtime_ns"] and leave["issued_ns"] < end["home_sync_s"] * 10**9, "sample_chronology")
 
 
+def check_settlement(item, prior_hp):
+    """The pinned physical hit has one v2 target callback and one modifier."""
+    reason = "damage_not_reconciled"
+    require(number(prior_hp) and numeq(item.get("hp_before"), prior_hp)
+            and numeq(item.get("hp_after"), prior_hp - DAMAGE) and item["hp_after"] > 0
+            and numeq(item.get("real_delta"), -DAMAGE) and numeq(item.get("amount"), DAMAGE)
+            and numeq(item.get("nominal_amount"), DAMAGE) and numeq(item.get("shield_absorbed"), 0)
+            and _same(item.get("damage_type"), 1) and _same(item.get("target_type"), 0)
+            and _same(item.get("cancel_reason"), 0) and item.get("killed") is False, reason)
+    callback = {key: item[key] for key in (
+        "source", "source_character_uid", "target_uid", "frame", "game_time", "hp_before")}
+    require(_same(item.get("proof"), {
+        "settlement_wire_version": 2, "method": "Entity.ApplyModifier",
+        "evidence_method": "Unit.OnTakeDamage+Entity.ApplyModifier",
+        "type": item["damage_type"], "target": item["target_type"],
+        "native_modifier_observation": {"version": 1, "method": "Entity.ApplyModifier",
+                                        "amount": item["nominal_amount"]},
+        "target_callback_checkpoint": {"version": 1, "method": "Unit.OnTakeDamage",
+                                       "returned": True, **callback},
+    }), reason)
+
+
 def check_events(events, hit, leave, timeline, actor_uid):
     # The queued leave can race with another normal 153-point hit. Bind both
     # snapshots to the transactions visible at that time, not to one fixed sum.
@@ -259,9 +282,7 @@ def check_events(events, hit, leave, timeline, actor_uid):
                 and item.get("source") == ACTOR and _same(item.get("source_character_uid"), actor_uid)
                 and _same(item.get("source_instance_uid"), instance), "damage_identity")
         target = (item["target"], item["target_uid"])
-        require(item["hp_before"] == health.get(target) and item["hp_after"] >= 0 and
-                item["amount"] == item["hp_before"] - item["hp_after"] == -item["real_delta"] == DAMAGE,
-                "damage_not_reconciled")
+        check_settlement(item, health.get(target))
         health[target] = item["hp_after"]
         losses.append(item)
     require(losses and losses[0]["frame"] == 769, "missing_hit")
@@ -279,11 +300,21 @@ def check_events(events, hit, leave, timeline, actor_uid):
     return losses
 
 
-def check_damage(row, count, reason):
+def physical_damage(values, amount):
+    return (isinstance(values, dict) and numeq(values.get("physical"), amount)
+            and all(numeq(values[k], 0) for k in ("arts", "true", "elemental") if k in values))
+
+
+def check_damage(row, losses, reason):
     """In this fixed scene every verified hit removes 153 HP without shield or overkill."""
     settled = row.get("settled_damage")
+    # Statistics._partial_row copies the entire settlement, then adds other observations.
+    partial = row.get("partial_damage")
+    require(isinstance(settled, dict) and isinstance(partial, dict)
+            and _same(settled, {k: partial[k] for k in settled if k in partial}), reason)
+    count = len(losses)
     amount = DAMAGE * count
-    require(isinstance(settled, dict) and settled.get("complete") is True
+    require(settled.get("complete") is True
             and numeq(settled.get("known_shield_damage"), 0)
             and numeq(settled.get("unverified_hits"), 0)
             and all(numeq(settled.get(k), count) for k in ("nominal_hits", "observed_hits"))
@@ -293,13 +324,25 @@ def check_damage(row, count, reason):
     totals = (row.get("damage"), row.get("observed_damage"), settled.get("observed_damage"))
     if count:
         require(settled.get("observed_damage_complete") is True
-                and all(numeq(value, amount) for value in totals), reason)
+                and all(numeq(value, amount) for value in totals)
+                and physical_damage(row.get("damage_by_type"), amount)
+                and physical_damage(settled.get("effective_damage_by_type"), amount)
+                and settled.get("overkill_coverage_complete") is True
+                and numeq(settled.get("overkill_damage"), 0)
+                and numeq(settled.get("overkill_matched_hits"), count), reason)
+        require(all(number(e.get("mitigation_before")) and e["mitigation_before"] >= 0
+                    and numeq(e.get("mitigation_after"), DAMAGE) for e in losses), "damage_not_reconciled")
+        require(settled.get("mitigation_complete") is True
+                and numeq(settled.get("mitigation_matched_hits"), count)
+                and numeq(settled.get("observed_mitigation_before"), sum(e["mitigation_before"] for e in losses))
+                and numeq(settled.get("observed_mitigation_after"), amount), reason)
     else:
         # Before the first counter snapshot the native and observed totals may be unknown.
         require(all(value is None or numeq(value, 0) for value in totals), reason)
 
 
-def check_published_damage(publication, sample, count):
+def check_published_damage(publication, sample, losses):
+    count = len(losses)
     stats = publication["statistics"]
     rows = stats["rows"]
     reason = "published_damage" if count else "premature_damage"
@@ -317,7 +360,7 @@ def check_published_damage(publication, sample, count):
     if count or sample.get("sum_damage") is not None:
         require(_same(sample.get("sum_damage"), publication["sum_damage"]), reason)
     if rows:
-        check_damage(rows[ACTOR], count, reason)
+        check_damage(rows[ACTOR], losses, reason)
     # Reuse the window's projection, including rates and the distinction between zero and unknown.
     display, total, complete = BattleRuntime.display_damage_rows(stats)
     require(_same(publication.get("rows"), display) and total == publication["sum_damage"]
@@ -329,13 +372,14 @@ def check_published_damage(publication, sample, count):
         require(len(native) == 1 and isinstance(native[0], dict) and native[0].get("id") == ACTOR
                 and numeq(native[0].get("damage"), amount), reason)
     if count:
-        require(publication["statistics_complete"] is True and stats["totals_complete"] is True
+        require(physical_damage(native[0], amount)
+                and publication["statistics_complete"] is True and stats["totals_complete"] is True
                 and publication["frame"] >= 769 and all(rows[ACTOR].get(k) is True for k in (
                     "counter_snapshot_complete", "event_coverage_complete",
                     "lifecycle_presence_complete", "presence_complete")), reason)
 
 
-def check_archive(arc, hist, final, ordinal, root, hit, leave, hit_count, sequence):
+def check_archive(arc, hist, final, ordinal, root, hit, leave, losses, sequence):
     bid = hit["battle_id"]
     st = arc["statistics"]
     require(all(_same(hist[k], v) for k, v in arc.items()), "archive_readback_mismatch")
@@ -352,7 +396,7 @@ def check_archive(arc, hist, final, ordinal, root, hit, leave, hit_count, sequen
     require(row["counter_snapshot_complete"] is True and row["event_coverage_complete"] is True
             and row["lifecycle_presence_complete"] is True and row["lifecycle_terminal_complete"] is True
             and row["presence_complete"] is True, "archive_lifecycle")
-    check_damage(row, hit_count, "archive_damage")
+    check_damage(row, losses, "archive_damage")
     meta = arc["metadata"]
     require(meta["event_source_prefix_complete"] is True and meta["stage_id"] == LEVEL
             and meta["final_counter_status"] == "verified_at_final_watermark"
@@ -508,7 +552,45 @@ def check_roster(roster, previous_ids, events):
     return uid, token_uid
 
 
-def check_physical_marks(sample, generation, before, after, drain, last_request):
+@dataclass
+class PublicationOrder:
+    """One native journal spans both battles. Unobserved requests may leave gaps."""
+    request: int = 0
+    sampling_serial: int = 0
+    previous: dict | None = None
+
+    def observe(self, point):
+        reason = "invalid_sample_read"
+        request = point.get("native_sample_request")
+        require(point.get("retry", False) is False and isinstance(request, str)
+                and re.fullmatch(r"[1-9][0-9]{0,19}", request)
+                and self.request < int(request) <= 0xffffffffffffffff, reason)
+        current = point["native_publication"]
+        sampling = current.get("kind") == "sampling_checkpoint"
+        if sampling:
+            require(current["sample_request"] == request
+                    and int(current["sampling_serial"]) > self.sampling_serial, reason)
+            self.sampling_serial = int(current["sampling_serial"])
+        else:
+            require("sample_request" not in current and "sampling_serial" not in current, reason)
+
+        # publication.js numbers publications independently of raw tickets.
+        # A closed leave can be selected again, but cannot change in place.
+        previous = self.previous
+        if previous is not None:
+            if current["token"] == previous["token"]:
+                require(not sampling and _same(previous, current), reason)
+            else:
+                require(int(current["token"].split(":")[1]) > int(previous["token"].split(":")[1])
+                        and int(current["closed_ticket"]) >= int(previous["closed_ticket"]) + (0 if sampling else 1)
+                        and int(current["activity_begin"]) >= int(previous["activity_end"])
+                        and current["sequence"] >= previous["sequence"] and current["epoch"] >= previous["epoch"],
+                        reason)
+        self.previous = current
+        self.request = int(request)
+
+
+def check_physical_marks(sample, generation, before, after, drain, order):
     """The closing mark selects the publication consumed by this read."""
     for point in (before, after, drain):
         require(_native_pc_mark_binding_valid(sample, point) is True
@@ -519,21 +601,10 @@ def check_physical_marks(sample, generation, before, after, drain, last_request)
             NativeHookEventProbe._validated_publication_token(point)
         except RuntimeError as error:
             raise Refused("invalid_sample_read") from error
-    # Request IDs advance across both battles of this feed. Retries can
-    # consume IDs between reads, but cannot themselves certify a sample.
-    for point in (before, after):
-        request = point.get("native_sample_request")
-        require(point.get("retry", False) is False and isinstance(request, str)
-                and re.fullmatch(r"[1-9][0-9]{0,19}", request)
-                and last_request < int(request) <= 0xffffffffffffffff, "invalid_sample_read")
-        publication = point["native_publication"]
-        if publication.get("kind") == "sampling_checkpoint":
-            require(publication["sample_request"] == request, "invalid_sample_read")
-        last_request = int(request)
-    # A fresh confirmation may differ from the opening mark. Even with the
-    # same token, a different request or sampling serial is not the same read.
+    order.observe(before)
+    order.observe(after)
+    # The drain references the selected publication without consuming a request.
     require(_same(after["native_publication"], drain["native_publication"]), "invalid_sample_read")
-    return last_request
 
 
 def check_publication_copy(sample, published):
@@ -615,7 +686,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     offset, last_wall, event_seq, last_lifecycle, samples = 0, 0, 0, 0, 0
     previous, report = None, []
     roster_ids = None
-    last_request = 0
+    order = PublicationOrder()
     new_generation = True
     published_scopes = []
     events = []
@@ -737,8 +808,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                 else:
                     require(x['kind'] in ('sample', 'terminal'), 'invalid_sample_read')
                     sample = pending_sample
-                    last_request = check_physical_marks(
-                        sample, x['generation'], evidence['before'], evidence['after'], dr, last_request)
+                    check_physical_marks(sample, x['generation'], evidence['before'], evidence['after'], dr, order)
                 seq = baseline_barrier(evidence['before'], sample, evidence['after'],
                                        contract=NATIVE_PC_CONTRACT)
                 NATIVE_PC_CONTRACT.validate_binding(sample, dr)
@@ -861,8 +931,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                 require(previous["frame"] <= x["frame"], "frame_reversal")
             revision += 1
             require(x["snapshot_revision"] == st["snapshot_revision"] == revision, "missing_revision")
-            count = sum(e["kind"] == "damage_settlement" for e in events)
-            if count and first_pub is None:
+            losses = [e for e in events if e["kind"] == "damage_settlement"]
+            if losses and first_pub is None:
                 first_pub = dict(offset=start, end=offset, wall=wall, observed_at=x["observed_at"])
                 require(first_pub == hit["publication"] and _same(hit["frame"], x["frame"])
                         and hit.get("event_status") == x["event_status"]
@@ -876,7 +946,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                         for point in (pending_sample, x, mark)),
                     "invalid_terminal_boundary" if pending_sample.get("state") == 3 else "publication_clock")
             require(numeq(st.get("game_time"), event_mark["game_time"]), "publication_clock")
-            check_published_damage(x, pending_sample, count)
+            check_published_damage(x, pending_sample, losses)
             check_publication_copy(pending_sample, x)
             pending_sample = pending_roster = None
             previous = x
@@ -898,7 +968,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                     _verify_terminal_archive(x, terminal_info, counter_mark, observed_terminal, event_sample)
                 except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as error:
                     raise Refused('invalid_terminal_archive') from error
-            check_archive(x, histories[scopes[n]], previous, n + 1, root, hit, leave, len(losses), event_seq)
+            check_archive(x, histories[scopes[n]], previous, n + 1, root, hit, leave, losses, event_seq)
             archived = x
             active = False
         elif kind == "history_saved":

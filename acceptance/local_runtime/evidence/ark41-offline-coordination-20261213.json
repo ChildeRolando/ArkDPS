@@ -6097,5 +6097,69 @@
     "limitations": [
       "Unattended execution comes from the supervised run. Offline verification checks recorded ACKs. Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
     ]
+  },
+  "review_sk5_settlement_and_publication_order": {
+    "findings": [
+      "R55",
+      "R56"
+    ],
+    "reviewed_head": "95abcd55a536222c6cdbf6175a506d91a9a10551",
+    "scope": "Read-only offline audit of live_series_168dc1c0 and retained_original_cases. The supervised runs used the pinned CN PC 2.8.01 SK-5 sandbox. Derived controls stayed in memory.",
+    "repair": [
+      "Reconcile each physical hit with the HP chain, nominal and actual amount, zero absorption, v2 modifier and target callback. Check damage type, mitigation, overkill and the copied settlement fields in publications and archive readbacks. Preserve a second hit during leave.",
+      "Track the request, sampling serial and latest publication across both battles. New publications advance the token suffix. A non-sampling leave may be selected again with its unchanged certificate. Compare the drain to the closing mark without advancing twice."
+    ],
+    "regression_owners": [
+      "tests/test_sk5_data_audit.py",
+      "tests/test_ark41_offline.py",
+      "tests/test_bound_battle_audit.py"
+    ],
+    "verification": {
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py -k 'hit_settlement or checkpoint_order or published_settlement'",
+      "baseline": "With the 95abcd5 audit loaded in memory, 287 failed and 100 passed. Before checking the partial_damage copy, 15 mirror controls still passed the audit incorrectly.",
+      "mutation": "Allow nonzero absorption, ignore v2 proof, allow equal sampling serials and ignore publication serial order in memory. 133 failures and 254 passes. Both suites detected the changes.",
+      "memory_controls": {
+        "method": "Read capture.jsonl via Path.open with equal-length byte substitutions. Keep publication offsets intact and copy after changes to drain. Run coexistence.main with the original request and a fresh output directory per group. Original journal hashes were unchanged.",
+        "order": "b25769c1, 48f80def, de3ab1de. First and second battle hit lines are 1171/2434, 1187/2472 and 1217/2484 respectively.",
+        "groups": [
+          "First, second, second. Shield 1, nominal 103, damage type 2.",
+          "First hits. Repeated sampling serial, earlier sampling serial 1000, repeated publication token.",
+          "First hits. Shield 153, null shield, damage type 99.",
+          "Second battles. Damage type 2, nominal 0, callback source UID 9.",
+          "Second battles. Modifier amount 103, callback frame 767, callback target UID 32.",
+          "Second battles. Repeated token, repeated sampling serial, earlier token suffix."
+        ],
+        "baseline": "Six groups of three passed with exit 0 and three warnings each.",
+        "repaired": "Each group returned 1 with zero accepted attempts, no rounds and no warnings. The twelve hit conflicts returned damage_not_reconciled. The six checkpoint conflicts returned invalid_sample_read."
+      },
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <fresh canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "545455c2d8841bcdb2cbfd2c4f90a037138e8e899b842b849e216f44ed50e7da",
+        "comparison": "All fields except tool_sha256 matched 95abcd5. Verified 84 closed evidence digests, 57 audit inputs, six archives and both prior indexes retaining seven failures."
+      },
+      "supervisor_series": "live_series_168dc1c0.verification.live_record_command returned 0 with three separate starts, 1244 publications and three late SDK warnings. The separate check_actor.py cross-check covered ten battles, 2108 observations and eleven hits without adding runs to the series.",
+      "compatibility": "All six retained_original_cases kept their statuses, reasons and exit codes. Two passed with warnings and four failed.",
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_sk5_controller_identity.py tests/test_sk5_native_first_audit.py tests/test_sdk_exit_policy.py tests/test_ark41_offline.py tests/test_sk5_data_audit.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_bound_battle_audit.py tests/test_no_legacy_tk.py tests/test_battle_lifecycle.py tests/test_collection_session.py tests/test_lifecycle_full_cycle_panel.py tests/test_lifecycle_quality_isolation.py tests/test_next_native_battle_start.py tests/test_battle_history.py tests/test_lifecycle_events.py tests/test_multiplayer_integration.py tests/test_desktop_refresh_budget.py tests/test_event_retry.py tests/test_event_window_recovery.py tests/test_autochess_scope_end.py tests/test_desktop_native_autochess_projection.py tests/test_multiplayer_projection_snapshot.py tests/test_native_pc_repeated_battle_start.py tests/test_native_sampling_acquisition.py tests/test_native_pc_frida_probe.py tests/test_native_hook_portable.py::test_retained_inventory_is_exact_and_never_changes_runtime_admission tests/test_native_transport_recovery.py::test_large_range_is_paged_against_same_publication_without_ack tests/test_native_transport_recovery.py::test_second_battle_must_keep_the_same_origin_on_both_halves_of_a_split_response tests/test_deployment_lifecycle.py",
+      "focused": "387 passed with PYTEST_DISABLE_PLUGIN_AUTOLOAD=1.",
+      "regression": "With PYTEST_DISABLE_PLUGIN_AUTOLOAD=1, 3646 passed with zero skips."
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "The supervised receipts and ledger establish unattended execution. Offline checks cover recorded ACKs only. Normal settlement, lossless exit, fully offline cold start and the causes of the SDK and startup failures remain unverified."
+    ]
   }
 }

@@ -10,6 +10,7 @@ import pytest
 from acceptance.local_runtime import ark41_offline as offline
 from acceptance.local_runtime import coexistence
 from test_sk5_data_audit import (
+    CHECKPOINT_CASES, SETTLEMENT_CASES, checkpoint_fixture, settlement_fixture,
     DAMAGE_CASES, HIT_CASES, LEAVE_CASES, LIFECYCLE_CASES, LOADED, OBSERVATION_CASES, PROGRESS_CASES,
     OWNER_CASES, PROJECTION_CASES, READ_IDENTITY_CASES, READ_PAIR_CASES, REFRESH_CASES, REQUEST_CASES,
     SEED_CASES, SUMMARY_CASES, owner_fixture, request_fixture,
@@ -1133,6 +1134,21 @@ def test_physical_read_pair_gates_sdk_warning(tmp_path, monkeypatch, generation,
 @pytest.mark.parametrize('delay,path,value,reason', OWNER_CASES)
 def test_physical_owner_gates_sdk_warning(tmp_path, monkeypatch, generation, delay, path, value, reason):
     args = owner_fixture(generation, delay, path, value, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('generation,delay', [(1, 2), (2, 2), (2, 5)])
+@pytest.mark.parametrize('path,value', SETTLEMENT_CASES)
+def test_hit_settlement_gates_sdk_warning(tmp_path, monkeypatch, generation, delay, path, value):
+    args = settlement_fixture(generation, delay, path, value, native_first=True)
+    reason = 'published_damage' if path == ('mitigation_before',) else 'damage_not_reconciled'
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('generation,delay,side,fault', CHECKPOINT_CASES)
+def test_checkpoint_order_gates_sdk_warning(tmp_path, monkeypatch, generation, delay, side, fault):
+    args = checkpoint_fixture(generation, delay, side, fault, native_first=True)
+    reason = 'invalid_first_read' if delay == 1 else 'invalid_sample_read'
     check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
 
 

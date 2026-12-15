@@ -51,9 +51,17 @@ def record(index, doubles=False, *, epoch=0):
     events.append(dict(kind="character_born", frame=488, actor_lifecycle=birth, **actor))
     count = 1 + int(doubles)
     for i in range(count):
-        events.append(dict(kind="damage_settlement", frame=769+35*i, settlement_complete=True,
-                           target="foe", target_uid="0", target_instance="address", hp_before=3700-153*i,
-                           hp_after=3547-153*i, real_delta=-153, amount=153, **actor))
+        frame, hp = 769 + 35*i, 3700 - 153*i
+        callback = dict(version=1, method="Unit.OnTakeDamage", returned=True, source=audit.ACTOR,
+                        source_character_uid=uid, target_uid="0", hp_before=hp, frame=frame, game_time=frame/32)
+        proof = dict(settlement_wire_version=2, method="Entity.ApplyModifier", type=1, target=0,
+                     evidence_method="Unit.OnTakeDamage+Entity.ApplyModifier", target_callback_checkpoint=callback,
+                     native_modifier_observation=dict(version=1, method="Entity.ApplyModifier", amount=153))
+        events.append(dict(kind="damage_settlement", frame=frame, settlement_complete=True, proof=proof,
+                           target="foe", target_uid="0", target_instance="address", hp_before=hp,
+                           hp_after=hp-153, real_delta=-153, amount=153, nominal_amount=153, shield_absorbed=0,
+                           damage_type=1, target_type=0, cancel_reason=0, killed=False,
+                           mitigation_before=653, mitigation_after=153, **actor))
     timeline = dict(damage_hits=[dict(actor=audit.ACTOR, frame=769, value=153, actor_uid=instance,
                                      target="foe", target_uid=0)])
     second = epoch + index * 10
@@ -182,7 +190,7 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                       after=after, events=batch, frame=frame, through=sequence, sequence=sequence)
             wall = second + delay
             total += 153 * sum(e['kind'] == 'damage_settlement' for e in batch)
-            sample['rows'][0].update(id=audit.ACTOR, damage=total)
+            sample['rows'][0].update(id=audit.ACTOR, damage=total, physical=total, arts=0, true=0, elemental=0)
             sample.update(session=name, observed_at=wall, global_total=total, sum_damage=total,
                           paused=False, read_ms=0.0, event_capability={'status': 'ready', 'error': None})
             observation = dict(feed="case", sequence=lifecycle, kind="sample", generation=n,
@@ -208,9 +216,14 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
             count = total // 153
             settled = dict(complete=True, observed_damage_complete=True, nominal_hits=count, observed_hits=count,
                            unverified_hits=0, known_shield_damage=0, observed_damage=total,
-                           known_hp_damage=total, effective_damage=total)
+                           known_hp_damage=total, effective_damage=total,
+                           effective_damage_by_type=dict(physical=total) if count else {},
+                           mitigation_matched_hits=count, observed_mitigation_before=653*count if count else None,
+                           observed_mitigation_after=total if count else None, mitigation_complete=True,
+                           overkill_damage=0, overkill_matched_hits=count, overkill_coverage_complete=True)
             row = dict(name="actor", damage=total, recent_damage=None, damage_by_type=dict(physical=total),
                        observed_damage=total, effective_damage=total, settled_damage=settled,
+                       partial_damage=dict(settled, observed_shield_absorbed=None, shield_observation_window=None),
                        counter_snapshot_complete=True, event_coverage_complete=True,
                        lifecycle_presence_complete=True, presence_complete=True)
             stats = dict(session=name, adapter_session=name, snapshot_revision=revision, game_time=frame/32,
@@ -690,16 +703,25 @@ def non_sampling_publication(mark):
     publication = mark['native_publication']
     for key in ('kind', 'sample_request', 'sampling_serial'):
         del publication[key]
-    publication['activity_begin'] = '9'
+    publication['activity_begin'] = str(int(publication['activity_end']) - 1)
+
+
+def set_ticket(publication, ticket):
+    serial = publication['token'].split(':')[1]
+    publication.update(closed_ticket=str(ticket), token=f'{ticket}:{serial}',
+                       activity_begin=str(ticket), activity_end=str(ticket))
 
 
 @pytest.mark.parametrize('side', ['before', 'after'])
 def test_physical_read_pair_accepts_non_sampling_publication(side):
     def alter(kind, data):
         if kind == 'lifecycle_observation' and data['events']:
+            # A new non-sampling publication closes a new ticket.
+            for name in ('before', 'after'):
+                mark = data['events'][name]
+                set_ticket(mark['native_publication'], int(mark['native_sample_request']))
             non_sampling_publication(data['events'][side])
-            if side == 'after':
-                data['events']['drain']['native_publication'] = data['events'][side]['native_publication'].copy()
+            data['events']['drain']['native_publication'] = data['events']['after']['native_publication'].copy()
 
     assert [row['damage'] for row in audit.check_stream(*fixture(alter, refresh_round=2))] == [153, 306]
 
@@ -792,6 +814,116 @@ def test_physical_owner_conflicts_despite_matching_copies(case, reason):
 
     with pytest.raises(audit.Refused, match=reason):
         audit.check_stream(*fixture(alter))
+
+
+CALLBACK = ('proof', 'target_callback_checkpoint')
+SETTLEMENT_CASES = [
+    (('shield_absorbed',), 1), (('shield_absorbed',), 153), (('shield_absorbed',), None),
+    (('shield_absorbed',), False), (('shield_absorbed',), DROP),
+    (('nominal_amount',), 103), (('nominal_amount',), 0), (('nominal_amount',), DROP),
+    (('damage_type',), 2), (('damage_type',), 99), (('damage_type',), True),
+    (('target_type',), 1), (('cancel_reason',), 1), (('killed',), True),
+    (('mitigation_before',), 600), (('mitigation_after',), 103),
+    (('proof',), DROP), (('proof', 'settlement_wire_version'), 1),
+    (('proof', 'type'), 2), (('proof', 'target'), False),
+    (('proof', 'native_modifier_observation', 'amount'), 103),
+    (('proof', 'native_modifier_observation', 'method'), 'other'),
+    (CALLBACK, None), (CALLBACK + ('source',), 'other'), (CALLBACK + ('source_character_uid',), 9),
+    (CALLBACK + ('target_uid',), '1'), (CALLBACK + ('frame',), 768), (CALLBACK + ('game_time',), 25),
+    (CALLBACK + ('hp_before',), 3699), (CALLBACK + ('returned',), 1),
+]
+
+
+def settlement_fixture(generation, delay, path, value, *, native_first=False):
+    # The queued second hit occupies a separate terminal batch.
+    event = HIT if delay == 2 else ('events', 'drain', 'events', 0)
+    return owner_fixture(generation, delay, event + path, value, native_first=native_first)
+
+
+@pytest.mark.parametrize('generation,delay', [(1, 2), (2, 2), (2, 5)])
+@pytest.mark.parametrize('path,value', SETTLEMENT_CASES)
+def test_hit_settlement(generation, delay, path, value):
+    reason = 'published_damage' if path == ('mitigation_before',) else 'damage_not_reconciled'
+    with pytest.raises(audit.Refused, match=reason):
+        audit.check_stream(*settlement_fixture(generation, delay, path, value))
+
+
+CHECKPOINT_CASES = [
+    (generation, delay, side, fault)
+    for generation, delay, side in ((1, 2, 'after'), (1, 2, 'before'), (2, 1, 'before'), (2, 5, 'after'))
+    for fault in ('same_serial', 'old_serial', 'same_token', 'old_token', 'older_ticket', 'reused_number',
+                  'older_activity', 'older_epoch')
+]
+
+
+def checkpoint_fixture(generation, delay, side, fault, *, native_first=False):
+    def alter(kind, data):
+        if kind != 'lifecycle_observation' or data['sample']['observed_at'] != 10 * generation + delay:
+            return
+        events = data['events']
+        pub = events[side]['native_publication']
+        current = int(pub['sampling_serial'])
+        if fault in ('same_serial', 'old_serial'):
+            pub['sampling_serial'] = str(current - (1 if fault == 'same_serial' else 2))
+        elif fault in ('same_token', 'old_token'):
+            pub['token'] = f"10:{current - (1 if fault == 'same_token' else 2)}"
+        elif fault == 'older_ticket':
+            set_ticket(pub, 9)
+        elif fault == 'reused_number':
+            set_ticket(pub, 11)
+            pub['token'] = f'11:{current - 1}'
+        elif fault == 'older_activity':
+            pub.update(activity_begin='9', activity_end='9')
+        elif fault == 'older_epoch':
+            for name in ('before', 'after', 'drain'):
+                mark = events[name]
+                mark['epoch'] -= 1
+                mark['native_publication']['epoch'] = mark['epoch']
+        else:
+            raise AssertionError(fault)
+        events['drain']['native_publication'] = events['after']['native_publication'].copy()
+
+    return fixture(alter, native_first=native_first, refresh_round=generation)
+
+
+@pytest.mark.parametrize('generation,delay,side,fault', CHECKPOINT_CASES)
+def test_checkpoint_order(generation, delay, side, fault):
+    reason = 'invalid_first_read' if delay == 1 else 'invalid_sample_read'
+    with pytest.raises(audit.Refused, match=reason):
+        audit.check_stream(*checkpoint_fixture(generation, delay, side, fault))
+
+
+@pytest.mark.parametrize('fault', [None, 'stale_serial', 'changed_certificate', 'orphan_serial'])
+def test_checkpoint_order_across_non_sampling_publication(fault):
+    def alter(kind, data):
+        if kind != 'lifecycle_observation' or not data['events']:
+            return
+        ev = data['events']
+        for side in ('before', 'after'):
+            mark = ev[side]
+            pub = mark['native_publication']
+            serial = int(pub['sampling_serial'])
+            set_ticket(pub, 10 * serial)
+            pub.update(token=f'{10 * serial}:{3 * serial}', sampling_serial=str(5 * serial))
+        if data['sequence'] == 2:
+            non_sampling_publication(ev['before'])
+            if fault == 'orphan_serial':
+                ev['before']['native_publication']['sampling_serial'] = '15'
+            if fault == 'stale_serial':
+                ev['after']['native_publication']['sampling_serial'] = '10'
+            else:
+                # Two distinct requests can select the very same closed leave.
+                ev['after']['native_publication'] = ev['before']['native_publication'].copy()
+                if fault == 'changed_certificate':
+                    ev['after']['native_publication']['terminal_verified'] = True
+        ev['drain']['native_publication'] = ev['after']['native_publication'].copy()
+
+    args = fixture(alter, refresh_round=1)
+    if fault:
+        with pytest.raises(audit.Refused, match='invalid_sample_read'):
+            audit.check_stream(*args)
+    else:
+        assert [row['damage'] for row in audit.check_stream(*args)] == [153, 306]
 
 
 REQUEST_CASES = [
@@ -1224,6 +1356,11 @@ DAMAGE_CASES = [
     ('settled_damage.observed_hits', 3), ('settled_damage.nominal_hits', True),
     ('settled_damage.unverified_hits', 1), ('settled_damage.complete', False),
     ('settled_damage.observed_damage_complete', False), ('settled_damage', None),
+    ('settled_damage.effective_damage_by_type', {'arts': 153}),
+    ('settled_damage.mitigation_matched_hits', 0), ('settled_damage.observed_mitigation_after', 999),
+    ('settled_damage.overkill_damage', 1), ('settled_damage.overkill_coverage_complete', False),
+    ('partial_damage.known_shield_damage', 1), ('partial_damage.effective_damage_by_type', {'arts': 153}),
+    ('partial_damage', None), ('damage_by_type', {'physical': 153, 'arts': 1}),
 ]
 
 
@@ -1231,9 +1368,14 @@ def publication_fixture(delay, field, value, *, native_first=False):
     def alter(kind, data):
         if kind == 'published' and data['observed_at'] == 20 + delay:
             row = data['statistics']['rows'][audit.ACTOR]
-            if field.startswith('settled_damage.'):
-                row = row['settled_damage']
-            row[field.split('.')[-1]] = value
+            if '.' in field:
+                section, key = field.split('.')
+                row[section][key] = value
+                if section == 'settled_damage':
+                    # Even mutually consistent copies must agree with the hits.
+                    row['partial_damage'][key] = value
+            else:
+                row[field] = value
 
     return fixture(alter, native_first=native_first, refresh_round=2)
 

@@ -107,6 +107,8 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 前后 mark 都须成功，要求重试的 mark 不能证明本次读取。两者的 `native_sample_request` 必须是无前导零的正 64 位无符号十进制字符串，沿同一采集流严格递增，允许跳号。每个 `sampling_checkpoint` 的 `sample_request` 还必须等于所属 mark 的请求号。无事件终态刷新和独立 `end` 不消费新请求号。编队和采样请求的对照结果见 `review_sk5_roster_and_requests`。
 
+同一采集流按 `before`、`after` 顺序核对两局的发布。每个采样检查点的 `sampling_serial` 必须严格递增，中间经过非采样发布也要保留上个检查点的序号。令牌冒号后的数字是独立的发布序号，每份新发布都要递增。两种序号均允许跳号。采样检查点可以沿用已闭合票号，新的非采样发布必须推进票号。活动区间、事件序号和 `epoch` 不能倒退。再次选中同一个非采样令牌时，完整凭证必须相同。`drain` 只核对 `after`，不再推进序号。
+
 每次发布必须保留同次物理采样的 `battle_identity`、`native_window_guard` 和 `battle_metadata`，包括关卡、平台和构建。审计还逐项核对所有原样复制的字段及类型，包括本次读取才有的可选字段。发布缺失身份或复制内容冲突返回 `publication_identity`。采样时间仍按原始十进制值单独核对，显示状态、行和合计按下文的转换规则核对。两局的身份反例及原件对照见离线证据的 `review_sk5_read_identity`。
 
 当 `terminal` 采样的 `events` 为 `null` 时，审计复用本局最后一个已验证的 mark，核对进程及出生、战局对象、帧和逻辑时间。缺少守卫或绑定冲突返回 `invalid_sample_read`。刷新不推进事件序号。该次采样的 `game_time`、`rows` 和累计值须分别匹配发布水位、`native_rows` 和发布的累计值，否则返回 `sample_publication_mismatch`。尾部检查和归档均使用最新物理采样。即使两次读取同帧同值，归档 `last_sample` 沿用上次的 `observed_at` 也会返回 `invalid_terminal_archive`。
@@ -120,6 +122,8 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 固定 SK-5 的每次发布都要从零覆盖。仅在首击前且原生行为空时，采样中显式为 `null` 的 `global_total` 可在发布中保留为 `null`，此时显示合计 `sum_damage` 为零。缺少原生总量字段、把未知值改写为零或提前出现伤害均返回 `premature_damage`。窗口的 `rows` 由 `BattleRuntime.display_damage_rows` 从同次统计生成。离线审计复用此方法核对完整行、合计与完整性标志，包含干员、伤害、秒伤、近期秒伤、占比和分类型伤害。统计行的伤害未知时不显示该行，实测为零时保留零值行。
 
 命中后按当前已收到的结算事件数核对物理采样、发布累计、干员伤害与 `settled_damage` 的实际扣血、有效伤害、命中数和完整性。每击扣血 153，第二击到达后为 306。无新事件的终态刷新也要核对。开场覆盖缺失仍返回 `archive_coverage`，命中后金额或完整性冲突返回 `published_damage`。每次发布都须核对物理采样、发布、水位及已验证 mark 的逻辑时间。`statistics.game_time` 缺失、非数值或与该时刻冲突返回 `publication_clock`，归档统计时钟偏离末次发布返回 `archive_clock`。
+
+这份固定场景的每一击均为未取消、非致死的物理伤害。名义值、实际值、减伤后值和 HP 差均为 153，吸盾为零。v2 凭证中的 `Entity.ApplyModifier` 金额须与本击名义值一致，`Unit.OnTakeDamage` 回调须已返回，来源、编队 UID、目标 UID、帧、逻辑时间和受击前 HP 均须匹配本击。凭证或扣血矛盾返回 `damage_not_reconciled`。发布和归档还要核对伤害类型、减伤累计、零过量及 `partial_damage` 复制的全部结算字段。排队离场时的第二击单独核对。反例与原件对照见 `review_sk5_settlement_and_publication_order`。
 
 最后一条生命周期观察和两份战绩写入之后，`coverage_closed` 和 `stopped` 之前，必须有且仅有一条 `lifecycle_summary`。停采状态应为 `ended`、`disconnected`、`capture_stopped`。战斗 ID、事件状态与错误、全部元数据和统计须与末局已回读的归档一致，包括尾部 ACK 和两端水位。缺失或冲突返回 `lifecycle_summary`，重复返回 `duplicate_journal_marker`。
 
