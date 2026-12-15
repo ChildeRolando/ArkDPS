@@ -179,8 +179,11 @@ published token 和实际交付水位保持不同含义。journal 的 ACK 委托
 
 源业务归约器仍唯一决定结算、归属、技能和生命周期；C++ 只拥有原始 lane、拓扑与
 捕获/消费/闭合前缀，Python 拥有统计与归档。四者不是四套伤害账本。
-Frida/MuMu 与 native 是同一 store 的互斥运输视图。四段产品 source 按 store、
-AutoChess、adapter、runtime 装配，assembly v3 分别固定文件与源码哈希，缺文件拒绝启动。
+Frida/MuMu 与 native 是同一 store 的互斥运输视图。装配协议 v4 先组合 store、
+AutoChess、adapter、runtime。私有 PC 的 C8 到此结束，`settlement_writer` 为 `ledger`。
+公开默认和旧能力再加载 `event_probe_legacy.js`，`settlement_writer` 为 `legacy`。
+审计记录分别固定原文件、规范化源码、组合脚本和提交脚本的摘要。缺少所选模块时拒绝启动。
+便携包保留其他入口所需的旧模块并校验清单，C8 不把它提交给脚本引擎。
 
 terminal 调度保留 Destroy 的真实完成边界及可靠端点快速路径。普通 fresh 点不能冒充
 终局；confirm 仍绑定原请求及 token，模式控制不能隐式触发发布。
