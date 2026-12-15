@@ -5661,5 +5661,63 @@
       "Unattended execution is supported by the original supervisor records. Independent review remains pending.",
       "Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
     ]
+  },
+  "review_terminal_refresh_and_first_hit": {
+    "date": "2026-12-15",
+    "findings": [
+      "R38",
+      "R39"
+    ],
+    "reviewed_head": "4748c6397abb32bd0264cc24213119791c4aaced",
+    "scope": "Offline review of live_series_168dc1c0 and in-memory controls. No new client executions.",
+    "failure": "The previous audit could accept an unbound terminal refresh or a controller first-hit clock or event status that contradicted the publication.",
+    "repair": [
+      "Bind a terminal refresh without a drain to the last verified mark. Check the fresh counters and clock against its publication, retain the sample for the tail and archive, and keep the event sequence unchanged.",
+      "Match each first-hit receipt to the published frame, status and watermark. Compare all three logical times with the validated mark."
+    ],
+    "regression_owners": [
+      "tests/test_sk5_data_audit.py",
+      "tests/test_ark41_offline.py"
+    ],
+    "verification": {
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py -k \"terminal_refresh_binding or first_hit_binding\"",
+      "baseline": "With the 4748c63 audit loaded in memory, 116 of the final 132 cases failed and 16 passed. The repaired audit passed all 132 cases.",
+      "fixture_correction": "The initial four-file run had 1076 passes and one missing healing field. The fixture now preserves the original counter row and its zero healing field. The history type assertion is unchanged.",
+      "mutation_checks": "The first publication-only mutation escaped when the fixture copied the altered time into the receipt. Added a publication-only case in both rounds. Removing each check in memory now fails 8 guard, 6 native row, 4 last sample, 4 receipt clock, 6 status, 2 publication clock and 2 watermark clock cases respectively.",
+      "supervisor_series": "live_record_command exited 0. All 84 original files matched the closed evidence. The two earlier indexes matched and all seven failed attempts stayed separate.",
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <new canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "6dabe443ffe8708ffe9dd87c77b92045183ab30d1291c5b3d77469b3f1886183",
+        "comparison": "Only tool_sha256 differed from the retained review. All 1244 pairs, five terminal refreshes and six controller first-hit receipts matched."
+      },
+      "memory_controls": {
+        "method": "At the check_stream input during evaluate_attempt and aggregate, overlay a single equal-width journal line or change one controller field. Preserve all original files.",
+        "refresh": "b25769c1 line 1193 and 48f80def line 1211, first round. Increment both guard PIDs, subtract one second from game_time, double row damage alone, or double all five damage values.",
+        "first_hit": "Both rounds in both records. Subtract ten seconds from the receipt game_time or replace recording with unhealthy.",
+        "baseline": "Both originals and all 16 negative controls exited 0 with two rounds and one SDK warning each.",
+        "repaired": "Both originals remained accepted. All 16 controls exited 1 with zero warnings and no per-round results. The 54 input digests were unchanged."
+      },
+      "historical_controls": "All aggregate fields matched the six retained_original_cases records. Two SDK warnings and four rejections remained.",
+      "regression": "1627 passed, zero skipped, exit 0 using live_series_168dc1c0.verification.regression_command and regression_environment with a fresh XML path."
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Unattended execution is supported by the original supervisor records. Independent review remains pending.",
+      "Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
+    ]
   }
 }

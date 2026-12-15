@@ -9,7 +9,10 @@ import pytest
 
 from acceptance.local_runtime import ark41_offline as offline
 from acceptance.local_runtime import coexistence
-from test_sk5_data_audit import OBSERVATION_CASES, observation_fixture
+from test_sk5_data_audit import (
+    HIT_CASES, OBSERVATION_CASES, REFRESH_CASES, first_hit_fixture, observation_fixture,
+    terminal_refresh_fixture,
+)
 
 
 def save(path, value):
@@ -1076,6 +1079,21 @@ def test_native_first_game_init_pid_gates_sdk_warning(tmp_path, monkeypatch, ini
 @pytest.mark.parametrize('case,reason', OBSERVATION_CASES)
 def test_observation_binding_gates_sdk_warning(tmp_path, monkeypatch, generation, case, reason):
     args = observation_fixture(generation, case, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('case,reason', REFRESH_CASES)
+def test_terminal_refresh_binding_gates_sdk_warning(tmp_path, monkeypatch, generation, case, reason):
+    args = terminal_refresh_fixture(generation, case, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('case', HIT_CASES)
+def test_first_hit_binding_gates_sdk_warning(tmp_path, monkeypatch, generation, case):
+    args = first_hit_fixture(generation, case, native_first=True)
+    reason = None if case == 'valid' else 'first_hit_proof'
     check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
 
 

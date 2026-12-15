@@ -66,7 +66,7 @@ def record(index, doubles=False, *, epoch=0):
 
 
 def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, native_first=False,
-            bootstrap_wall=None, init_ready=None, second_wall=None):
+            bootstrap_wall=None, init_ready=None, second_wall=None, refresh_round=None):
     """Use memory only. A complete source records both battles and two production readbacks."""
     root = dict(pid=2, birth_filetime=audit.EPOCH + 10_000_000)
     control = dict(rounds=[], sandbox_leaves=[])
@@ -117,7 +117,11 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
         control["sandbox_leaves"].append(leave)
         second = epoch + n * 10
         reads = [(1, [], 1)] + ([(116, [], 1.5)] if empty_read else [])
-        reads += [(770, events[:5], 2), (leave["status"]["frame"], events[5:], 5)]
+        final_frame = leave["status"]["frame"]
+        reads += [(770, events[:5], 2), (final_frame, events[5:], 5)]
+        if n == refresh_round:
+            # A fresh physical read at the same terminal clock, without another drain.
+            reads.append((final_frame, [], 6))
         total = 0
         for revision, (frame, batch, delay) in enumerate(reads, 1):
             lifecycle += 1
@@ -141,7 +145,9 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                       enemy_entry_unknown=False, character_lifecycle_ready=True, source_character_uid_ready=True,
                       after=after, events=batch, frame=frame, through=sequence, sequence=sequence)
             wall = second + delay
-            sample.update(session=name, observed_at=wall)
+            total += 153 * sum(e['kind'] == 'damage_settlement' for e in batch)
+            sample['rows'][0].update(id=audit.ACTOR, damage=total)
+            sample.update(session=name, observed_at=wall, global_total=total, sum_damage=total)
             observation = dict(feed="case", sequence=lifecycle, kind="sample", generation=n,
                                sample=sample, events=dict(drain=dr, sequence=sequence,
                                    before=copy.deepcopy(sample_mark), after=sample_mark))
@@ -151,19 +157,26 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                     dr.update(native_battle_start_events=[], native_battle_start_events_complete=True,
                               native_battle_start_read_after=0, native_battle_start_read_through=0,
                               native_battle_start_committed_sequence=0)
+            if n == refresh_round and frame == final_frame:
+                observation['kind'] = 'terminal'
+                if delay == 6:
+                    observation['events'] = None
             emit("lifecycle_observation", wall, observation)
-            mark = dict(sequence=sequence, frame=frame, native_process_pid=2, native_generation=n,
+            mark = dict(sequence=sequence, frame=frame, game_time=frame/32, native_process_pid=2, native_generation=n,
                         native_session=native)
-            total += 153 * sum(e['kind'] == 'damage_settlement' for e in batch)
             row = dict(observed_damage=total)
             stats = dict(session=name, adapter_session=name, snapshot_revision=revision, totals_complete=True,
                          rows={audit.ACTOR: row})
-            final = dict(frame=frame, session=name, battle_id=name, native_session=native, statistics=stats,
+            final = dict(frame=frame, game_time=frame/32, native_rows=copy.deepcopy(sample['rows']),
+                         global_total=total, sum_damage=total, global_heal=sample['global_heal'],
+                         session=name, battle_id=name, native_session=native, statistics=stats,
                          event_watermark=mark, event_status="recording", event_error=None,
                          observed_at=wall, snapshot_revision=revision, statistics_complete=True)
             begin, end = emit("published", wall, final)
             if frame == 770:
-                hit.update(publication=dict(offset=begin, end=end, wall=wall, observed_at=wall), event_watermark=mark)
+                hit.update(publication=dict(offset=begin, end=end, wall=wall, observed_at=wall),
+                           event_watermark=copy.deepcopy(mark), game_time=final['game_time'],
+                           event_status=final['event_status'])
         stats = copy.deepcopy(stats)
         stats.update(ended=True, coverage_start=0, unknown_sources=[], unmapped_tokens=[], missing_fields=[],
                      mapping_conflicts=[], ambiguous_sources=[])
@@ -178,7 +191,7 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                         final_counter_status="verified_at_final_watermark", terminal_ack_status="confirmed",
                         terminal_pending=False, event_source_final_watermark=mark,
                         native_counter_watermark=dict(mark))
-        arc = dict(metadata=metadata, statistics=stats, last_sample=dict(native_session=native, frame=frame),
+        arc = dict(metadata=metadata, statistics=stats, last_sample=copy.deepcopy(sample),
                    battle_id=name, generation=n, event_status="finished", event_error=None, reason="battle_absent")
         emit("archive_ready", second+7, arc)
         archives[name] = copy.deepcopy(arc)
@@ -411,6 +424,8 @@ def test_observation_binding(generation, case, reason):
     ('terminal_time', 'sample_publication_mismatch'), ('terminal_session', 'sample_session'),
 ])
 def test_observation_binding_through_terminal(case, reason):
+    refresh = case.startswith('terminal')
+
     def alter(kind, data):
         if kind == 'lifecycle_header' and case == 'empty_header':
             data['feed'] = ''
@@ -423,10 +438,8 @@ def test_observation_binding_through_terminal(case, reason):
             del data['observed_at']
         if kind == 'published' and case == 'reversed' and data['frame'] == 772:
             data['observed_at'] = 11
-        if kind != 'lifecycle_observation' or data['sequence'] != 3:
+        if kind != 'lifecycle_observation' or data['sequence'] != (4 if refresh else 3):
             return
-        if case.startswith('terminal'):
-            data.update(kind='terminal', events=None)
         if case in ('terminal_feed', 'later_feed'):
             data['feed'] = 'other'
         if case == 'no_feed':
@@ -437,12 +450,12 @@ def test_observation_binding_through_terminal(case, reason):
             data['sample']['session'] = 'case:2'
         if case == 'terminal_missing':
             data['sample'] = None
-        clocks = {'terminal_time': 14.9, 'stale': 9, 'future': 16, 'reversed': 11,
+        clocks = {'terminal_time': 15.9, 'stale': 9, 'future': 16, 'reversed': 11,
                   'string_time': '15', 'bool_time': True}
         if case in clocks:
             data['sample']['observed_at'] = clocks[case]
 
-    args = fixture(alter)
+    args = fixture(alter, refresh_round=1 if refresh else None)
     if case == 'missing_header':
         args[0] = args[0].replace(b'lifecycle_header', b'concealed_header')
     if case in ('repeat_header', 'handoff'):
@@ -462,6 +475,138 @@ def test_observation_binding_through_terminal(case, reason):
             audit.check_stream(*args)
     else:
         assert len(audit.check_stream(*args)) == 2
+
+
+REFRESH_CASES = [
+    ('valid', None), ('pid', 'invalid_sample_read'), ('birth', 'invalid_sample_read'),
+    ('missing_guard', 'invalid_sample_read'), ('wrong_serial', 'invalid_sample_read'),
+    ('sample_time', 'invalid_sample_read'), ('shifted_guard_clock', 'invalid_sample_read'),
+    ('shifted_guard_frame', 'invalid_sample_read'), ('invalid_batch', 'invalid_sample_read'),
+    ('sample_damage', 'sample_publication_mismatch'), ('all_damage', 'sample_publication_mismatch'),
+    ('sum_only', 'sample_publication_mismatch'), ('wrong_type', 'sample_publication_mismatch'),
+    ('missing_rows', 'sample_publication_mismatch'), ('publication_time', 'sample_publication_mismatch'),
+    ('publication_damage', 'sample_publication_mismatch'), ('watermark_time', 'sample_publication_mismatch'),
+    ('archive_damage', 'invalid_terminal_archive'), ('archive_previous', 'invalid_terminal_archive'),
+    ('rounded_archive_time', 'invalid_terminal_archive'),
+]
+
+
+def terminal_refresh_fixture(generation, case, *, native_first=False):
+    def alter(kind, data):
+        if kind == 'lifecycle_observation' and data['kind'] == 'terminal' and data['events'] is None:
+            # Keep the publication and archive independent of the physical corruption.
+            sample = data['sample'] = copy.deepcopy(data['sample'])
+            guard = sample['native_window_guard']
+            if case in ('pid', 'birth'):
+                for side in ('before', 'after'):
+                    guard['process_instance_' + side][int(case == 'birth')] += 1
+            elif case == 'missing_guard':
+                del sample['native_window_guard']
+            elif case == 'wrong_serial':
+                guard['battle_serial'] += 1
+            elif case == 'invalid_batch':
+                data['events'] = {}
+            elif case == 'shifted_guard_frame':
+                sample['frame'] += 1
+                for side in ('before', 'after'):
+                    guard[side]['frame'] += 1
+            elif case in ('sample_time', 'shifted_guard_clock'):
+                sample['game_time'] -= 1
+                if case == 'shifted_guard_clock':
+                    for side in ('before', 'after'):
+                        guard[side]['native_fixed_time'] = str(int(guard[side]['native_fixed_time']) - (1 << 32))
+            elif case in ('sample_damage', 'all_damage'):
+                sample['rows'][0]['damage'] += 153
+                if case == 'all_damage':
+                    sample['global_total'] += 153
+                    sample['sum_damage'] += 153
+            elif case == 'sum_only':
+                sample['sum_damage'] += 153
+            elif case == 'wrong_type':
+                sample['rows'][0]['damage'] = float(sample['rows'][0]['damage'])
+            elif case == 'missing_rows':
+                del sample['rows']
+        if kind == 'published' and data['observed_at'] == 10 * generation + 6:
+            if case == 'publication_time':
+                data['game_time'] -= 1
+            elif case == 'publication_damage':
+                data['native_rows'][0]['damage'] += 153
+            elif case == 'watermark_time':
+                data['event_watermark']['game_time'] -= 1
+        if kind == 'archive_ready' and data['generation'] == generation:
+            if case == 'archive_damage':
+                data['last_sample']['rows'][0]['damage'] += 153
+            elif case == 'archive_previous':
+                data['last_sample']['observed_at'] -= 1
+            elif case == 'rounded_archive_time':
+                data['last_sample']['observed_at'] = 1111111111111111111
+
+    args = fixture(alter, native_first=native_first, refresh_round=generation)
+    if case == 'rounded_archive_time':
+        # The archive time differs from the refresh even though both round to the same float.
+        value = f'{10 * generation + 6}.0000000000000001'.encode()
+        assert args[0].count(b'1111111111111111111') == 1
+        args[0] = args[0].replace(b'1111111111111111111', value)
+        args[4][f'case:{generation}']['last_sample']['observed_at'] = float(value)
+    return args
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('case,reason', REFRESH_CASES)
+def test_terminal_refresh_binding(generation, case, reason):
+    args = terminal_refresh_fixture(generation, case)
+    if reason:
+        with pytest.raises(audit.Refused, match=reason):
+            audit.check_stream(*args)
+    else:
+        rows = audit.check_stream(*args)
+        assert [(r['sequence_first'], r['sequence_last'], r['damage']) for r in rows] == [(1, 5, 153), (6, 11, 306)]
+        assert rows[generation - 1]['samples'] == 4
+        assert all(r['terminal_ack'] and r['archive_readback'] for r in rows)
+
+
+HIT_CASES = ['valid', 'wrong_clock', 'missing_clock', 'unhealthy', 'finished', 'missing_status',
+             'wrong_watermark', 'receipt_and_watermark', 'float_sequence', 'publication_clock', 'copied_wrong_clock',
+             'copied_wrong_watermark', 'all_clocks_wrong']
+
+
+def first_hit_fixture(generation, case, *, native_first=False):
+    def alter(kind, data):
+        if kind == 'published' and data['session'] == f'case:{generation}' and data['frame'] == 770:
+            # The controller will copy these values verbatim. The physical mark stays intact.
+            if case in ('publication_clock', 'copied_wrong_clock', 'all_clocks_wrong'):
+                data['game_time'] -= 10
+            if case in ('copied_wrong_watermark', 'all_clocks_wrong'):
+                data['event_watermark']['game_time'] -= 10
+
+    args = fixture(alter, native_first=native_first)
+    hit = args[1]['rounds'][generation - 1]
+    if case == 'publication_clock':
+        hit['game_time'] = hit['event_watermark']['game_time']
+    if case in ('wrong_clock', 'receipt_and_watermark'):
+        hit['game_time'] -= 10
+    if case in ('wrong_watermark', 'receipt_and_watermark'):
+        hit['event_watermark']['game_time'] -= 10
+    if case == 'missing_clock':
+        del hit['game_time']
+    if case in ('unhealthy', 'finished'):
+        hit['event_status'] = case
+    if case == 'missing_status':
+        del hit['event_status']
+    if case == 'float_sequence':
+        hit['event_watermark']['sequence'] = float(hit['event_watermark']['sequence'])
+    return args
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('case', HIT_CASES)
+def test_first_hit_binding(generation, case):
+    args = first_hit_fixture(generation, case)
+    if case == 'valid':
+        assert len(audit.check_stream(*args)) == 2
+    else:
+        with pytest.raises(audit.Refused, match='first_hit_proof'):
+            audit.check_stream(*args)
 
 
 class TestDamageAudit(unittest.TestCase):

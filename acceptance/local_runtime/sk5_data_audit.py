@@ -336,6 +336,26 @@ def physical_sample(entry, hit, feed, wall, previous):
     return sample
 
 
+def check_refresh_publication(sample, published, watermark):
+    """A terminal refresh has its own counters but no new event watermark."""
+    require(isinstance(sample.get("rows"), list)
+            and _same(sample["rows"], published.get("native_rows"))
+            and _same(sample["game_time"], watermark.get("game_time"))
+            and all(key in sample and key in published and _same(sample[key], published[key])
+                    for key in ("game_time", "global_total", "global_heal", "sum_damage")),
+            "sample_publication_mismatch")
+
+
+def check_last_sample(line, archive, sample):
+    # Compare the exact timestamp separately. The ordinary JSON copy is also
+    # used for the strictly typed history readback and cannot contain Decimal.
+    last = archive.get("last_sample")
+    require(isinstance(last, dict) and "observed_at" in last, "invalid_terminal_archive")
+    observed = json.loads(line, parse_float=Decimal)["data"]["last_sample"]["observed_at"]
+    require(clock_number(observed) and observed == sample["observed_at"]
+            and _same(last, dict(sample, observed_at=last["observed_at"])), "invalid_terminal_archive")
+
+
 def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, profile="rc58",
                  *, native_ready_ns=None):
     """Reconcile complete JSON lines, every drain, and every published revision."""
@@ -363,6 +383,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     require(first_boundary < hits[1]["boundary"]["offset"], "controller_boundary")
     exit_seconds = ns_to_seconds(exit_ns)
     feed = pending_sample = None
+    pending_refresh = False
     source_build = None
     markers = {"metadata", "connected", "stopped", "coverage_closed"}
     errors = {"failure", "error", "history_save_error", "archive_error"}
@@ -449,8 +470,15 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             else:
                 require(x.get("sample") is None, "invalid_sample_read")
             if not x.get("events"):
-                # A terminal refresh can publish without moving the guarded mark.
-                require(active and x["kind"] == "terminal", "invalid_sample_read")
+                # The guard validates each clock internally. Without a drain the
+                # read must also be at the very same point as the last mark.
+                require(active and x["kind"] == "terminal" and x.get("events") is None
+                        and observed_terminal is None and event_mark is not None
+                        and _native_pc_mark_binding_valid(pending_sample, event_mark) is True
+                        and all(_same(pending_sample.get(k), event_mark[k]) for k in ("frame", "game_time")),
+                        "invalid_sample_read")
+                pending_refresh = True
+                event_sample = pending_sample
                 continue
             dr = x["events"]["drain"]
             if native_ready_ns is not None:
@@ -575,11 +603,14 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             require(pending_sample is not None and pending_sample["observed_at"] == x["observed_at"]
                     and type(x["frame"]) is int and pending_sample["frame"] == x["frame"],
                     "sample_publication_mismatch")
+            if pending_refresh:
+                check_refresh_publication(pending_sample, x, mark)
+                pending_refresh = False
             pending_sample = None
             require(x["session"] == x["battle_id"] == st["session"] == st["adapter_session"] == scopes[n]
                     and x["native_session"] == nkeys[n], "publication_identity")
             require(not x["event_error"] and x["event_status"] in ("recording", "finished")
-                    and mark["frame"] == x["frame"] and mark["sequence"] == event_seq,
+                    and _same(mark["frame"], x["frame"]) and _same(mark["sequence"], event_seq),
                     "publication_watermark")
             if new_generation:
                 require(x["frame"] < 487, "missing_pre_deploy_baseline")
@@ -599,8 +630,11 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                         and st["totals_complete"] is True and x["frame"] >= 769, "published_damage")
                 if first_pub is None:
                     first_pub = dict(offset=start, end=offset, wall=wall, observed_at=x["observed_at"])
-                    require(first_pub == hit["publication"] and hit["frame"] == x["frame"]
-                            and hit["event_watermark"] == mark and wall < ns_to_seconds(leave["issued_ns"]),
+                    require(first_pub == hit["publication"] and _same(hit["frame"], x["frame"])
+                            and hit.get("event_status") == x["event_status"]
+                            and all(_same(point.get("game_time"), event_mark["game_time"])
+                                    for point in (hit, x, mark))
+                            and _same(hit.get("event_watermark"), mark) and wall < ns_to_seconds(leave["issued_ns"]),
                             "first_hit_proof")
                     if n == 0:
                         require(offset <= hits[1]["boundary"]["offset"], "controller_boundary")
@@ -615,14 +649,13 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             hit, leave = hits[n], leaves[n]
             require(ns_to_seconds(leave["issued_ns"]) <= wall, "archive_before_leave")
             losses = check_events(events, hit, leave, timeline if n == 0 else None)
+            check_last_sample(line, x, event_sample)
             meta = x["metadata"]
             if tail_expected or 'terminal_read_version' in meta or terminal_info is not None:
                 require(type(meta.get('terminal_read_version')) is int
                         and meta['terminal_read_version'] == 1 and terminal_info is not None,
                         'missing_or_invalid_terminal_tail')
                 try:
-                    require(all(_same(x['last_sample'][key], event_sample[key]) for key in (
-                        'frame', 'game_time', 'native_session', 'rows')), 'invalid_terminal_archive')
                     _verify_terminal_archive(x, terminal_info, counter_mark, observed_terminal, event_sample)
                 except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as error:
                     raise Refused('invalid_terminal_archive') from error

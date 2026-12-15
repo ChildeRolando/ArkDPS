@@ -97,6 +97,10 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 每局首读必须落在冻结范围外。即使日志写入时间 `wall` 晚于发令，物理采样的 `sample.observed_at` 早于发令仍返回 `stale_first_read`。采样时间不得倒退或晚于写入时间。每次物理采样都须与一次发布的帧和 `observed_at` 对应，包括没有新事件的终态采样。时间按原始十进制秒核对，采样与发布副本不一致返回 `sample_publication_mismatch`。发布的采样时间和写入时间都必须严格晚于发令，等时返回 `stale_publication`。任一局失证都不输出逐局结果或 SDK 收尾告警。
 
+当 `terminal` 采样的 `events` 为 `null` 时，审计复用本局最后一个已验证的 mark，核对进程及出生、战局对象、帧和逻辑时间。缺少守卫或绑定冲突返回 `invalid_sample_read`。刷新不推进事件序号。该次采样的 `game_time`、`rows` 和累计值须分别匹配发布水位、`native_rows` 和发布的累计值，否则返回 `sample_publication_mismatch`。尾部检查和归档均使用最新物理采样。即使两次读取同帧同值，归档 `last_sample` 沿用上次的 `observed_at` 也会返回 `invalid_terminal_archive`。
+
+每局控制器的首击回执来自首次出现已观测伤害的发布。审计按记录的字节范围核对该次发布，要求回执的帧、`event_status` 和完整 `event_watermark` 与发布一致，回执、发布和水位的 `game_time` 均匹配已验证的 mark。缺失或冲突返回 `first_hit_proof`。两类回归见 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py`，实录对照见离线证据的 `review_terminal_refresh_and_first_hit`。
+
 固定的 `after-arkpie` / `native-first` 配置还要求首局冻结范围内依次出现唯一的 `connected`、`observer_ready` 和 `native_pc_bootstrap`。若日志含 `observer_game_init_ready`，其 `data.pid` 必须是与本轮目标进程一致的整数。观察器须报告候选包的生产来源和 DLL 摘要。启动记录须就绪、有活动观察器且无错误，`lease.pid` 和 `lease.created` 须与连接、`READY.json` 和本轮进程一致，`source_build` 须与各次事件读取一致。READY 文件写入时间须在采集启动至首条命令之间，含两端。缺少、重复、失败、身份冲突或迟到的记录均不发布逐局完整性结果或 SDK 告警。回归见 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py`。
 
 120 秒留存配置的大厅回执还须绑定已核验的进程出生、同轮采集 READY 的 `started_at` 与首条 `replay start scenario.json`：大厅确认后才能启动采集，采集启动后才能发出首条命令；命令时间须与首局起始时间一致，严格位于该进程出生和退出之间。冻结的 `GameStartup` 按最近毫秒取整，大厅与采集启动、首条命令比较时最多容纳半毫秒误差；READY 的十进制秒在转换为纳秒时保留精度，缺失、布尔或非有限时间均拒绝。 READY 与同轮生产 `summary.json` 的 `started_at` 必须分别为数值且精确相等：两者直接继承同一采集元数据，因此不适用半毫秒容差。核对后使用生产汇总时间判断就绪顺序；两个入口均将该汇总绑定到证据摘要并重读防变更。启动中断且尚未生成汇总时，先保留原启动失败分类。大厅位于采集启动和首条命令之间也以 `contradictory_startup_order` 拒绝。SDK 工具启动等待须为非负整数，且不长于从进程出生累计的大厅就绪用时，因此不能超出已绑定的启动和宿主预算。矛盾记录以 `contradictory_startup_order` 或 `unverified_timed_startup` 拒绝；`check_saved_run` 与退出检查 `inspect` 共用同一校验，回归见 `tests/test_sk5_controller_identity.py`。旧计时配置继续走原规则；离线派生对照不改变原实录或严格退出要求。
