@@ -93,6 +93,22 @@ def test_enclosing_call_cannot_borrow_its_childs_stationary_scope(reports):
     assert report['mark']['ledger_coverage']['unapplied'] == 1
 
 
+@pytest.mark.parametrize('case,cause', [
+    ('dirty_entry', 'shield_endpoints'), ('dirty_return', 'shield_endpoints'),
+    ('delta_entry', 'delta_entry'), ('delta_return', 'delta_return'),
+    ('writer', 'resource_write'), ('live', 'available_input_and_hp'),
+    ('seen_unit', 'unit_or_block_activity'), ('missing_observer', 'observer_unbound'),
+    ('nested', 'nested_activity'),
+])
+def test_unresolved_calls_explain_the_first_failed_condition_without_inferring_payment(reports, case, cause):
+    report = reports[case]
+    assert report['mark']['ledger_coverage']['gaps']['nominal.' + cause] == 1
+    note, = [p for p in report['batch']['hp_context'] if p.get('gaps', {}).get('nominal') == cause]
+    if cause.startswith('delta_'):
+        assert note[cause] == '-1'
+    assert note['gaps']['shield'] and 'unapplied' not in note
+
+
 @pytest.mark.parametrize('fault', ['unit_attempts', 'executions', 'assignments', 'cancel_reason',
                                    'delta_entry_bits', 'delta_return_bits', 'apply_entry_bits', 'apply_return_bits',
                                    'identity', 'target', 'changed', 'type', 'drop', 'paid', 'legacy', 'scope',

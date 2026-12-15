@@ -4095,21 +4095,31 @@ function ledgerObservationBound(frame,end){
 function unappliedModifier(frame,ledger,end,match){
  const scope=frame.scope,ref=scope.hitReference,hit=frame.atomicHpEvent;
  const [opening,closing]=frame.hpEndpoints;
- if(!match||!ref||!ledgerCallsObservable||!ledgerObservationBound(frame,end)||ref.nested||
-    !Number.isFinite(opening)||opening<0||opening!==closing||opening>0&&match.entry_bits!=='0'||
-    match.entry_bits!==match.return_bits||frame.entrySequence+1!==hit.sequence||
-    frame.hpSpan[0]!==frame.hpSpan[1]||frame.atomicHpDebit!==0||frame.atomicShieldDebit!==0||
-    ledger.crossThreadDirty||ledger.hpDiscontinuity||!ledger.consistentUid||
+ if(!match||!ref)return null;
+ // Keep the first failed proof condition for the scope-wide counters.
+ // Samples can fill up without losing the distribution of unresolved calls.
+ const reject=reason=>{ref.unappliedIssue=reason;return null;};
+ if(!ledgerCallsObservable||!ledgerObservationBound(frame,end))return reject('observer_unbound');
+ if(ref.nested||frame.entrySequence+1!==hit.sequence)return reject('nested_activity');
+ if(!Number.isFinite(opening)||opening<0||opening!==closing)return reject('balance_changed');
+ if(opening>0&&match.entry_bits!=='0')return reject('available_input_and_hp');
+ if(match.entry_bits!==match.return_bits)return reject('offer_changed');
+ if(frame.hpSpan[0]!==frame.hpSpan[1]||frame.atomicHpDebit!==0||frame.atomicShieldDebit!==0)
+  return reject('resource_write');
+ if(ledger.crossThreadDirty||ledger.hpDiscontinuity||!ledger.consistentUid||
     frame.componentActivityEpoch!==(ledger.componentActivityEpoch??0)||
-    frame.componentFinishCount!==(ledger.componentFinishCount??0)||
-    ref.unitAttempts!==0||ref.units!==0||ref.executions!==0||ref.assignments!==0||
-    ref.capacity||ref.unmatched||ref.unscoped||ref.applyOpen!==0n||ref.applyClose!==0n||
+    frame.componentFinishCount!==(ledger.componentFinishCount??0))return reject('target_activity');
+ if(ref.unitAttempts!==0||ref.units!==0||ref.executions!==0||ref.assignments!==0||
+    ref.capacity||ref.unmatched||ref.unscoped||
     frame.shieldComponentIssue||frame.shieldCopyPending||frame.shieldLayers?.length||
-    scope.numericShieldUnknown||scope.unmatchedShield||scope.unclockedShield||ref.deltaOpen!==0n)return null;
- const deltaClose=fixedBits(scope.mod.add(0x48).readS64());
- if(deltaClose!==0n)return null;
+    scope.numericShieldUnknown||scope.unmatchedShield||scope.unclockedShield)return reject('unit_or_block_activity');
+ if(ref.applyOpen!==0n||ref.applyClose!==0n)return reject('shield_endpoints');
+ if(ref.deltaOpen!==0n)return reject(typeof ref.deltaOpen==='bigint'?'delta_entry':'delta_unreadable');
+ try{ref.deltaClose=fixedBits(scope.mod.add(0x48).readS64());}
+ catch(_){return reject('delta_unreadable');}
+ if(ref.deltaClose!==0n)return reject('delta_return');
  return {match,cancel_reason:frame.componentCapture.cancel,apply_entry_bits:String(ref.applyOpen),
-  apply_return_bits:String(ref.applyClose),delta_entry_bits:String(ref.deltaOpen),delta_return_bits:String(deltaClose),
+  apply_return_bits:String(ref.applyClose),delta_entry_bits:String(ref.deltaOpen),delta_return_bits:String(ref.deltaClose),
   unit_attempts:ref.unitAttempts,executions:ref.executions,assignments:ref.assignments};
 }
 // Certify the accumulator on this hit only. The transfer amount comes from
@@ -4190,6 +4200,7 @@ function ledgerGapReasons(frame,ledger,target){
   let cause=absent;
   if(!cause){
    if(capture.details_status!=='eligible')cause=capture.details_status;
+    else if(ref.unappliedIssue)cause=ref.unappliedIssue;
    else if(ref.assignments||fact?.shield_layers?.length)cause='layer_incoming';
    else if(!scope.mitigation)cause='formula_missing';
    else if(scope.atomicNominalEntryBits===undefined)cause='formula_identity';
@@ -4236,6 +4247,7 @@ function publishHitReference(frame,ledger,bodySequence,target){
  const note={kind:'atomic_hit_observation',version:2,event_sequence:event.sequence,commit_sequence:bodySequence,
   gaps,unit_return_at:ref.unitAt??null,first_debit:frame.firstDebit??null,last_debit:frame.lastDebit??null,
   formula:amount(scope.mitigation?.after),formula_bound:scope.atomicNominalEntryBits!==undefined,
+  ...(ref.unappliedIssue?{delta_entry:bits(ref.deltaOpen),delta_return:bits(ref.deltaClose)}:{}),
   blocks_omitted:Math.max(0,(ref.rows?.length??0)-HIT_SAMPLE_BLOCKS),
   frame_id:frame.frameId,frame:event.frame,game_time:event.game_time,target_uid:event.target_uid,
   source_instance_uid:event.source_instance_uid??null,lane,
