@@ -1219,7 +1219,7 @@ class DesktopState:
         journal = DesktopCaptureJournal(self.directory / 'performance' / 'fps',
             encoder=str, warn=warn, segment_bytes=4 * 1024 ** 2, total_bytes=32 * 1024 ** 2,
             header=lambda _source, **_kwargs: context.header('game_fps', debug_mode=False),
-            debug_mode=True)
+            debug_mode=True, background=True)
         journal.__enter__()
         self.game_fps_journal = journal
 
@@ -2643,7 +2643,7 @@ class CollectionWorker:
 
             with DesktopCaptureJournal(capture_dir, encoder=json_value,
                                        warn=lambda message: self.events.put(('warning', message)),
-                                       header=header, debug_mode=lambda: self.debug_mode) as journal:
+                                       header=header, debug_mode=lambda: self.debug_mode, background=True) as journal:
                 sampling_observation = last_lifecycle = None
                 preserved_read_error = None
                 last_transient_transition = {}

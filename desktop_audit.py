@@ -1,5 +1,6 @@
 """Bound the desktop capture journal and encode cumulative enemy state as deltas."""
 
+from collections import deque
 from datetime import datetime, timezone
 from enum import Enum
 import json
@@ -7,6 +8,8 @@ import math
 import re
 import stat
 import time
+from threading import Condition, Thread
+from time import perf_counter_ns
 from uuid import uuid4
 
 from log_context import LogContext
@@ -541,17 +544,139 @@ def _event_fields(data, fields):
     return result
 
 
+class _JournalQueue:
+    """One writer owns disk I/O. Accepted bytes include the write in flight."""
+
+    def __init__(self, persist, close, *, max_bytes, max_records):
+        self._persist, self._close = persist, close
+        self._limits = max_bytes, max_records
+        self._gate = Condition()
+        self._queue = deque()
+        self._closing = False
+        self._error = None
+        self._lost_on_error = 0
+        self._bytes = self._count = 0
+        self._peaks = dict(peak_records=0, peak_bytes=0, max_queue_ns=0, max_write_ns=0)
+        self._written = self._abandoned = self._rejected = 0
+        self._thread = Thread(target=self._run, name='desktop-journal', daemon=True)
+
+    def start(self):
+        if self._thread.ident is None:
+            self._thread.start()
+
+    def _check(self):
+        if self._error is not None:
+            error, self._error = self._error, None
+            self._lost_on_error = 0
+            raise error
+
+    def check(self):
+        with self._gate:
+            self._check()
+
+    @timed('journal_enqueue')
+    def submit(self, part, payload):
+        with self._gate:
+            self._check()
+            if self._closing:
+                raise RuntimeError('journal already closed')
+            if self._bytes + len(payload) > self._limits[0] or self._count >= self._limits[1]:
+                self._rejected += 1
+                raise OSError('采集日志写入队列已满，记录存在缺口')
+            self._queue.append((part, payload, perf_counter_ns()))
+            self._count += 1
+            self._bytes += len(payload)
+            self._peaks['peak_bytes'] = max(self._peaks['peak_bytes'], self._bytes)
+            self._peaks['peak_records'] = max(self._peaks['peak_records'], self._count)
+            self._gate.notify()
+
+    def snapshot(self):
+        with self._gate:
+            return dict(version=1, pending_records=self._count, pending_bytes=self._bytes,
+                        written=self._written, abandoned=self._abandoned, rejected=self._rejected,
+                        **self._peaks)
+
+    def _failed(self, exc):
+        # A missing delta invalidates every submitted successor. Publish the
+        # error under the admission lock before accepting another baseline.
+        with self._gate:
+            self._abandoned += self._count
+            if self._error is None or not can_contain_feature_failure(exc):
+                self._error = exc.with_traceback(None)
+                self._lost_on_error = self._count
+            self._queue.clear()
+            self._bytes = self._count = 0
+            if not can_contain_feature_failure(exc):
+                self._closing = True
+
+    def _run(self):
+        try:
+            while True:
+                with self._gate:
+                    while not self._queue and not self._closing:
+                        self._gate.wait()
+                    if not self._queue:
+                        return
+                    part, payload, accepted = self._queue.popleft()
+                try:
+                    started = perf_counter_ns()
+                    self._persist(part, payload)
+                    finished = perf_counter_ns()
+                    with self._gate:
+                        self._peaks['max_queue_ns'] = max(self._peaks['max_queue_ns'], started - accepted)
+                        self._peaks['max_write_ns'] = max(self._peaks['max_write_ns'], finished - started)
+                        self._bytes -= len(payload)
+                        self._count -= 1
+                        self._written += 1
+                        if not self._count:
+                            self._gate.notify_all()
+                except BaseException as exc:
+                    self._failed(exc)
+                finally:
+                    del payload
+        except BaseException as exc:
+            self._failed(exc)
+        finally:
+            try:
+                self._close()
+            except BaseException as exc:
+                self._failed(exc)
+
+    def finish(self):
+        if self._thread.ident is None:
+            return 0
+        with self._gate:
+            self._closing = True
+            self._gate.notify()
+        # Never take ownership of a stream still in a filesystem call.
+        self._thread.join(timeout=4)
+        with self._gate:
+            # A final write can fail after the producer's last opportunity
+            # to check(). Keep it distinct from closing a fully written file.
+            if self._lost_on_error and can_contain_feature_failure(self._error):
+                return self._lost_on_error
+            self._check()
+        if self._thread.is_alive():
+            raise TimeoutError('采集日志关闭超时')
+        return 0
+
+
 class DesktopCaptureJournal:
     """Best-effort disk audit for the single live desktop worker."""
 
     def __init__(self, directory, *, encoder, warn, segment_bytes=CAPTURE_SEGMENT_BYTES,
-                 total_bytes=CAPTURE_TOTAL_BYTES, header=None, debug_mode=False):
+                 total_bytes=CAPTURE_TOTAL_BYTES, header=None, debug_mode=False,
+                 background=False, queue_bytes=32 * 1024**2, queue_records=4096):
         self.directory, self.encoder, self.warn = directory, encoder, warn
         self.segment_bytes, self.total_bytes = segment_bytes, total_bytes
         self.run = f'wpf-{datetime.now(timezone.utc):%Y%m%d-%H%M%S-%f}-{uuid4().hex}'
-        self.segment = 0
+        # The producer owns numbering, rotation and deltas. Only the disk
+        # owner touches the stream, physical offset and retention budget.
+        self.segment = self.size = 0
         self.stream = None
-        self.size = self.available = 0
+        self._disk_segment = self._disk_size = self.available = 0
+        self._output = (_JournalQueue(self._persist, self._close_file, max_bytes=queue_bytes,
+                                      max_records=queue_records) if background else None)
         self.retry_at = 0.
         self.header = header if header is not None else LogContext(directory.parent).header
         self.debug_enabled = debug_mode if callable(debug_mode) else lambda: debug_mode
@@ -562,7 +687,10 @@ class DesktopCaptureJournal:
 
     def __enter__(self):
         try:
-            self._make_room(0)
+            if self._output is not None:
+                self._output.start()
+            else:
+                self._make_room(0)
         except Exception as exc:
             if not can_contain_feature_failure(exc):
                 raise
@@ -571,22 +699,35 @@ class DesktopCaptureJournal:
 
     def __exit__(self, *_exc):
         try:
-            self._close_segment()
+            if self._output is None:
+                self._close_segment()
+                return
+            else:
+                lost = self._output.finish()
+                if not lost:
+                    return
+                message = f'采集日志暂不可写，关闭时有 {lost} 条记录未保存。'
         except Exception as exc:
             if not can_contain_feature_failure(exc):
                 raise
-            try:
-                self.warn('采集日志关闭失败，部分诊断日志可能未完整保存。')
-            except Exception as notice_error:
-                if not can_contain_feature_failure(notice_error):
-                    raise
+            message = '采集日志关闭失败，部分诊断日志可能未完整保存。'
+        try:
+            self.warn(message)
+        except Exception as notice_error:
+            if not can_contain_feature_failure(notice_error):
+                raise
 
-    def _close_segment(self):
+    def _close_file(self):
         stream = self.stream
         if stream is not None:
             stream.close()
         # A failed close retains the owner so a later retry can release it.
         self.stream = None
+        self._disk_size = 0
+
+    def _close_segment(self):
+        if self._output is None:
+            self._close_file()
         self.size = 0
         self.writer = DesktopAuditWriter(self._emit)
 
@@ -623,9 +764,15 @@ class DesktopCaptureJournal:
         return (json.dumps(record, ensure_ascii=False, default=self.encoder,
                            separators=(',', ':')) + '\n').encode('utf-8')
 
+    @timed('journal_header')
+    def _header(self):
+        # Freeze the current connection, settings and timestamp with the
+        # first record, even across a delayed rotation or a debug toggle.
+        return self._encode(self.header('desktop_capture', debug_mode=self._detailed))
+
     def _emit(self, record):
         payload = self._encode(record)
-        if self.stream is None:
+        if not self.size:
             if self._native_diagnostic_checkpoint is not None and record['kind'] != 'native_source_diagnostics':
                 try:
                     checkpoint = self._encode(dict(kind='native_source_diagnostics_checkpoint',
@@ -633,36 +780,44 @@ class DesktopCaptureJournal:
                     payload = checkpoint + payload
                 except Exception:
                     pass  # Optional rotation evidence cannot break a gameplay record.
-            payload = self._encode(self.header('desktop_capture', debug_mode=self._detailed)) + payload
-        self._persist(payload)
+            payload = self._header() + payload
+            self.segment += 1
+        if self._output is None:
+            self._persist(self.segment, payload)
+        else:
+            self._output.submit(self.segment, payload)
+        self.size += len(payload)
 
     @timed('journal_persist')
-    def _persist(self, payload):
+    def _persist(self, part, payload):
         """Include rotation and file writes, separately from serialization."""
         if len(payload) > self.total_bytes:
             raise OSError('单条采集记录超出目录容量上限')
+        if self._disk_segment != part:
+            self._close_file()
         if self.stream is None or self.available < len(payload):
             self._make_room(len(payload))
         if self.stream is None:
-            self.segment += 1
-            path = self.directory / f'{self.run}-part-{self.segment:06d}.jsonl'
+            path = self.directory / f'{self.run}-part-{part:06d}.jsonl'
             self.stream = path.open('xb', buffering=0)
+            self._disk_segment = part
         try:
             if self.stream.write(payload) != len(payload):
                 raise OSError('采集日志写入不完整')
         except OSError:
             try:
-                self.stream.truncate(self.size)
+                self.stream.truncate(self._disk_size)
             except OSError:
                 pass
             raise
-        self.size += len(payload)
+        self._disk_size += len(payload)
         self.available -= len(payload)
 
     def _on_error(self, exc):
         # Leave a missing segment number so the replayer can detect lost records.
         self.segment += 1
         self.retry_at = time.monotonic() + 10.
+        self._last_key_events.clear()
         try:
             self._close_segment()
         except Exception as close_error:
@@ -680,7 +835,11 @@ class DesktopCaptureJournal:
         if self.retry_at and time.monotonic() < self.retry_at:
             return
         try:
+            if self._output is not None:
+                self._output.check()
             if self.retry_at:
+                if self._output is not None:
+                    self._output.start()
                 # Close any retained failed writer before starting a fresh delta
                 # baseline. Never append through an uncertain stream owner.
                 self._close_segment()
@@ -698,6 +857,8 @@ class DesktopCaptureJournal:
                 data = _performance_fields(kind, data)
                 if data is None:
                     return
+                if kind == 'performance_timing' and self._output is not None:
+                    data['journal_io'] = self._output.snapshot()
             elif kind == 'capture_health':
                 data = _capture_health_fields(data)
                 if data is None:
@@ -783,7 +944,6 @@ class DesktopCaptureJournal:
         except Exception as exc:
             if not can_contain_feature_failure(exc):
                 raise
-            self._last_key_events.pop(kind, None)
             self._on_error(exc)
         else:
             self.retry_at = 0.

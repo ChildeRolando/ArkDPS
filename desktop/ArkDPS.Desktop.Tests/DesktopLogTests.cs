@@ -3,6 +3,8 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using ArkDPS.Desktop;
 
 internal static class DesktopLogTests
@@ -55,8 +57,72 @@ internal static class DesktopLogTests
                   DesktopLog.KeepWorkerLine("[environment] {}", false),
                 "slow, handshake and observation records survive default filtering");
             Console.WriteLine("PASS_DESKTOP_LOG_CONTEXT 8 assertions (headless)");
+            CheckBridgeLog();
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private sealed class HeldFile : StringWriter
+    {
+        internal readonly ManualResetEventSlim Started = new(), Release = new();
+        internal bool Closed;
+
+        public override void WriteLine(string? value)
+        {
+            if (value == "header")
+            {
+                Started.Set();
+                if (!Release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("producer waited for disk");
+            }
+            if (value == "broken") throw new IOException("injected write failure");
+            base.WriteLine(value);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            Closed = true;
+            base.Dispose(disposing);
+        }
+    }
+
+    private static void CheckBridgeLog()
+    {
+        foreach (var limits in new[] { (2, 100), (100, 11) })
+        {
+            var file = new HeldFile();
+            var logger = new BridgeLog(file, limits.Item1, limits.Item2);
+            logger.WriteLine("header");
+            try
+            {
+                Check(file.Started.Wait(TimeSpan.FromSeconds(3)), "writer reached disk");
+                var producers = Task.Run(() =>
+                {
+                    logger.WriteLine("reply");
+                    logger.WriteLine("beyond");
+                });
+                Check(producers.Wait(TimeSpan.FromSeconds(2)), "validation never waits on a held file");
+            }
+            finally
+            {
+                file.Release.Set();
+                logger.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+            logger.WriteLine("late stderr");
+            Check(file.Closed && file.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+                .SequenceEqual(new[] { "header", "reply", "[bridge_log] omitted=1" }),
+                "writer closes after accepted lines and a visible tail gap");
+        }
+
+        var recovery = new HeldFile();
+        var pending = new BridgeLog(recovery, maxChars: 32);
+        pending.WriteLine(new string('x', 33));
+        pending.WriteLine("broken");
+        pending.WriteLine("ok");
+        pending.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        Check(recovery.Closed && recovery.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
+              .SequenceEqual(new[] { "[bridge_log] omitted=1", "[bridge_log] omitted=1", "ok" }),
+              "oversized and failed lines are counted in order");
+        Console.WriteLine("PASS_BRIDGE_LOG 7 assertions (headless)");
     }
 
     private static void Check(bool result, string label)

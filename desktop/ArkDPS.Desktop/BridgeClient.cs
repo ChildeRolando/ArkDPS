@@ -97,7 +97,7 @@ internal sealed class BridgeClient : IAsyncDisposable
         SingleWriter = true,
     });
     private readonly Process process;
-    private readonly StreamWriter log;
+    private readonly BridgeLog log;
     private readonly Stream input;
     private readonly Stream output;
     private volatile bool closing;
@@ -118,15 +118,14 @@ internal sealed class BridgeClient : IAsyncDisposable
         string directory = stateDirectory ?? Path.Combine(root, "runtime");
         Directory.CreateDirectory(directory);
         LogPath = Path.Combine(directory, "wpf-collector-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".log");
-        log = new(LogPath, false, new UTF8Encoding(false)) { AutoFlush = true };
         debugMode = Array.IndexOf(arguments, "--debug-mode") >= 0 || DesktopLog.ReadDebugMode(directory);
         int platformIndex = Array.IndexOf(arguments, "--platform");
         string? platform = platformIndex >= 0 && platformIndex + 1 < arguments.Length ? arguments[platformIndex + 1] : null;
-        log.WriteLine(DesktopLog.Header(directory, "wpf-collector", debugMode: debugMode,
+        string header = DesktopLog.Header(directory, "wpf-collector", debugMode: debugMode,
             effectivePlatform: platform, eventsEnabled: Array.IndexOf(arguments, "--no-events") >= 0 ? false : null,
             connectionOverridden: platform is not null || Array.Exists(arguments, entry =>
                 entry is "--adb" or "--serial" or "--native-game-root" or "--frida-remote"
-                    or "--native-pc-event-backend" or "--native-pc-event-feed")));
+                    or "--native-pc-event-backend" or "--native-pc-event-feed"));
         var start = new ProcessStartInfo(python)
         {
             WorkingDirectory = root, UseShellExecute = false, CreateNoWindow = true,
@@ -142,12 +141,12 @@ internal sealed class BridgeClient : IAsyncDisposable
         if (gameAssetManifests is not null)
             start.Environment["ARKDPS_GAME_ASSET_MANIFESTS"] = gameAssetManifests;
         process = new() { StartInfo = start, EnableRaisingEvents = true };
+        log = new BridgeLog(new StreamWriter(LogPath, false, new UTF8Encoding(false)) { AutoFlush = true });
+        log.WriteLine(header);
         process.ErrorDataReceived += (_, e) =>
         {
             if (e.Data is not { } line || !DesktopLog.KeepWorkerLine(line, debugMode)) return;
-            try { lock (log) log.WriteLine(line); }
-            catch (ObjectDisposedException) { }
-            catch (IOException) { }
+            log.WriteLine(line);
         };
         try
         {
@@ -162,7 +161,7 @@ internal sealed class BridgeClient : IAsyncDisposable
         catch (Exception error)
         {
             WriteDiagnostic("worker", $"event=start_failed error={error.GetType().Name} hresult=0x{error.HResult:X8}");
-            log.Dispose();
+            log.DisposeAsync().AsTask().GetAwaiter().GetResult();
             throw;
         }
     }
@@ -419,7 +418,7 @@ internal sealed class BridgeClient : IAsyncDisposable
                 else error??=new IOException("采集进程退出未确认；诊断日志："+LogPath,closeError);
                 output.Dispose();
                 try{process.Dispose();}catch(InvalidOperationException){}
-                lock(log) log.Dispose();
+                await log.DisposeAsync().ConfigureAwait(false);
             }
         }
         if(error!=null)throw error;
@@ -437,9 +436,7 @@ internal sealed class BridgeClient : IAsyncDisposable
     }
     private void WriteDiagnostic(string section,string message)
     {
-        try{lock(log) log.WriteLine($"[{section}] "+DateTime.Now.ToString("O")+" "+message);}
-        catch (ObjectDisposedException) {}
-        catch (IOException) {}
+        log.WriteLine($"[{section}] "+DateTime.Now.ToString("O")+" "+message);
     }
 }
 internal sealed class BridgeCommandException(string message) : Exception(message);
