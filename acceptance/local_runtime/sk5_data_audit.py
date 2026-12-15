@@ -21,6 +21,7 @@ from acceptance.compare_pc_live_probes import (
     _same, _verify_terminal, _verify_terminal_archive, _verify_terminal_response, _verify_terminal_tail,
 )
 from battle_lifecycle import BattleRuntime
+from deployment_lifecycle import lifecycle_proof
 from event_probe import NATIVE_PC_CONTRACT, _native_pc_mark_binding_valid, verified_native_battle_start
 from event_stream import baseline_barrier
 from native_pc.native_hook_source import NativeHookEventProbe
@@ -33,6 +34,7 @@ LEAVE_RESULT = "已离开本地战斗，返回 home"
 CANDIDATE = RC58_CANDIDATE["sha256"]
 FRAMEWORK = "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838"
 ACTOR = "char_1045_svash2"
+EAGLE = "token_10057_svash2_eagle3"
 LEVEL = "Obt/Weekly/level_weekly_armor_5"
 OPERATION_FRAMES = (487, 2243)
 DEPLOY_FRAME, WITHDRAW_FRAME = OPERATION_FRAMES
@@ -144,6 +146,7 @@ def check_replay_plan(scene, recorded, timeline):
     """The pinned SK-5 replay has one branch and one command at each of two frames."""
     meta = scene["meta"]
     start = meta["start"]
+    require([member["id"] for member in start["squad"]] == [ACTOR], "replay_squad")
     require(timeline["stage_code"] == "SK-5" and timeline["source"] == "replay"
             and timeline["source_file"] == "scenario.json", "replay_timeline")
     operations = scene["tree"]["nodes"][0]["operations"]
@@ -226,7 +229,7 @@ def check_snapshot(hit, leave, seed=SCENARIO_SEED):
             < end["mtime_ns"] and leave["issued_ns"] < end["home_sync_s"] * 10**9, "sample_chronology")
 
 
-def check_events(events, hit, leave, timeline):
+def check_events(events, hit, leave, timeline, actor_uid):
     # The queued leave can race with another normal 153-point hit. Bind both
     # snapshots to the transactions visible at that time, not to one fixed sum.
     require([e["kind"] for e in events[:4]] == ["enemy_enter"] * 3 + ["character_born"],
@@ -234,8 +237,12 @@ def check_events(events, hit, leave, timeline):
     require(all(a["sequence"] + 1 == b["sequence"] and a["frame"] <= b["frame"]
                 for a, b in zip(events, events[1:])), "event_order")
     born = events[3]
-    require(born["frame"] == 488 and born["source"] == ACTOR and
-            born["actor_lifecycle"]["state"] == "born", "deployment_identity")
+    instance = born.get("source_instance_uid")
+    require(born["frame"] == 488 and born.get("source") == ACTOR
+            and _same(born.get("source_character_uid"), actor_uid)
+            and lifecycle_proof(born.get("actor_lifecycle"), kind=born["kind"], actor=actor_uid,
+                                instance=instance, frame=born["frame"], game_time=born["game_time"]) == "born",
+            "deployment_identity")
     losses = []
     health = {}
     for item in events:
@@ -249,9 +256,8 @@ def check_events(events, hit, leave, timeline):
             health[target] = item["hp_after"]
             continue
         require(item["kind"] == "damage_settlement" and item["settlement_complete"] is True
-                and born["source"] == item["source"]
-                and born["source_character_uid"] == item["source_character_uid"]
-                and born["source_instance_uid"] == item["source_instance_uid"], "damage_identity")
+                and item.get("source") == ACTOR and _same(item.get("source_character_uid"), actor_uid)
+                and _same(item.get("source_instance_uid"), instance), "damage_identity")
         target = (item["target"], item["target_uid"])
         require(item["hp_before"] == health.get(target) and item["hp_after"] >= 0 and
                 item["amount"] == item["hp_before"] - item["hp_after"] == -item["real_delta"] == DAMAGE,
@@ -267,7 +273,7 @@ def check_events(events, hit, leave, timeline):
         require(int(hit["hit_status"]["damage"]["events"]) <= len(markers) <= len(losses), "timeline_hit_count")
         for marker, item in zip(markers, losses):
             require(marker["frame"] == item["frame"] and marker["actor"] == ACTOR
-                    and marker["value"] == DAMAGE and marker["actor_uid"] == item["source_instance_uid"]
+                    and marker["value"] == DAMAGE and _same(marker["actor_uid"], instance)
                     and str(marker["target_uid"]) == item["target_uid"] and marker["target"] == item["target"],
                     "first_timeline")
     return losses
@@ -479,7 +485,30 @@ def physical_sample(entry, hit, feed, wall, previous):
     return sample
 
 
-def check_physical_marks(sample, generation, before, after, drain):
+def check_roster(roster, previous_ids, events):
+    """Only the pinned operator deploys. Its attached eagle stays off the field."""
+    reason = "invalid_first_read" if previous_ids is None else "invalid_sample_read"
+    entries = roster.get("entries")
+    require(isinstance(entries, list) and len(entries) == 2
+            and all(isinstance(row, dict) and isinstance(row.get("cid"), str)
+                    and type(row.get("unique_id")) is int and 0 < row["unique_id"] <= 0xffffffff
+                    and row.get("is_predefined") is False and _same(row.get("player_side"), 0)
+                    for row in entries), reason)
+    team = {row["cid"]: row for row in entries}
+    require(set(team) == {ACTOR, EAGLE}, reason)
+    actor, eagle = team[ACTOR], team[EAGLE]
+    uid, token_uid = actor["unique_id"], eagle["unique_id"]
+    require(actor.get("is_token") is False and eagle.get("is_token") is True
+            and all(key in actor and actor[key] is None for key in ("host_key", "host_uid"))
+            and eagle.get("host_key") == ACTOR and _same(eagle.get("host_uid"), uid)
+            and uid != token_uid and (previous_ids is None or previous_ids == (uid, token_uid)), reason)
+    deployed = any(item["kind"] == "character_born" for item in events)
+    require(roster.get("present_known") is True and _same(roster.get("local_player_side"), 0)
+            and _same(roster.get("present_unique_ids"), [uid] if deployed else []), reason)
+    return uid, token_uid
+
+
+def check_physical_marks(sample, generation, before, after, drain, last_request):
     """The closing mark selects the publication consumed by this read."""
     for point in (before, after, drain):
         require(_native_pc_mark_binding_valid(sample, point) is True
@@ -490,9 +519,21 @@ def check_physical_marks(sample, generation, before, after, drain):
             NativeHookEventProbe._validated_publication_token(point)
         except RuntimeError as error:
             raise Refused("invalid_sample_read") from error
+    # Request IDs advance across both battles of this feed. Retries can
+    # consume IDs between reads, but cannot themselves certify a sample.
+    for point in (before, after):
+        request = point.get("native_sample_request")
+        require(point.get("retry", False) is False and isinstance(request, str)
+                and re.fullmatch(r"[1-9][0-9]{0,19}", request)
+                and last_request < int(request) <= 0xffffffffffffffff, "invalid_sample_read")
+        publication = point["native_publication"]
+        if publication.get("kind") == "sampling_checkpoint":
+            require(publication["sample_request"] == request, "invalid_sample_read")
+        last_request = int(request)
     # A fresh confirmation may differ from the opening mark. Even with the
     # same token, a different request or sampling serial is not the same read.
     require(_same(after["native_publication"], drain["native_publication"]), "invalid_sample_read")
+    return last_request
 
 
 def check_publication_copy(sample, published):
@@ -562,7 +603,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     first_boundary = hits[0]["boundary"]["offset"]
     require(first_boundary < hits[1]["boundary"]["offset"], "controller_boundary")
     exit_seconds = ns_to_seconds(exit_ns)
-    feed = pending_sample = None
+    feed = pending_sample = pending_roster = None
     pending_refresh = False
     source_build = None
     markers = {"metadata", "connected", "lifecycle_summary", "stopped", "coverage_closed"}
@@ -573,6 +614,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     seen = {}
     offset, last_wall, event_seq, last_lifecycle, samples = 0, 0, 0, 0, 0
     previous, report = None, []
+    roster_ids = None
+    last_request = 0
     new_generation = True
     published_scopes = []
     events = []
@@ -656,6 +699,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                         and wall >= ns_to_seconds(hit["started_ns"]), "stale_first_read")
             if x["kind"] in ("sample", "terminal"):
                 pending_sample = physical_sample(x, hit, feed, wall, previous if active else None)
+                pending_roster = x["roster"]
             else:
                 require(x.get("sample") is None, "invalid_sample_read")
             if not x.get("events"):
@@ -693,7 +737,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                 else:
                     require(x['kind'] in ('sample', 'terminal'), 'invalid_sample_read')
                     sample = pending_sample
-                    check_physical_marks(sample, x['generation'], evidence['before'], evidence['after'], dr)
+                    last_request = check_physical_marks(
+                        sample, x['generation'], evidence['before'], evidence['after'], dr, last_request)
                 seq = baseline_barrier(evidence['before'], sample, evidence['after'],
                                        contract=NATIVE_PC_CONTRACT)
                 NATIVE_PC_CONTRACT.validate_binding(sample, dr)
@@ -794,6 +839,9 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                     and pending_sample["observed_at"] == x["observed_at"]
                     and type(x["frame"]) is int and pending_sample["frame"] == x["frame"],
                     "sample_publication_mismatch")
+            # Both normal reads and drain-free terminal refreshes reach this
+            # point with the complete event prefix for this physical sample.
+            roster_ids = check_roster(pending_roster, roster_ids, events)
             if pending_refresh:
                 check_refresh_publication(pending_sample, x, mark)
                 pending_refresh = False
@@ -830,7 +878,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             require(numeq(st.get("game_time"), event_mark["game_time"]), "publication_clock")
             check_published_damage(x, pending_sample, count)
             check_publication_copy(pending_sample, x)
-            pending_sample = None
+            pending_sample = pending_roster = None
             previous = x
             samples += 1
         elif kind == "archive_ready":
@@ -839,7 +887,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             require(n < 2 and archived is None and active and first_pub is not None, "unexpected_archive")
             hit, leave = hits[n], leaves[n]
             require(ns_to_seconds(leave["issued_ns"]) <= wall, "archive_before_leave")
-            losses = check_events(events, hit, leave, timeline if n == 0 else None)
+            losses = check_events(events, hit, leave, timeline if n == 0 else None, roster_ids[0])
             check_last_sample(line, x, event_sample)
             meta = x["metadata"]
             if tail_expected or 'terminal_read_version' in meta or terminal_info is not None:
@@ -872,6 +920,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                                lifecycle_complete=True,
                                saved_before_exit_ms=round((exit_ns-float(wall)*1e9)/1e6, 3)))
             prior_archive = observed_terminal, archived["metadata"], nkeys[n]
+            roster_ids = None
             observed_terminal = None
             event_sample = event_mark = None
             terminal_info = counter_mark = None

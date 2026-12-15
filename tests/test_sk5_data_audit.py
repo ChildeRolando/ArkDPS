@@ -42,16 +42,19 @@ def record(index, doubles=False, *, epoch=0):
     """Build one deterministic session with a possible second hit after the first poll."""
     name = f"case:{index}"
     native = first_read(index, 0)[0]['native_session']
-    actor = dict(source=audit.ACTOR, source_character_uid="A", source_instance_uid=1)
+    uid, instance = 10 + index, 20 + index
+    actor = dict(source=audit.ACTOR, source_character_uid=uid, source_instance_uid=instance)
     events = [dict(kind="enemy_enter", target="foe", target_instance=str(i), hp_after=3700,
                    frame=frame) for i, frame in enumerate([123, 424, 455])]
-    events.append(dict(kind="character_born", frame=488, actor_lifecycle={"state": "born"}, **actor))
+    birth = dict(version=1, state="born", frame=488, data_uid=uid, instance_uid=instance,
+                 game_time=488/32, fixed=str(488 << 27))
+    events.append(dict(kind="character_born", frame=488, actor_lifecycle=birth, **actor))
     count = 1 + int(doubles)
     for i in range(count):
         events.append(dict(kind="damage_settlement", frame=769+35*i, settlement_complete=True,
                            target="foe", target_uid="0", target_instance="address", hp_before=3700-153*i,
                            hp_after=3547-153*i, real_delta=-153, amount=153, **actor))
-    timeline = dict(damage_hits=[dict(actor=audit.ACTOR, frame=769, value=153, actor_uid=1,
+    timeline = dict(damage_hits=[dict(actor=audit.ACTOR, frame=769, value=153, actor_uid=instance,
                                      target="foe", target_uid=0)])
     second = epoch + index * 10
     base = dict(ok=True, battle=1, phase="replay", stage_input="wk_armor_5", stage=audit.LEVEL, result=LOADED)
@@ -72,16 +75,23 @@ def record(index, doubles=False, *, epoch=0):
 
 
 def bind_physical_read(observation):
-    """Record independent copies of the lifecycle, roster frame and selected publication."""
+    """Record independent lifecycle, roster and sampling request evidence."""
     sample = observation['sample']
     observation['lifecycle'] = dict(battle=sample['battle_identity'][:], state=sample['state'],
                                     metadata=copy.deepcopy(sample['battle_metadata']), ready=True, transiting=False)
-    observation['roster'] = dict(frame=sample['frame'])
+    uid = 10 + observation['generation']
+    actor = dict(cid=audit.ACTOR, unique_id=uid, is_token=False, is_predefined=False,
+                 host_key=None, host_uid=None, player_side=0)
+    eagle = dict(cid='token_10057_svash2_eagle3', unique_id=uid + 100, is_token=True,
+                 is_predefined=False, host_key=audit.ACTOR, host_uid=uid, player_side=0)
+    observation['roster'] = dict(frame=sample['frame'], entries=[actor, eagle], local_player_side=0,
+                                 present_known=True, present_unique_ids=[uid] if sample['frame'] >= 488 else [])
     events = observation['events']
     if events is None:
         return
     for side, serial in (('before', 2 * observation['sequence'] - 1), ('after', 2 * observation['sequence'])):
         mark = events[side]
+        mark['native_sample_request'] = str(serial)
         mark['native_publication'] = dict(
             version=1, kind='sampling_checkpoint', closed_ticket='10', token=f'10:{serial}',
             activity_begin='10', activity_end='10', sequence=mark['sequence'], epoch=mark['epoch'],
@@ -133,6 +143,8 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
     emit("lifecycle_header", ready_wall, dict(feed="case"))
     for n in (1, 2):
         hit, leave, timeline, events = record(n, doubles=(n == 2), epoch=epoch)
+        if n == 1:
+            first_timeline = timeline
         native, name = hit["native_session"], hit["battle_id"]
         if n == 2 and second_wall is not None:
             emit("native_hook_request_timing", second_wall, {})
@@ -236,7 +248,7 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
     emit("stopped", epoch+30, {})
     summary = dict(last_sample=final, final_statistics=stats, started_at=epoch+2, ended_at=epoch+30, samples=samples,
                    retries=0, process_instance=identity)
-    return [bytes(raw), control, root, summary, archives, timeline, (epoch+32)*10**9]
+    return [bytes(raw), control, root, summary, archives, first_timeline, (epoch+32)*10**9]
 
 
 @pytest.mark.parametrize('metadata,summary,valid', [
@@ -674,18 +686,185 @@ def test_physical_read_pair(generation, delay, case):
         audit.check_stream(*read_pair_fixture(generation, delay, case))
 
 
+def non_sampling_publication(mark):
+    publication = mark['native_publication']
+    for key in ('kind', 'sample_request', 'sampling_serial'):
+        del publication[key]
+    publication['activity_begin'] = '9'
+
+
 @pytest.mark.parametrize('side', ['before', 'after'])
 def test_physical_read_pair_accepts_non_sampling_publication(side):
     def alter(kind, data):
         if kind == 'lifecycle_observation' and data['events']:
-            publication = data['events'][side]['native_publication']
-            for key in ('kind', 'sample_request', 'sampling_serial'):
-                del publication[key]
-            publication['activity_begin'] = '9'
+            non_sampling_publication(data['events'][side])
             if side == 'after':
-                data['events']['drain']['native_publication'] = publication.copy()
+                data['events']['drain']['native_publication'] = data['events'][side]['native_publication'].copy()
 
     assert [row['damage'] for row in audit.check_stream(*fixture(alter, refresh_round=2))] == [153, 306]
+
+
+# Paths are relative to one physical observation. Alter only the recorded
+# evidence, never the published totals, timeline, or archive.
+ACTOR = ('roster', 'entries', 0)
+EAGLE = ('roster', 'entries', 1)
+BIRTH = ('events', 'drain', 'events', 3)
+HIT = ('events', 'drain', 'events', 4)
+DROP = object()
+OWNER_CASES = [
+    (1, ('roster', 'entries'), [], 'invalid_first_read'),
+    (1, ('roster', 'present_unique_ids'), [11], 'invalid_first_read'),
+    (2, ('roster', 'entries'), DROP, 'invalid_sample_read'),
+    (2, ('roster', 'entries'), [], 'invalid_sample_read'),
+    (2, ACTOR + ('cid',), 'char_1045_svash3', 'invalid_sample_read'),
+    (2, ACTOR + ('unique_id',), 9, 'invalid_sample_read'),
+    (2, ACTOR + ('is_token',), True, 'invalid_sample_read'),
+    (2, ACTOR + ('host_uid',), 1, 'invalid_sample_read'),
+    (2, ACTOR + ('host_key',), DROP, 'invalid_sample_read'),
+    (2, ACTOR + ('player_side',), False, 'invalid_sample_read'),
+    (2, EAGLE + ('host_uid',), 9, 'invalid_sample_read'),
+    (2, EAGLE + ('host_key',), None, 'invalid_sample_read'),
+    (2, EAGLE + ('unique_id',), 0, 'invalid_sample_read'),
+    (2, EAGLE + ('is_token',), False, 'invalid_sample_read'),
+    (2, ('roster', 'present_known'), False, 'invalid_sample_read'),
+    (2, BIRTH + ('actor_lifecycle', 'data_uid'), 9, 'deployment_identity'),
+    (2, BIRTH + ('actor_lifecycle', 'instance_uid'), 9, 'deployment_identity'),
+    (2, BIRTH + ('actor_lifecycle', 'frame'), 487, 'deployment_identity'),
+    (2, BIRTH + ('actor_lifecycle', 'fixed'), '0', 'deployment_identity'),
+    (2, BIRTH + ('source_character_uid',), DROP, 'deployment_identity'),
+    (2, HIT + ('source',), 'token_10057_svash2_eagle3', 'damage_identity'),
+    (2, HIT + ('source_character_uid',), 9, 'damage_identity'),
+    (2, HIT + ('source_instance_uid',), 9, 'damage_identity'),
+    (2, HIT + ('source_instance_uid',), DROP, 'damage_identity'),
+    (5, ACTOR + ('cid',), 'char_1045_svash3', 'invalid_sample_read'),
+    (5, ('roster', 'present_unique_ids'), [], 'invalid_sample_read'),
+    (6, ('roster', 'entries'), DROP, 'invalid_sample_read'),
+    (6, EAGLE + ('unique_id',), 99, 'invalid_sample_read'),
+    (6, ('roster', 'present_unique_ids'), [99], 'invalid_sample_read'),
+]
+
+
+def owner_fixture(generation, delay, path, value, *, native_first=False):
+    def alter(kind, data):
+        if kind != 'lifecycle_observation' or data['sample']['observed_at'] != 10 * generation + delay:
+            return
+        for key in path[:-1]:
+            data = data[key]
+        if value is DROP:
+            del data[path[-1]]
+        else:
+            data[path[-1]] = value
+
+    return fixture(alter, native_first=native_first, refresh_round=generation)
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('delay,path,value,reason', OWNER_CASES)
+def test_physical_owner(generation, delay, path, value, reason):
+    with pytest.raises(audit.Refused, match=reason):
+        audit.check_stream(*owner_fixture(generation, delay, path, value))
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('changed_roster', 'invalid_sample_read'), ('changed_events', 'deployment_identity'),
+    ('duplicate_uid', 'invalid_first_read'), ('wrong_instance', 'deployment_identity'),
+])
+def test_physical_owner_conflicts_despite_matching_copies(case, reason):
+    def alter(kind, data):
+        if kind != 'lifecycle_observation' or data['generation'] != 2:
+            return
+        roster = data['roster']
+        actor, eagle = roster['entries']
+        if case == 'duplicate_uid':
+            eagle['unique_id'] = actor['unique_id']
+        if case == 'changed_roster' and data['sample']['observed_at'] == 22:
+            actor['unique_id'] = eagle['host_uid'] = 9
+            roster['present_unique_ids'] = [9]
+        for item in data['events']['drain']['events']:
+            if item['kind'] == 'enemy_enter':
+                continue
+            if case == 'changed_events':
+                item['source_character_uid'] = 9
+                if item['kind'] == 'character_born':
+                    item['actor_lifecycle']['data_uid'] = 9
+            if case == 'wrong_instance':
+                item['source_instance_uid'] = actor['unique_id']
+
+    with pytest.raises(audit.Refused, match=reason):
+        audit.check_stream(*fixture(alter))
+
+
+REQUEST_CASES = [
+    (1, 'before', 'missing'), (1, 'after', 'retry'),
+    (2, 'before', 'retry'), (2, 'after', 'retry'), (2, 'before', 'checkpoint'),
+    (2, 'after', 'checkpoint'), (2, 'after', 'old_publication'), (2, 'after', 'same'),
+    (2, 'after', 'reversed'), (2, 'before', 'previous'), (2, 'after', 'missing'),
+    (2, 'after', '0'), (2, 'before', '01'), (2, 'after', True), (2, 'before', 3),
+    (2, 'after', '18446744073709551616'), (2, 'before', '-1'),
+    (5, 'after', 'retry'), (5, 'before', 'missing'), (5, 'after', 'old_publication'),
+]
+
+
+def request_fixture(generation, delay, side, case, *, native_first=False):
+    def alter(kind, data):
+        if kind != 'lifecycle_observation' or data['sample']['observed_at'] != 10 * generation + delay:
+            return
+        events = data['events']
+        before, after, mark = events['before'], events['after'], events[side]
+        if case == 'retry':
+            mark['retry'] = True
+        elif case == 'missing':
+            del mark['native_sample_request']
+        elif case == 'old_publication':
+            after['native_publication'] = before['native_publication'].copy()
+        elif case == 'checkpoint':
+            mark['native_publication']['sample_request'] = '99'
+        elif case in ('same', 'reversed', 'previous'):
+            request = int(before['native_sample_request']) - int(case != 'same')
+            mark['native_sample_request'] = mark['native_publication']['sample_request'] = str(request)
+        else:
+            # A non-checkpoint publication still needs a valid outer request.
+            non_sampling_publication(mark)
+            mark['native_sample_request'] = case
+        events['drain']['native_publication'] = after['native_publication'].copy()
+
+    return fixture(alter, native_first=native_first, refresh_round=generation)
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('delay,side,case', REQUEST_CASES)
+def test_physical_request(generation, delay, side, case):
+    reason = 'invalid_first_read' if delay == 1 else 'invalid_sample_read'
+    with pytest.raises(audit.Refused, match=reason):
+        audit.check_stream(*request_fixture(generation, delay, side, case))
+
+
+def test_physical_request_cannot_reuse_first_battle_pair():
+    def alter(kind, data):
+        if kind == 'lifecycle_observation' and data['sample']['observed_at'] == 21:
+            for side, request in [('before', '1'), ('after', '2')]:
+                mark = data['events'][side]
+                mark['native_sample_request'] = mark['native_publication']['sample_request'] = request
+            data['events']['drain']['native_publication'] = data['events']['after']['native_publication'].copy()
+
+    with pytest.raises(audit.Refused, match='invalid_first_read'):
+        audit.check_stream(*fixture(alter))
+
+
+def test_physical_request_allows_gaps_and_distinct_roster_and_instance_ids():
+    def alter(kind, data):
+        if kind != 'lifecycle_observation':
+            return
+        data['roster']['entries'].reverse()
+        if data['events']:
+            for side in ('before', 'after'):
+                mark = data['events'][side]
+                request = str(int(mark['native_sample_request']) * 100)
+                mark['retry'] = False
+                mark['native_sample_request'] = mark['native_publication']['sample_request'] = request
+            data['events']['drain']['native_publication'] = data['events']['after']['native_publication'].copy()
+
+    assert [r['damage'] for r in audit.check_stream(*fixture(alter, refresh_round=1))] == [153, 306]
 
 
 REFRESH_CASES = [

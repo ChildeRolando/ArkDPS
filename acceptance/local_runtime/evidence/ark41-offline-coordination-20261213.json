@@ -6033,5 +6033,69 @@
     "limitations": [
       "Only the supervised run establishes unattended execution. Offline verification checks recorded ACKs. Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
     ]
+  },
+  "review_sk5_roster_and_requests": {
+    "findings": [
+      "R53",
+      "R54"
+    ],
+    "reviewed_head": "7714d1f30a245624b4639c6d2638df58cf199cb9",
+    "scope": "Read-only verification of the pinned SK-5 recordings in live_series_168dc1c0 and retained_original_cases. All negative changes were made in memory.",
+    "repair": [
+      "Check the frozen operator, attached eagle, ownership and presence on every physical read and terminal refresh. Bind each battle's roster UID and instance UID separately to lifecycle_proof and every settlement.",
+      "Reject retries and require strictly increasing positive uint64 request strings on both marks in the continuous feed. Match each sampling checkpoint to its own request. Preserve non-checkpoint publications, terminal refreshes and independent end drains."
+    ],
+    "regression_owners": [
+      "tests/test_sk5_data_audit.py",
+      "tests/test_ark41_offline.py",
+      "tests/test_bound_battle_audit.py"
+    ],
+    "verification": {
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py -k 'physical_owner or physical_request'",
+      "focused": "202 passed. With the 7714d1f audit loaded in memory, 187 failed and 15 passed. Disabling roster continuity, retry and checkpoint request comparisons in the repaired audit caused 35 failures.",
+      "memory_controls": {
+        "method": "Use equal-length replacements via Path.open without touching the retained journals. For each of b25769c1 line 1171 and 48f80def line 1187 run evaluate_attempt and aggregate separately for each of the eight changes.",
+        "per_record": [
+          "Change the operator cid or unique_id, remove entries or set it to an empty list.",
+          "Flag the opening or closing mark for retry, reuse the opening request on the closing mark, or copy the opening publication to both the closing mark and drain."
+        ],
+        "baseline": "All 16 returned 0 with two rounds and one warning each.",
+        "repaired": "All 16 returned 1 with invalid_sample_read, no rounds and no warnings.",
+        "mixed_cli": [
+          "Second battle, first hit, lines 2434, 2472 and 2484 of b25769c1, 48f80def and de3ab1de respectively. Change operator cid, change UID, remove entries.",
+          "First battle, lines 1171, 1187 and 1217. Set before.retry, set after.retry, set the closing request to '0'.",
+          "Same first battle lines. Change operator cid, reuse the opening request, replace both closing and drain publications with the opening one."
+        ],
+        "mixed_outcome": "Each group changed from three passes and three warnings to exit 1, three invalid_sample_read failures, no rounds, no warnings and retained_order.verified=false. Source bytes remained identical."
+      },
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <fresh canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "b794469e901ff3787319f3e39ba6e9b4168243204cabf0665850d11c2ff40838",
+        "comparison": "All 57 audit input hashes and 84 closed evidence hashes matched. Six rounds and guarded sources matched the supervised records. 1233 samples and six terminal reads supplied 2477 sampling checkpoints and one non-checkpoint opening. Five terminal refreshes preserved the roster without a new drain. Substituting only the 7714d1f script digest in memory reproduced the prior result hash in review_sk5_physical_pair."
+      },
+      "supervisor_series": "live_series_168dc1c0.verification.live_record_command returned 0. Three separate starts, 1244 publications, six archives and three late SDK warnings. The two earlier indexes retain seven failed attempts outside this series.",
+      "compatibility": "All six retained_original_cases preserved status, acceptance, reasons, counts and exit codes. Two warnings and four refusals.",
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_sk5_controller_identity.py tests/test_sk5_native_first_audit.py tests/test_sdk_exit_policy.py tests/test_ark41_offline.py tests/test_sk5_data_audit.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_bound_battle_audit.py tests/test_no_legacy_tk.py tests/test_battle_lifecycle.py tests/test_collection_session.py tests/test_lifecycle_full_cycle_panel.py tests/test_lifecycle_quality_isolation.py tests/test_next_native_battle_start.py tests/test_battle_history.py tests/test_lifecycle_events.py tests/test_multiplayer_integration.py tests/test_desktop_refresh_budget.py tests/test_event_retry.py tests/test_event_window_recovery.py tests/test_autochess_scope_end.py tests/test_desktop_native_autochess_projection.py tests/test_multiplayer_projection_snapshot.py tests/test_native_pc_repeated_battle_start.py tests/test_native_sampling_acquisition.py tests/test_native_pc_frida_probe.py tests/test_native_hook_portable.py::test_retained_inventory_is_exact_and_never_changes_runtime_admission tests/test_native_transport_recovery.py::test_large_range_is_paged_against_same_publication_without_ack tests/test_native_transport_recovery.py::test_second_battle_must_keep_the_same_origin_on_both_halves_of_a_split_response tests/test_deployment_lifecycle.py",
+      "fixture_corrections": "Distinct instance IDs exposed a synthetic first timeline taken from the second battle. The fixture now keeps the first timeline. A duplicate UID present from the first read must be rejected as invalid_first_read. Each conflict test now asserts its specific error.",
+      "regression": "With PYTEST_DISABLE_PLUGIN_AUTOLOAD=1, 3353 passed with zero skips."
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Unattended execution comes from the supervised run. Offline verification checks recorded ACKs. Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
+    ]
   }
 }

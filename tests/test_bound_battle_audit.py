@@ -51,9 +51,6 @@ def journal(count, fault=None):
     end['events']['terminal_boundary'] = deepcopy(prior)
     index = next(i for i,r in enumerate(entries) if r['wall'] == 15 and r['kind'] == 'published')
     entries.insert(index+1, dict(kind='lifecycle_observation', wall=15, data=end))
-    for entry in entries[index+1:]:
-        if entry['kind'] == 'lifecycle_observation':
-            entry['data']['sequence'] += 1
     for field in ('event_source_final_watermark', 'native_counter_watermark'):
         by_time[17]['metadata'][field] = deepcopy(prior)
     later = by_time[22]['events']['drain']
@@ -68,6 +65,10 @@ def journal(count, fault=None):
     initial['events'].update(sequence=5+count, after=mark, before=deepcopy(mark))
     initial['events']['drain'].update(dr)
     bind_physical_read(initial)
+    # The inserted end advances the lifecycle sequence but consumes no sampling request.
+    for entry in entries[index+1:]:
+        if entry['kind'] == 'lifecycle_observation':
+            entry['data']['sequence'] += 1
     dr = initial['events']['drain']
     published = next(row['data'] for row in entries if row['kind']=='published' and row['wall']==21)
     published.update(deepcopy(sample), rows=published['rows'], native_rows=deepcopy(sample['rows']))
