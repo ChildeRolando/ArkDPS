@@ -1641,6 +1641,39 @@ def pc_source_completeness(directory, records, summary, *, native_session=None):
                 partial_reasons=capture.partial_reasons)
 
 
+def _maa_window(summary, records, native_session):
+    """Bind Copilot evidence to the original summary before any session selection."""
+    if summary.get('platform') == 'native_pc':
+        return records, None
+    # MuMu CLI captures can omit platform. Either copy of the job marker
+    # identifies a Copilot capture if the other record has been truncated.
+    if 'maa_job_sha256' not in summary and not any(
+            row['kind'] == 'metadata' and 'maa_job_sha256' in row['data'] for row in records):
+        return records, None
+    if native_session is not None:
+        raise ValueError('--native-session is not supported for Android MAA captures')
+    count = prefix_end = 0
+    last = None
+    for index, record in enumerate(records):
+        if record['kind'] != 'published':
+            continue
+        sample = record['data']
+        if (sample.get('event_status') not in ('recording', 'finished')
+                or (last is not None and sample.get('session') != last.get('session'))):
+            # Even the drain just before this publication is outside the reliable prefix.
+            return records[:prefix_end], 'MAA capture does not have one reliable event session'
+        count += 1
+        prefix_end = index + 1
+        last = sample
+    if (type(summary.get('samples')) is not int or summary['samples'] != count
+            or last is None or json.dumps(summary.get('last_sample'), sort_keys=True, allow_nan=False)
+            != json.dumps(last, sort_keys=True, allow_nan=False)):
+        return records[:prefix_end], 'MAA publications differ from the capture summary'
+    if summary.get('error'):
+        records = records[:prefix_end]
+    return records, None
+
+
 def verify(directory, *, source_owners=(), require_partial=False, require_zero=False,
            allow_incomplete=False, pc_settlements=False, pc_mechanisms=(), native_session=None,
            pc_f32_counters=False, pc_f32_source_domain=None):
@@ -1658,6 +1691,9 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
     if summary.get('error') and not allow_incomplete:
         raise ValueError('capture reports a failure: ' + summary['error'])
     records = [json.loads(line) for line in (directory / 'capture.jsonl').read_text(encoding='utf-8').splitlines()]
+    records, window_error = _maa_window(summary, records, native_session)
+    if window_error and not allow_incomplete:
+        raise ValueError(window_error)
     selection = None
     if native_session is not None:
         from acceptance.compare_pc_live_probes import select_native_session
@@ -1669,7 +1705,9 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
             if record['kind'] == 'published' and record['data'].get('native_session')}) > 1:
         raise ValueError('multiple native battles require an explicit native session selector')
     publications = [record['data'] for record in records if record['kind'] == 'published']
-    failed_run = bool(summary.get('error')) or not publications or publications[-1]['event_status'] not in ('recording', 'finished')
+    capture_error = summary.get('error') or window_error
+    failed_run = (bool(capture_error) or not publications
+                  or publications[-1].get('event_status') not in ('recording', 'finished'))
     if failed_run and allow_incomplete:
         publications = [sample for sample in publications if sample['event_status'] in ('recording', 'finished')]
     if not publications or publications[0]['frame'] == publications[-1]['frame']:
@@ -1886,7 +1924,7 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
     if require_zero and not zeros:
         raise ValueError('no zero-absorption callback was observed')
     result = {'head': summary['head'], 'session': last['session'],
-            'complete': bool(complete), 'capture_error': summary.get('error'),
+            'complete': bool(complete), 'capture_error': capture_error,
             'verification_scope': 'single_capture_published_counter_window',
             'pc_settlement_mechanisms_verified': pc_settlements,
             'coverage_start': first['game_time'],
@@ -1947,7 +1985,8 @@ if __name__ == '__main__':
                         help='reconcile a single native PC window with positive hits, healing, shield absorption and closed skills')
     parser.add_argument('--pc-mechanisms', default='',
                         help='require positive raw mechanism witnesses: comma-separated shield,elemental,nested')
-    parser.add_argument('--native-session', help='Select one exact native battle using validated lifecycle generation; never rewrites raw evidence')
+    parser.add_argument('--native-session',
+                        help='Select one exact native battle by lifecycle generation (unavailable for Android MAA captures)')
     parser.add_argument('--pc-f32-counters', action='store_true',
                         help='explicit exact ordered binary32 native PC counter model; never a tolerance fallback')
     parser.add_argument('--pc-f32-source-domain', choices=('all', 'owned'),
