@@ -9,6 +9,7 @@ import pytest
 
 from acceptance.local_runtime import ark41_offline as offline
 from acceptance.local_runtime import coexistence
+from test_sk5_data_audit import OBSERVATION_CASES, observation_fixture
 
 
 def save(path, value):
@@ -1068,6 +1069,13 @@ def test_native_first_game_init_pid_gates_sdk_warning(tmp_path, monkeypatch, ini
     from test_sk5_data_audit import fixture
 
     args = fixture(native_first=True, init_ready=init_ready)
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('case,reason', OBSERVATION_CASES)
+def test_observation_binding_gates_sdk_warning(tmp_path, monkeypatch, generation, case, reason):
+    args = observation_fixture(generation, case, native_first=True)
     check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
 
 

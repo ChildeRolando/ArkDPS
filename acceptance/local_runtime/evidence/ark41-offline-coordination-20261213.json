@@ -5607,5 +5607,59 @@
       "The supervisor's records establish unattended execution. Independent review remains pending.",
       "Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
     ]
+  },
+  "review_observation_clocks_and_feed": {
+    "date": "2026-12-15",
+    "findings": ["R36", "R37"],
+    "reviewed_head": "290569d9f4c7f465e9a7b829dacbd5093542a079",
+    "scope": "Offline review of live_series_168dc1c0 with in-memory controls. No new client executions.",
+    "failure": "A late journal write could conceal a pre-command physical sample. Float rounding could reverse a 100 ns decision. A foreign observation could supply the opening proof.",
+    "repair": [
+      "Pair each physical read with one publication, including terminal refreshes without a new event batch. Compare exact decimal timestamps against the command and each other.",
+      "Verify one header and the feed on every observation before using its sequence. Bind physical session to feed, generation and battle ID. The fixed two-battle profile certifies no feed handoff."
+    ],
+    "regression_owners": ["tests/test_sk5_data_audit.py", "tests/test_ark41_offline.py", "tests/test_bound_battle_audit.py"],
+    "verification": {
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py -k observation_binding",
+      "baseline": "Loading the 290569d audit in memory yielded 57 failures and 6 passes on the final 63 cases. Failures include differing rejection reasons and a missing timestamp raising KeyError.",
+      "fixture_correction": "The first four-file run had 9 failures and 947 passes. A fixed synthetic header time predated deliberately delayed readiness. The fixture now timestamps its header with the preceding ready record.",
+      "regression": "All 63 new cases passed in 1495 passes, zero skips, exit 0 using live_series_168dc1c0.verification.regression_command and regression_environment with a fresh XML path.",
+      "mutation_checks": "Dropping the physical lower bound, comparing times as floats, skipping feed equality, skipping session binding and allowing publication at command time produced 8, 4, 9, 10 and 4 failures respectively.",
+      "supervisor_series": "live_record_command exited 0. All 84 original file hashes matched. All 1483 observations matched their feed. All 1244 publication pairs agreed, including five terminal refreshes without event batches. The two earlier failure indexes matched and seven earlier failures stayed separate.",
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <new canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "ae102046a76086426aeca9077c620c0e4cdc0cb5089c6ede7f69645aed1af276",
+        "comparison": "Only tool_sha256 differed from the retained review."
+      },
+      "memory_controls": {
+        "method": "Overlay equal-width fields in the second opening sample and its publication. Run evaluate_attempt and aggregate on each case. Original journal lines were 1341 and 1370 respectively.",
+        "b25769c1": {"started_ns": 1797285379182116800, "early": "1797285379.1821167", "after": "1797285379.1821169"},
+        "48f80def": {"started_ns": 1797285551192122400, "early": "1797285551.1921223", "after": "1797285551.1921225"},
+        "baseline": "Both records accepted the foreign feed and a physical sample one second early. The first accepted both clocks 100 ns early. The second rejected both clocks 100 ns late.",
+        "negative": "On each record, a foreign feed, prior session, physical sample one second early, both clocks 100 ns early, both equal to command, and divergent post-command clocks all exited 1. All 12 had zero warnings and no per-battle results.",
+        "positive": "Both clocks 100 ns after command exited 0 on both records with two rounds and one warning each.",
+        "unchanged_input_sha256_count": 54
+      },
+      "historical_controls": "evaluate_attempt and aggregate reproduced all prior aggregate fields for the six retained_original_cases records. Two SDK warnings and four rejections were preserved."
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Unattended execution is supported by the original supervisor records. Independent review remains pending.",
+      "Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
+    ]
   }
 }

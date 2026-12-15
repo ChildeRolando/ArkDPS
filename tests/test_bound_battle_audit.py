@@ -19,7 +19,7 @@ def journal(count, fault=None):
     old = ctrl['rounds'][1]['native_session']
     session = f"{root['pid']}:{root['birth_filetime']}:" + sample['native_session'].split(':')[-1]
     frame = (1, 123, 424, 455)[count]
-    sample.update(native_session=session, frame=frame)
+    sample.update(native_session=session, frame=frame, session=ctrl['rounds'][1]['battle_id'], observed_at=21)
     sample['battle_metadata']['stage_id'] = audit.LEVEL
     for name in ('before', 'after'):
         sample['native_window_guard'][name].update(stage_id=audit.LEVEL, frame=frame)
@@ -500,7 +500,7 @@ def test_complete_physical_terminal_protocol_retains_confirmation():
 @pytest.mark.parametrize('key', ['frame', 'game_time', 'native_session', 'rows'])
 def test_history_last_sample_types_must_match_the_verified_archive(key):
     case = terminal_journal(0, tail=True, next_prefix=False)
-    sample = case[4]['case-1']['last_sample']
+    sample = case[4]['case:1']['last_sample']
     # Only the disk readback changes. The journal and guarded read stay intact.
     if key == 'rows':
         assert type(sample['rows'][0]['healing']) is int

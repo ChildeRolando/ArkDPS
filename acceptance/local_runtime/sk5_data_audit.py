@@ -60,19 +60,32 @@ def unique(pairs):
 def preserve_clock_fields(raw, decoded):
     """Keep JSON clock tokens exact without changing other numeric field types."""
     exact = json.loads(raw, parse_float=Decimal)
-    for path in (("started_at",), ("game_startup", "confirmed_at"),
-                 ("arkpie_ready", "started_at"), ("data", "started_at"), ("wall",)):
+    for path in (("started_at",), ("ended_at",), ("game_startup", "confirmed_at"),
+                 ("arkpie_ready", "started_at"), ("data", "started_at"), ("wall",),
+                 ("data", "sample", "observed_at"), ("data", "observed_at"),
+                 ("last_sample", "observed_at")):
         target, source = decoded, exact
         for key in path[:-1]:
             target = target.get(key) if isinstance(target, dict) else None
             source = source.get(key) if isinstance(source, dict) else None
         if isinstance(target, dict) and path[-1] in target:
             target[path[-1]] = source[path[-1]]
+    # The controller copies the first hit's publication clocks from the journal.
+    if isinstance(decoded, dict) and isinstance(decoded.get("rounds"), list):
+        for hit, original in zip(decoded["rounds"], exact["rounds"]):
+            if isinstance(hit, dict) and isinstance(hit.get("publication"), dict):
+                for key in ("wall", "observed_at"):
+                    if key in hit["publication"]:
+                        hit["publication"][key] = original["publication"][key]
     return decoded
 
 
 def clock_number(value):
     return type(value) in (int, float, Decimal) and Decimal(str(value)).is_finite()
+
+
+def ns_to_seconds(value):
+    return Decimal(value) / 1_000_000_000
 
 
 def decode(raw, *, exact_clocks=False):
@@ -308,6 +321,21 @@ def check_native_readiness(seen, ready, root, pin):
     return lease["source_build"]
 
 
+def physical_sample(entry, hit, feed, wall, previous):
+    """Bind the physical read before any drain or publication can use it."""
+    sample = entry.get("sample")
+    require(isinstance(sample, dict), "invalid_first_read" if previous is None else "invalid_sample_read")
+    require(sample.get("session") == f'{feed}:{entry["generation"]}' == hit["battle_id"]
+            and sample.get("native_session") == hit["native_session"], "sample_session")
+    observed = sample.get("observed_at")
+    require(clock_number(observed) and observed <= wall, "invalid_sample_time")
+    if previous is None:
+        require(observed >= ns_to_seconds(hit["started_ns"]), "stale_first_read")
+    else:
+        require(observed >= previous["observed_at"], "stale_publication")
+    return sample
+
+
 def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, profile="rc58",
                  *, native_ready_ns=None):
     """Reconcile complete JSON lines, every drain, and every published revision."""
@@ -333,7 +361,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     require(raw.endswith(b"\n"), "truncated_journal")
     first_boundary = hits[0]["boundary"]["offset"]
     require(first_boundary < hits[1]["boundary"]["offset"], "controller_boundary")
-    exact_wall = 0
+    exit_seconds = ns_to_seconds(exit_ns)
+    feed = pending_sample = None
     source_build = None
     markers = {"metadata", "connected", "stopped", "coverage_closed"}
     errors = {"failure", "error", "history_save_error", "archive_error"}
@@ -362,14 +391,15 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             command = pending_commands.pop(start)
             prefix = command["boundary"]
             require(prefix["sessions"] == prefix["battles"] == published_scopes, "controller_boundary")
-            require(exact_wall <= Decimal(command["started_ns"]) / 1_000_000_000, "capture_after_command")
+            require(last_wall <= ns_to_seconds(command["started_ns"]), "capture_after_command")
             if start == first_boundary and native_ready_ns is not None:
                 source_build = check_native_readiness(
                     seen, controller["arkpie_ready"], root, sk5_candidate(profile))
                 require(native_ready_ns <= command["started_ns"], "ready_after_command")
-        msg = decode(line)
+        # Adjacent 100 ns ticks can share a float, including after the last command.
+        msg = decode(line, exact_clocks=True)
         kind, x, wall = msg["kind"], msg["data"], msg["wall"]
-        require(number(wall) and wall >= last_wall and wall * 1e9 < exit_ns, "journal_time")
+        require(clock_number(wall) and last_wall <= wall < exit_seconds, "journal_time")
         last_wall = wall
         counts[kind] = counts.get(kind, 0) + 1
         require(kind not in errors, "journal_error")
@@ -382,32 +412,46 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
         if native_ready_ns is not None and kind == "observer_game_init_ready":
             require(isinstance(x, dict) and type(x.get("pid")) is int and x["pid"] == root["pid"],
                     "wrong_ready_identity")
-        # Preserve decimal seconds through both command boundaries and each
-        # first read. Adjacent 100 ns ticks can share the same float.
-        if pending_commands or not active:
-            preserve_clock_fields(line, msg)
-            require(msg["wall"] >= exact_wall, "journal_time")
-            exact_wall = msg["wall"]
         if kind == "metadata":
             # capture_cli takes started_at before stamping the first journal row.
             require(start == 0, "journal_metadata_order")
             started, summarized = x.get("started_at"), summary.get("started_at")
             require(clock_number(started) and clock_number(summarized)
-                    and Decimal(str(started)) == Decimal(str(summarized)) and started <= exact_wall,
+                    and Decimal(str(started)) == Decimal(str(summarized)) and started <= wall,
                     "capture_start_mismatch")
+        # Both pinned SK-5 rounds share one uninterrupted feed. No segment
+        # handoff is certified by this profile.
+        require(kind != "event_capture_segment", "observation_feed")
+        if kind == "lifecycle_header":
+            require(feed is None and isinstance(x, dict) and isinstance(x.get("feed"), str)
+                    and x["feed"].strip(), "observation_feed")
+            feed = x["feed"]
         if kind == "lifecycle_observation":
-            require(x["sequence"] == last_lifecycle + 1, "lifecycle_gap")
+            require(feed is not None and x.get("feed") == feed, "observation_feed")
+            require(type(x["sequence"]) is int and x["sequence"] == last_lifecycle + 1, "lifecycle_gap")
             last_lifecycle = x["sequence"]
+            require(pending_sample is None, "sample_publication_mismatch")
             if x["kind"] == "gap":
                 require(not active, "gap_during_battle")
-            if not x.get("events"):
-                continue
             n = len(report)
+            require(type(x.get("generation")) is int, "drain_generation")
+            if not x.get("events") and x.get("sample") is None:
+                require(x["kind"] not in ("sample", "terminal"), "invalid_sample_read")
+                require(x["generation"] == n + int(active or archived is not None), "drain_generation")
+                continue
             require(n < 2 and archived is None and x["generation"] == n + 1, "drain_generation")
+            hit = hits[n]
             if not active:
-                hit = hits[n]
                 require(start >= hit["boundary"]["offset"]
-                        and exact_wall >= Decimal(hit["started_ns"]) / 1_000_000_000, "stale_first_read")
+                        and wall >= ns_to_seconds(hit["started_ns"]), "stale_first_read")
+            if x["kind"] in ("sample", "terminal"):
+                pending_sample = physical_sample(x, hit, feed, wall, previous if active else None)
+            else:
+                require(x.get("sample") is None, "invalid_sample_read")
+            if not x.get("events"):
+                # A terminal refresh can publish without moving the guarded mark.
+                require(active and x["kind"] == "terminal", "invalid_sample_read")
+                continue
             dr = x["events"]["drain"]
             if native_ready_ns is not None:
                 require(source_build is not None and dr.get("source_build") == source_build, "wrong_source_build")
@@ -431,7 +475,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                     sample = event_sample
                 else:
                     require(x['kind'] in ('sample', 'terminal'), 'invalid_sample_read')
-                    sample = x['sample']
+                    sample = pending_sample
                 seq = baseline_barrier(evidence['before'], sample, evidence['after'],
                                        contract=NATIVE_PC_CONTRACT)
                 NATIVE_PC_CONTRACT.validate_binding(sample, dr)
@@ -525,8 +569,13 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             require(terminal_info is None, "publication_after_terminal_tail")
             hit, leave = hits[n], leaves[n]
             st, mark = x["statistics"], x["event_watermark"]
-            require(hit["boundary"]["offset"] <= start and hit["started_ns"] < x["observed_at"] * 1e9
-                    and hit["started_ns"] < wall * 1e9, "stale_publication")
+            issued = ns_to_seconds(hit["started_ns"])
+            require(hit["boundary"]["offset"] <= start and clock_number(x.get("observed_at"))
+                    and issued < x["observed_at"] and issued < wall, "stale_publication")
+            require(pending_sample is not None and pending_sample["observed_at"] == x["observed_at"]
+                    and type(x["frame"]) is int and pending_sample["frame"] == x["frame"],
+                    "sample_publication_mismatch")
+            pending_sample = None
             require(x["session"] == x["battle_id"] == st["session"] == st["adapter_session"] == scopes[n]
                     and x["native_session"] == nkeys[n], "publication_identity")
             require(not x["event_error"] and x["event_status"] in ("recording", "finished")
@@ -551,7 +600,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                 if first_pub is None:
                     first_pub = dict(offset=start, end=offset, wall=wall, observed_at=x["observed_at"])
                     require(first_pub == hit["publication"] and hit["frame"] == x["frame"]
-                            and hit["event_watermark"] == mark and wall * 1e9 < leave["issued_ns"],
+                            and hit["event_watermark"] == mark and wall < ns_to_seconds(leave["issued_ns"]),
                             "first_hit_proof")
                     if n == 0:
                         require(offset <= hits[1]["boundary"]["offset"], "controller_boundary")
@@ -561,9 +610,10 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             samples += 1
         elif kind == "archive_ready":
             n = len(report)
+            require(pending_sample is None, "sample_publication_mismatch")
             require(n < 2 and archived is None and active and first_pub is not None, "unexpected_archive")
             hit, leave = hits[n], leaves[n]
-            require(leave["issued_ns"] <= wall * 1e9, "archive_before_leave")
+            require(ns_to_seconds(leave["issued_ns"]) <= wall, "archive_before_leave")
             losses = check_events(events, hit, leave, timeline if n == 0 else None)
             meta = x["metadata"]
             if tail_expected or 'terminal_read_version' in meta or terminal_info is not None:
@@ -584,7 +634,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             require(archived is not None and x["battle_id"] == scopes[n] and x["written"] is True
                     and x["diagnostics"] == [], "history_not_saved")
             if not n:
-                require(wall * 1e9 < hits[1]["started_ns"], "round_overlap")
+                require(wall < ns_to_seconds(hits[1]["started_ns"]), "round_overlap")
             report.append(dict(round=n+1, samples=revision, sequence_first=events[0]["sequence"],
                                retained_source_prefix=prefix_proof,
                                sequence_last=events[-1]["sequence"], deploy_frame=events[3]["frame"],
@@ -596,7 +646,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                                archive_readback=True,
                                coverage_start=archived["statistics"]["coverage_start"],
                                lifecycle_complete=True,
-                               saved_before_exit_ms=round((exit_ns-wall*1e9)/1e6, 3)))
+                               saved_before_exit_ms=round((exit_ns-float(wall)*1e9)/1e6, 3)))
             prior_archive = observed_terminal, archived["metadata"], nkeys[n]
             observed_terminal = None
             event_sample = event_mark = None
@@ -625,7 +675,7 @@ def _audit(key, run_dir=None, run_root=None, profile="rc58"):
     files = Evidence(d)
     plan = files.obj("plan.json")
     host = files.obj("private/host-bootstrap.json")
-    control = files.obj("coexistence-result.json")
+    control = files.obj("coexistence-result.json", exact_clocks=True)
     require(plan["run_id"] == host["run_id"] == control["run_id"] == key
             and files.digests["plan.json"] == control["plan_sha256"], "plan_identity")
     co = plan["coexistence"]
@@ -651,7 +701,7 @@ def _audit(key, run_dir=None, run_root=None, profile="rc58"):
             and summary["native_pc_event_backend"] == "native" and not summary["error"]
             and clock_number(summary.get("started_at"))
             and (root["birth_filetime"]-EPOCH)*100 < summary["started_at"]*1_000_000_000
-            < summary["ended_at"]*1e9 < exit_ns,
+            < summary["ended_at"]*1_000_000_000 < exit_ns,
             "production_capture")
     scenario = "coexistence/framework/scenario.json"
     files.read(scenario)
@@ -674,7 +724,7 @@ def _audit(key, run_dir=None, run_root=None, profile="rc58"):
     ready_ns = None
     if co.get("preload_order") == "native-first":
         ready_ns = (d / cap / "READY.json").stat().st_mtime_ns
-        require(Decimal(ready_ns) / 1_000_000_000 >= summary["started_at"], "ready_before_capture")
+        require(ns_to_seconds(ready_ns) >= summary["started_at"], "ready_before_capture")
     rounds = check_stream(raw, control, root, summary, archives, timeline, exit_ns, profile,
                           native_ready_ns=ready_ns)
     # Reopen after close. The stamps and recorded history_saved events must both

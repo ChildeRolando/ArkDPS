@@ -91,7 +91,11 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 采集先记启动时间，再把 `metadata` 写成日志首条记录。启动时间可以等于该行的 `wall`，晚于该行则返回 `capture_start_mismatch`。元数据行位置错误返回 `journal_metadata_order`。控制器等到采集就绪后才冻结首局日志并发出回放命令。首局冻结部分必须包含完整的 `connected` 行。
 
-每局发令前，控制器都记录日志字节位置和此前已发布的会话、战斗 ID。审计按完整行核对两处 `boundary.offset`。首局之前不得有发布，第二局的冻结范围须包含首局命中发布，`sessions` 和 `battles` 必须与该位置前的实际发布一致。审计按 JSON 原始十进制秒检查冻结范围内的 `wall` 非递减，并与各局的整数纳秒 `started_ns` 精确比较。末行等时可通过，晚 100 ns 也会返回 `capture_after_command`。本局首次带事件证据的读取必须在冻结范围外，且时间不得早于发令，否则返回 `stale_first_read`。
+每局发令前，控制器都记录日志字节位置和此前已发布的会话、战斗 ID。审计按完整行核对两处 `boundary.offset`。首局之前不得有发布，第二局的冻结范围须包含首局命中发布，`sessions` 和 `battles` 必须与该位置前的实际发布一致。审计按 JSON 原始十进制秒检查日志的 `wall` 非递减，并与各局的整数纳秒 `started_ns` 精确比较。冻结末行等时可通过，晚 100 ns 也会返回 `capture_after_command`。
+
+两局共用一个 `lifecycle_header.feed`。审计在采用任何观察的序号、代次或事件之前核对 `data.feed`，等待和无事件记录也须匹配。缺失或重复的日志头、其他来源的观察及当前固定配置未验证的分段交接均以 `observation_feed` 拒绝。物理采样的 `session` 必须同时等于 `<feed>:<generation>` 和本局 `battle_id`，其 `native_session` 必须匹配本局原生会话。
+
+每局首读必须落在冻结范围外。即使日志写入时间 `wall` 晚于发令，物理采样的 `sample.observed_at` 早于发令仍返回 `stale_first_read`。采样时间不得倒退或晚于写入时间。每次物理采样都须与一次发布的帧和 `observed_at` 对应，包括没有新事件的终态采样。时间按原始十进制秒核对，采样与发布副本不一致返回 `sample_publication_mismatch`。发布的采样时间和写入时间都必须严格晚于发令，等时返回 `stale_publication`。任一局失证都不输出逐局结果或 SDK 收尾告警。
 
 固定的 `after-arkpie` / `native-first` 配置还要求首局冻结范围内依次出现唯一的 `connected`、`observer_ready` 和 `native_pc_bootstrap`。若日志含 `observer_game_init_ready`，其 `data.pid` 必须是与本轮目标进程一致的整数。观察器须报告候选包的生产来源和 DLL 摘要。启动记录须就绪、有活动观察器且无错误，`lease.pid` 和 `lease.created` 须与连接、`READY.json` 和本轮进程一致，`source_build` 须与各次事件读取一致。READY 文件写入时间须在采集启动至首条命令之间，含两端。缺少、重复、失败、身份冲突或迟到的记录均不发布逐局完整性结果或 SDK 告警。回归见 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py`。
 

@@ -37,7 +37,7 @@ def first_read(index, sequence):
 
 def record(index, doubles=False, *, epoch=0):
     """Build one deterministic session with a possible second hit after the first poll."""
-    name = f"case-{index}"
+    name = f"case:{index}"
     native = first_read(index, 0)[0]['native_session']
     actor = dict(source=audit.ACTOR, source_character_uid="A", source_instance_uid=1)
     events = [dict(kind="enemy_enter", target="foe", target_instance=str(i), hp_after=3700,
@@ -92,8 +92,8 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
             pid=identity[0], process_instance=identity, native_pc_event_backend='native',
             head=head, stage='SK-5', platform='native_pc', event_observation=True, require_events=True))
     emit("metadata", epoch+2, dict(head=head, started_at=epoch+2))
-    emit("connected", epoch+3 if connected_wall is None else connected_wall,
-         dict(pid=root['pid'], process_instance=identity))
+    ready_wall = epoch+3 if connected_wall is None else connected_wall
+    emit("connected", ready_wall, dict(pid=root['pid'], process_instance=identity))
     if native_first:
         if init_ready is not None:
             emit('observer_game_init_ready', epoch+3, init_ready)
@@ -101,10 +101,12 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                       dll_sha256=pin['members_sha256']['collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll'])
         emit('observer_ready', epoch+4, dict(probe_source=source, enemy_entry_ready=True,
                                              source_character_uid_ready=True))
-        emit('native_pc_bootstrap', epoch+5 if bootstrap_wall is None else bootstrap_wall, dict(
+        ready_wall = epoch+5 if bootstrap_wall is None else bootstrap_wall
+        emit('native_pc_bootstrap', ready_wall, dict(
             provider=source['provider'], frida_required=False, status='ready', error=None, code=None,
             cancelled=False, ready_generation=1, active_observers=1, material_ready=True,
             lease=dict(pid=identity[0], created=identity[1], source_build='fixture-build')))
+    emit("lifecycle_header", ready_wall, dict(feed="case"))
     for n in (1, 2):
         hit, leave, timeline, events = record(n, doubles=(n == 2), epoch=epoch)
         native, name = hit["native_session"], hit["battle_id"]
@@ -139,7 +141,8 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                       enemy_entry_unknown=False, character_lifecycle_ready=True, source_character_uid_ready=True,
                       after=after, events=batch, frame=frame, through=sequence, sequence=sequence)
             wall = second + delay
-            observation = dict(sequence=lifecycle, kind="sample", generation=n,
+            sample.update(session=name, observed_at=wall)
+            observation = dict(feed="case", sequence=lifecycle, kind="sample", generation=n,
                                sample=sample, events=dict(drain=dr, sequence=sequence,
                                    before=copy.deepcopy(sample_mark), after=sample_mark))
             dr.update(copy.deepcopy(sample_mark))
@@ -329,6 +332,138 @@ def test_second_replay_boundary(case, reason):
             audit.check_stream(*args)
 
 
+OBSERVATION_CASES = [
+    ('sample_early', 'stale_first_read'), ('both_early', 'stale_first_read'),
+    ('equal', 'stale_publication'), ('after', None), ('rounded_after', None),
+    ('rounded_conflict', 'sample_publication_mismatch'), ('missing_time', 'invalid_sample_time'),
+    ('foreign_feed', 'observation_feed'), ('foreign_session', 'sample_session'),
+    ('wrong_generation_session', 'sample_session'),
+]
+
+
+def observation_fixture(generation, case, *, native_first=False):
+    """Change the first physical sample independently of its log time and publication."""
+    command_ns = {'rounded_conflict': 1797285379182116600, 'rounded_after': 1797285551192122400}.get(
+        case, 1797285379182116800)
+    epoch = command_ns // 10**9 - generation * 10
+    # Equal-width numeric slots keep all byte offsets intact. JSON floats would
+    # collapse .1821167 and .1821168 before the audit even sees the journal.
+    times = {
+        'sample_early': ('1797285378.1821168',),
+        'both_early': ('1797285379.1821167', '1797285379.1821167'),
+        'equal': ('1797285379.1821168', '1797285379.1821168'),
+        'after': ('1797285379.1821169', '1797285379.1821169'),
+        'rounded_after': ('1797285551.1921225', '1797285551.1921225'),
+        'rounded_conflict': ('1797285379.1821168', '1797285379.1821167'),
+    }
+
+    def alter(kind, data):
+        if kind == 'lifecycle_observation' and data['generation'] == generation:
+            sample = data['sample']
+            if sample['frame'] != 1:
+                return
+            if case == 'foreign_feed':
+                data['feed'] = 'else'
+            elif case == 'foreign_session':
+                sample['session'] = f'else:{generation}'
+            elif case == 'wrong_generation_session':
+                sample['session'] = f'case:{3-generation}'
+            elif case == 'missing_time':
+                del sample['observed_at']
+            elif case in times:
+                sample['observed_at'] = 111111111111111111
+        if (kind == 'published' and data['session'] == f'case:{generation}' and data['frame'] == 1
+                and len(times.get(case, ())) == 2):
+            data['observed_at'] = 222222222222222222
+
+    args = fixture(alter, epoch=epoch, native_first=native_first)
+    hit = args[1]['rounds'][generation-1]
+    hit['started_ns'] = command_ns
+    if case in times:
+        for slot, value in zip((b'111111111111111111', b'222222222222222222'), times[case]):
+            assert args[0].count(slot) == 1 and len(value) == len(slot)
+            args[0] = args[0].replace(slot, value.encode())
+    return args
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('case,reason', OBSERVATION_CASES)
+def test_observation_binding(generation, case, reason):
+    args = observation_fixture(generation, case)
+    if reason:
+        with pytest.raises(audit.Refused, match=reason):
+            audit.check_stream(*args)
+    else:
+        assert len(audit.check_stream(*args)) == 2
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('missing_header', 'observation_feed'), ('empty_header', 'observation_feed'),
+    ('repeat_header', 'observation_feed'), ('handoff', 'observation_feed'),
+    ('wrong_header', 'observation_feed'), ('wrong_battle', 'sample_session'),
+    ('waiting', None), ('waiting_feed', 'observation_feed'),
+    ('later_feed', 'observation_feed'), ('no_feed', 'observation_feed'),
+    ('float_generation', 'drain_generation'), ('stale', 'stale_publication'),
+    ('future', 'invalid_sample_time'), ('missing_publication', 'sample_publication_mismatch'),
+    ('terminal', None), ('terminal_feed', 'observation_feed'), ('reversed', 'stale_publication'),
+    ('terminal_missing', 'invalid_sample_read'), ('string_time', 'invalid_sample_time'),
+    ('bool_time', 'invalid_sample_time'), ('publication_time', 'stale_publication'),
+    ('terminal_time', 'sample_publication_mismatch'), ('terminal_session', 'sample_session'),
+])
+def test_observation_binding_through_terminal(case, reason):
+    def alter(kind, data):
+        if kind == 'lifecycle_header' and case == 'empty_header':
+            data['feed'] = ''
+        if kind == 'lifecycle_header' and case in ('wrong_header', 'wrong_battle'):
+            data['feed'] = 'else'
+        if kind == 'lifecycle_observation' and case == 'wrong_battle':
+            data['feed'] = 'else'
+            data['sample']['session'] = f'else:{data["generation"]}'
+        if kind == 'published' and case == 'publication_time' and data['frame'] == 1:
+            del data['observed_at']
+        if kind == 'published' and case == 'reversed' and data['frame'] == 772:
+            data['observed_at'] = 11
+        if kind != 'lifecycle_observation' or data['sequence'] != 3:
+            return
+        if case.startswith('terminal'):
+            data.update(kind='terminal', events=None)
+        if case in ('terminal_feed', 'later_feed'):
+            data['feed'] = 'other'
+        if case == 'no_feed':
+            del data['feed']
+        if case == 'float_generation':
+            data['generation'] = 1.0
+        if case == 'terminal_session':
+            data['sample']['session'] = 'case:2'
+        if case == 'terminal_missing':
+            data['sample'] = None
+        clocks = {'terminal_time': 14.9, 'stale': 9, 'future': 16, 'reversed': 11,
+                  'string_time': '15', 'bool_time': True}
+        if case in clocks:
+            data['sample']['observed_at'] = clocks[case]
+
+    args = fixture(alter)
+    if case == 'missing_header':
+        args[0] = args[0].replace(b'lifecycle_header', b'concealed_header')
+    if case in ('repeat_header', 'handoff'):
+        end = args[1]['rounds'][0]['boundary']['offset']
+        marker = 'event_capture_segment' if case == 'handoff' else 'lifecycle_header'
+        extra = dict(kind=marker, wall=5, data=dict(feed='case'))
+        args[0] = args[0][:end] + json.dumps(extra).encode() + b'\n' + args[0][end:]
+    if case == 'missing_publication':
+        args[0] = args[0].replace(b'"published"', b'"concealed"', 1)
+    if case in ('waiting', 'waiting_feed'):
+        lines = args[0].splitlines(keepends=True)
+        idle = dict(kind='waiting', feed='case' if case == 'waiting' else 'else', sequence=7, generation=2)
+        lines.insert(-1, json.dumps(dict(kind='lifecycle_observation', data=idle, wall=29)).encode() + b'\n')
+        args[0] = b''.join(lines)
+    if reason:
+        with pytest.raises(audit.Refused, match=reason):
+            audit.check_stream(*args)
+    else:
+        assert len(audit.check_stream(*args)) == 2
+
+
 class TestDamageAudit(unittest.TestCase):
     def test_one_hit_and_valid_queued_second_hit(self):
         reports = audit.check_stream(*fixture())
@@ -362,10 +497,10 @@ class TestDamageAudit(unittest.TestCase):
 
     def test_history_disk_readback_requires_all_fields(self):
         args = fixture()
-        args[4]["case-2"]["statistics"]["rows"][audit.ACTOR]["observed_damage"] = 153
+        args[4]["case:2"]["statistics"]["rows"][audit.ACTOR]["observed_damage"] = 153
         with self.assertRaisesRegex(audit.Refused, "archive_readback_mismatch"):
             audit.check_stream(*args)
-        del args[4]["case-2"]
+        del args[4]["case:2"]
         with self.assertRaisesRegex(audit.Refused, "history_set"):
             audit.check_stream(*args)
 
