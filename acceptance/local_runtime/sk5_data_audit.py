@@ -193,7 +193,7 @@ def check_snapshot(hit, leave, seed=SCENARIO_SEED):
     require(hit["battle_id"] == hit["session"] == leave["session"] == leave["battle_id"]
             and hit["frame"] == leave["hit_frame"], "battle_pair")
     for s, done, lower, upper in ((start, "0", 0, DEPLOY_FRAME), (active, "1", DEPLOY_FRAME, WITHDRAW_FRAME)):
-        require(s["ok"] is True and s["phase"] == "replay" and s["battle"] == 1
+        require(s["ok"] is True and s["phase"] == "replay" and type(s["battle"]) is int and s["battle"] == 1
                 and s["stage_input"] == "wk_armor_5" and s["stage"] == LEVEL
                 and s["replay"]["active"] == "1" and s["replay"]["file"] == "scenario.json", "active_replay")
         require(s.get("result") == loaded_result(seed), "replay_seed")
@@ -207,9 +207,15 @@ def check_snapshot(hit, leave, seed=SCENARIO_SEED):
     require(active["damage"]["ended"] == "0" and type(end.get("frame")) is int
             and DEPLOY_FRAME <= hit["frame"] <= active["frame"] <= end["frame"] < WITHDRAW_FRAME,
             "replay_progress")
-    require(end["ok"] is True and end["result"] == LEAVE_RESULT
+    require(type(end.get("battle")) is int and end["battle"] in (0, 1)
+            and end["ok"] is True and end["result"] == LEAVE_RESULT
             and end["phase"] == "ended" and end["playing"] == "0"
             and end["replay"]["active"] == "0" and end["damage"]["ended"] == "1", "exit_snapshot")
+    if end["battle"] == 1:
+        # Match sandbox_leave_after when BetterBattle retains the previous battle on return home.
+        require(end.get("stage") == active["stage"] and end.get("state") == "3" and end.get("paused") == "0"
+                and end.get("stage_cleared") is True and end.get("stage_input") == ""
+                and end["replay"].get("file") == "" and end["damage"].get("battle"), "exit_snapshot")
     for s in (active, end):
         dm = s["damage"]
         require(dm["started"] == "1" and dm["partial"] == dm["overrun"] == "0"
@@ -441,6 +447,8 @@ def physical_sample(entry, hit, feed, wall, previous):
     """Bind the physical read before any drain or publication can use it."""
     sample = entry.get("sample")
     require(isinstance(sample, dict), "invalid_first_read" if previous is None else "invalid_sample_read")
+    require(type(sample.get("state")) is int and sample["state"] == (3 if entry["kind"] == "terminal" else 2),
+            "publication_lifecycle")
     require(sample.get("session") == f'{feed}:{entry["generation"]}' == hit["battle_id"]
             and sample.get("native_session") == hit["native_session"], "sample_session")
     observed = sample.get("observed_at")
@@ -450,6 +458,19 @@ def physical_sample(entry, hit, feed, wall, previous):
     else:
         require(observed >= previous["observed_at"], "stale_publication")
     return sample
+
+
+def check_publication_lifecycle(sample, published, previous, tail_expected):
+    """BattleRuntime displays the statistics state, even while a terminal read awaits its tail."""
+    terminal = sample["state"] == 3
+    ended = published["statistics"].get("ended")
+    require(type(ended) is bool and (not ended or terminal and not tail_expected)
+            and published.get("lifecycle_state") == ("finalizing" if terminal else "playing")
+            and type(published.get("state")) is int and published["state"] == (3 if ended else 2)
+            and published.get("event_status") == ("finished" if ended else "recording"),
+            "publication_lifecycle")
+    if previous is not None and previous["lifecycle_state"] == "finalizing":
+        require(terminal and previous["statistics"]["ended"] is ended, "publication_lifecycle")
 
 
 def check_refresh_publication(sample, published, watermark):
@@ -733,7 +754,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                 pending_refresh = False
             require(x["session"] == x["battle_id"] == st["session"] == st["adapter_session"] == scopes[n]
                     and x["native_session"] == nkeys[n], "publication_identity")
-            require(not x["event_error"] and x["event_status"] in ("recording", "finished")
+            check_publication_lifecycle(pending_sample, x, None if new_generation else previous, tail_expected)
+            require(x["event_error"] is None
                     and _same(mark["frame"], x["frame"]) and _same(mark["sequence"], event_seq),
                     "publication_watermark")
             if new_generation:

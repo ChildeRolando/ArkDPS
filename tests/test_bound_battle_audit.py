@@ -237,7 +237,10 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
     publication = next(row['data'] for row in reversed(entries[:index]) if row['kind'] == 'published')
     evidence = end['events']
     if tail:
+        physical['kind'] = 'terminal'
         physical['sample']['state'] = publication['state'] = 3
+        publication.update(lifecycle_state='finalizing', event_status='finished')
+        publication['statistics']['ended'] = True
         anchor = physical['events']['after']
         final = deepcopy(evidence['after'])
         final.pop('initial_boundary', None)
@@ -296,8 +299,12 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
         evidence.pop('terminal_raw_mark')
     if fault == 'unpublished_final':
         publication['state'] = 2
-    if fault == 'finalizing_publication':
-        publication.update(state=2, lifecycle_state='finalizing', event_status='recording')
+    physical_protocol = fault in ('physical_protocol', 'premature_finish') or (
+        fault and fault.startswith(('physical_version:', 'partial_terminal:')))
+    if (fault in ('finalizing_publication', 'lost_tail_and_metadata')
+            or (physical_protocol and fault != 'premature_finish')):
+        publication.update(state=2, event_status='recording')
+        publication['statistics']['ended'] = False
     if fault == 'top_clock':
         publication['game_time'] += 1
     if fault == 'top_rows':
@@ -307,7 +314,6 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
     if fault == 'lost_tail':
         end['events'] = None
     if fault == 'lost_tail_and_metadata':
-        physical['kind'] = 'terminal'
         for part in ('before', 'after', 'drain'):
             physical['events'][part]['terminal_read_version'] = 1
         end['events'] = {}
@@ -326,8 +332,7 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
             archive['last_sample'][key] += ':foreign'
         else:
             archive['last_sample'][key] += 1
-    if fault == 'physical_protocol' or fault and fault.startswith(('physical_version:', 'partial_terminal:')):
-        physical['kind'] = 'terminal'
+    if physical_protocol:
         for part in ('before', 'after', 'drain'):
             physical['events'][part]['terminal_read_version'] = 1
         if fault.startswith('physical_version:'):
@@ -496,6 +501,11 @@ def test_complete_physical_terminal_protocol_retains_confirmation():
     rows = audit.check_stream(*terminal_journal(0, 'physical_protocol', tail=True, next_prefix=False))
     assert all(row['terminal_ack'] and row['final_counter_verified'] for row in rows)
     assert [row['damage'] for row in rows] == [153, 306]
+
+
+def test_publication_lifecycle_cannot_finish_before_the_required_tail():
+    with pytest.raises(audit.Refused, match='publication_lifecycle'):
+        audit.check_stream(*terminal_journal(0, 'premature_finish', tail=True, next_prefix=False))
 
 
 @pytest.mark.parametrize('key', ['frame', 'game_time', 'native_session', 'rows'])

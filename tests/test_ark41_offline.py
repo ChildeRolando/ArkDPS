@@ -10,8 +10,9 @@ import pytest
 from acceptance.local_runtime import ark41_offline as offline
 from acceptance.local_runtime import coexistence
 from test_sk5_data_audit import (
-    DAMAGE_CASES, HIT_CASES, LOADED, OBSERVATION_CASES, PROGRESS_CASES, PROJECTION_CASES,
-    REFRESH_CASES, SEED_CASES, SUMMARY_CASES, first_hit_fixture, fixture, observation_fixture,
+    DAMAGE_CASES, HIT_CASES, LEAVE_CASES, LIFECYCLE_CASES, LOADED, OBSERVATION_CASES, PROGRESS_CASES,
+    PROJECTION_CASES, REFRESH_CASES, SEED_CASES, SUMMARY_CASES, first_hit_fixture, fixture,
+    leave_fixture, lifecycle_fixture, observation_fixture,
     progress_fixture, projection_fixture, publication_fixture, seed_fixture, summary_fixture,
     terminal_refresh_fixture,
 )
@@ -1159,6 +1160,21 @@ def test_replay_seed_binding_requires_framework_application(tmp_path, monkeypatc
 @pytest.mark.parametrize('delay,case,reason', PROJECTION_CASES)
 def test_publication_projection_gates_sdk_warning(tmp_path, monkeypatch, delay, case, reason):
     args = projection_fixture(delay, case, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('field,value', LEAVE_CASES)
+def test_retained_leave_snapshot_gates_sdk_warning(tmp_path, monkeypatch, generation, field, value):
+    args = leave_fixture(generation, field, value, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, 'exit_snapshot', args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('case', LIFECYCLE_CASES)
+def test_publication_lifecycle_gates_sdk_warning(tmp_path, monkeypatch, generation, case):
+    args = lifecycle_fixture(generation, case, native_first=True)
+    reason = None if case in ('pending', 'finished') else 'publication_lifecycle'
     check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
 
 

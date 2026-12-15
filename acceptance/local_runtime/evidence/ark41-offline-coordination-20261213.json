@@ -5852,5 +5852,63 @@
       "Only the original supervisor records establish unattended execution. Independent review remains pending.",
       "Sandbox leave occurs before the planned withdrawal. Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
     ]
+  },
+  "review_sk5_leave_and_lifecycle": {
+    "findings": [
+      "R47",
+      "R48"
+    ],
+    "reviewed_head": "4168b447cce2983899801fff7b03823d857d7caa",
+    "scope": "Read-only checks of live_series_168dc1c0, historical records and in-memory negative controls.",
+    "repair": [
+      "Bind retained home snapshots to the hit stage, ended state, unpaused flag, cleared stage input and empty replay file. Preserve the battle counter, frame, damage and home sync checks.",
+      "Check physical state against observation kind and reconcile every publication with the lifecycle, boolean statistics.ended, display state and event status. A pending terminal read stays finalizing and recording. A finished stream cannot resume in the same battle."
+    ],
+    "regression_owners": [
+      "tests/test_sk5_data_audit.py",
+      "tests/test_ark41_offline.py",
+      "tests/test_bound_battle_audit.py"
+    ],
+    "verification": {
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py tests/test_bound_battle_audit.py -k \"retained_leave_snapshot or publication_lifecycle\"",
+      "baseline": "Loading the 4168b44 audit in memory produced 137 failures and 9 passes. The repaired audit passed all 146. Removing the stage, refresh continuity and pending tail checks in memory made 13 cases fail.",
+      "memory_controls": {
+        "method": "Substitute equal-length bytes through Path.open for b25769c1 and 48f80def. Run evaluate_attempt and aggregate for each variant.",
+        "cases_per_record": [
+          "On the first leave, independently change state to 2, stage_cleared to false or stage_input to a nonempty string. On the second leave, change the stage to armor_4, paused to 1 or replay.file to a nonempty string.",
+          "Set event_status to finished before the hit. At the first hit, change only state to 3 or only statistics.ended to true. At the first finalizing publication, set ended alone or jointly set ended, display state 3 and finished while the terminal tail is pending."
+        ],
+        "baseline": "Both originals and all 22 variants returned 0 with two rounds and one warning each.",
+        "repaired": "Both originals retained their results. All variants returned 1 without rounds or warnings. 12 exit_snapshot and 10 publication_lifecycle refusals.",
+        "mixed_cli": "In one offline coexistence.main invocation change the b25769c1 leave stage, 48f80def first hit ended flag and de3ab1de leave state. Three passes with warnings became three failures in order, exit_snapshot, publication_lifecycle and exit_snapshot. Exit 1, zero warnings, retained_order.verified=false."
+      },
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <fresh canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "03ef9aac193230479a7e6c37b00c48a7f4fc9f8df94332eea5513fbe335f2be2",
+        "comparison": "All 57 audit input digests matched. The six battle reports and guarded sources matched the original supervisor receipt. Of 1244 publications, 1233 were playing and 11 were finalizing with ended=false, state 2 and recording."
+      },
+      "supervisor_series": "live_series_168dc1c0.verification.live_record_command exited 0. Checked all 84 original hashes and both earlier indexes. Seven previous failures were kept separate.",
+      "compatibility": "All six retained_original_cases matched counts, exit codes, status, acceptance and reasons. Two warnings and four refusals.",
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_sk5_controller_identity.py tests/test_sk5_native_first_audit.py tests/test_sdk_exit_policy.py tests/test_ark41_offline.py tests/test_sk5_data_audit.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_bound_battle_audit.py tests/test_no_legacy_tk.py tests/test_battle_lifecycle.py tests/test_collection_session.py tests/test_lifecycle_full_cycle_panel.py tests/test_lifecycle_quality_isolation.py tests/test_next_native_battle_start.py tests/test_battle_history.py tests/test_lifecycle_events.py tests/test_multiplayer_integration.py tests/test_desktop_refresh_budget.py tests/test_event_retry.py tests/test_event_window_recovery.py tests/test_autochess_scope_end.py tests/test_desktop_native_autochess_projection.py tests/test_multiplayer_projection_snapshot.py tests/test_native_pc_repeated_battle_start.py",
+      "regression": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1. The first run had six new first-hit clock assertions expecting publication_clock despite the earlier first_hit_proof rejection. Cover the distinct pre-hit, first-hit and terminal refusals. Final run passed 2797 tests with no skips."
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Unattended execution is supported by the original supervisor records only. The audit checks recorded ACKs. It does not verify normal settlement, lossless exit, fully offline cold start or the cause of prior startup failures."
+    ]
   }
 }

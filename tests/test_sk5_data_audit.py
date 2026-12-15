@@ -64,7 +64,8 @@ def record(index, doubles=False, *, epoch=0):
                                replay=dict(replay, operations="1", next="1", frame="771")))
     frame = 772 if count == 1 else 805
     end = dict(ok=True, phase="ended", result="已离开本地战斗，返回 home", playing="0",
-               replay={"active": "0"}, frame=frame, mtime_ns=(second+5)*10**9, home_sync_s=second+6,
+               battle=1, stage=audit.LEVEL, state="3", paused="0", stage_input="", stage_cleared=True,
+               replay={"active": "0", "file": ""}, frame=frame, mtime_ns=(second+5)*10**9, home_sync_s=second+6,
                damage=dict(damage, actual=str(153*count), events=str(count), ended="1"))
     leave = dict(round=index, session=name, battle_id=name, hit_frame=770, issued_ns=(second+4)*10**9, status=end)
     return hit, leave, timeline, events
@@ -164,6 +165,7 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                               native_battle_start_committed_sequence=0)
             if n == refresh_round and frame == final_frame:
                 observation['kind'] = 'terminal'
+                sample['state'] = 3
                 if delay == 6:
                     observation['events'] = None
             emit("lifecycle_observation", wall, observation)
@@ -178,13 +180,14 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                        counter_snapshot_complete=True, event_coverage_complete=True,
                        lifecycle_presence_complete=True, presence_complete=True)
             stats = dict(session=name, adapter_session=name, snapshot_revision=revision, game_time=frame/32,
-                         totals_complete=True, coverage_start=0, rows={audit.ACTOR: row})
+                         ended=False, totals_complete=True, coverage_start=0, rows={audit.ACTOR: row})
             final = dict(frame=frame, game_time=frame/32, native_rows=copy.deepcopy(sample['rows']),
                          rows=[dict(id=audit.ACTOR, name="actor", damage=total, physical=total, arts=None,
                                     true=None, elemental=None, dps=total / (frame/32), recent_dps=None,
                                     share=1.0 if total else 0)],
                          global_total=total, sum_damage=total, global_heal=sample['global_heal'],
                          session=name, battle_id=name, native_session=native, statistics=copy.deepcopy(stats),
+                         state=2, lifecycle_state="finalizing" if observation["kind"] == "terminal" else "playing",
                          event_watermark=mark, event_status="recording", event_error=None,
                          observed_at=wall, snapshot_revision=revision, statistics_complete=True)
             begin, end = emit("published", wall, final)
@@ -634,8 +637,10 @@ PROJECTION_CASES = [
       for field in ('dps', 'recent_dps', 'share', 'physical')),
     *((delay, 'clock', 'publication_clock') for delay in (1, 2, 5, 6)),
     (6, 'archive_clock', 'archive_clock'),
-    *((5, case, 'publication_clock') for case in (
-        'no_clock', 'boolean_clock', 'string_clock', 'top_clock', 'mark_clock', 'all_clocks')),
+    *((5, case, 'publication_clock') for case in ('no_clock', 'boolean_clock', 'string_clock')),
+    *((delay, case, reason) for delay, reason in (
+        (1, 'publication_clock'), (2, 'first_hit_proof'), (5, 'invalid_terminal_boundary'))
+      for case in ('top_clock', 'mark_clock', 'all_clocks')),
 ]
 
 
@@ -700,6 +705,103 @@ def test_publication_projection(delay, case, reason):
             audit.check_stream(*args)
     else:
         assert [row['damage'] for row in audit.check_stream(*args)] == [153, 306]
+
+
+LEAVE_CASES = [
+    ('stage', 'Obt/Weekly/level_weekly_armor_4'), ('state', '2'), ('paused', '1'),
+    ('stage_cleared', False), ('stage_cleared', 1), ('stage_input', 'wk_armor_5'),
+    ('file', 'scenario.json'), ('battle', True), ('battle', 2),
+    *((key, None) for key in ('battle', 'stage', 'state', 'paused', 'stage_input', 'stage_cleared', 'file')),
+]
+
+
+def leave_fixture(generation, field, value, *, native_first=False):
+    args = fixture(native_first=native_first)
+    status = args[1]['sandbox_leaves'][generation - 1]['status']
+    target = status['replay'] if field == 'file' else status
+    if value is None:
+        del target[field]
+    else:
+        target[field] = value
+    return args
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('field,value', LEAVE_CASES)
+def test_retained_leave_snapshot(generation, field, value):
+    with pytest.raises(audit.Refused, match='exit_snapshot'):
+        audit.check_stream(*leave_fixture(generation, field, value))
+
+
+def test_retained_leave_snapshot_rules_only_apply_to_a_retained_battle():
+    hit, leave, _, _ = record(1)
+    leave['status'].update(battle=0, stage='', state=None, paused=None)
+    audit.check_snapshot(hit, leave)
+    leave['status']['damage']['ended'] = '0'
+    with pytest.raises(audit.Refused, match='exit_snapshot'):
+        audit.check_snapshot(hit, leave)
+
+
+# Each mutation names the delay within a battle, the published field and its replacement.
+LIFECYCLE_CHANGES = {
+    'early_finished': (1, 'event_status', 'finished'),
+    'hit_state': (2, 'state', 3),
+    'hit_ended': (2, 'ended', True),
+    'hit_finalizing': (2, 'lifecycle_state', 'finalizing'),
+    'missing_ended': (2, 'ended', None),
+    'numeric_ended': (2, 'ended', 0),
+    'float_state': (2, 'state', 2.0),
+    'missing_state': (2, 'state', None),
+    'missing_lifecycle': (2, 'lifecycle_state', None),
+    'missing_event_status': (1, 'event_status', None),
+    'terminal_playing': (5, 'lifecycle_state', 'playing'),
+    'refresh_state': (6, 'state', 3),
+    'refresh_finished': (6, 'event_status', 'finished'),
+    'refresh_ended': (6, 'ended', True),
+}
+LIFECYCLE_CASES = [*LIFECYCLE_CHANGES, 'physical_state', 'hit_closed', 'resumed_recording',
+                   'resumed_playing', 'pending', 'finished']
+
+
+def lifecycle_fixture(generation, case, *, native_first=False):
+    def alter(kind, data):
+        if kind == 'lifecycle_observation' and data['generation'] == generation:
+            if case == 'physical_state' and data['kind'] == 'sample':
+                data['sample']['state'] = 3
+            if case == 'resumed_playing' and data['sample']['observed_at'] == generation * 10 + 5:
+                data['kind'] = 'sample'
+                data['sample']['state'] = 2
+            if case == 'resumed_playing' and data['sample']['observed_at'] == generation * 10 + 2:
+                data['kind'] = 'terminal'
+                data['sample']['state'] = 3
+        if kind != 'published' or data['session'] != f'case:{generation}':
+            return
+        delay = data['observed_at'] - generation * 10
+        if case in LIFECYCLE_CHANGES:
+            when, field, value = LIFECYCLE_CHANGES[case]
+            if delay == when:
+                target = data['statistics'] if field == 'ended' else data
+                if value is None:
+                    del target[field]
+                else:
+                    target[field] = value
+        elif ((case == 'hit_closed' and delay == 2) or (case == 'resumed_recording' and delay == 5)
+              or (case == 'finished' and delay >= 5)):
+            data['statistics']['ended'] = True
+            data.update(state=3, event_status='finished', lifecycle_state='finalizing')
+
+    return fixture(alter, native_first=native_first, refresh_round=generation)
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('case', LIFECYCLE_CASES)
+def test_publication_lifecycle(generation, case):
+    args = lifecycle_fixture(generation, case)
+    if case in ('pending', 'finished'):
+        assert [row['damage'] for row in audit.check_stream(*args)] == [153, 306]
+    else:
+        with pytest.raises(audit.Refused, match='publication_lifecycle'):
+            audit.check_stream(*args)
 
 
 PROGRESS_CASES = [
