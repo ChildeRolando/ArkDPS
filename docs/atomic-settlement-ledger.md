@@ -37,7 +37,7 @@ C8 只从同目标、同一写入者的正余额到归零退场计算该笔扣�
 
 入口、出口和返回时读数为零，只能证明这几个时点。通知内没有回调的直接存储并回零与全程未动可能留下相同端点。两者对退场前已完成的扣款没有不同的证据，均不得产生额外伤害、治疗或下一次生命的期初余额。写入者已经返回后的通知另属一次活动，继续阻断该目标。旧记录缺失的端点保持未知。
 
-检查 `retirement_writers` 和 `retirement_notifications` 可区分涉及的写入者与通知次数。失败时 `hp.retirement_open`、`hp.retirement_close`、`hp.retirement_return` 和 `hp.retirement_order` 分别指向入口、出口、写入者返回与次序或容量问题。已匹配名义因 HP 失证被撤下时报告 `nominal.hp_unverified`。反例与跨目标对照见 `tests/test_ledger_retirement.py`。
+检查 `retirement_writers` 和 `retirement_notifications` 可区分涉及的写入者与通知次数。失败时 `hp.retirement_open`、`hp.retirement_close`、`hp.retirement_return` 和 `hp.retirement_order` 分别指向入口、出口、写入者返回与次序或容量问题。端点不符时，既有缺证样本的 `retirement_issue` 记录首个失败字段。只有余额不符且可读时附该端点的数值。样本不参与出账。已匹配名义因 HP 失证被撤下时报告 `nominal.hp_unverified`。反例与跨目标对照见 `tests/test_ledger_retirement.py`。
 
 ### 检查原始记录与连局
 

@@ -4283,6 +4283,7 @@ function publishHitReference(frame,ledger,bodySequence,target){
   stage:ref.stage??'unverified',unit_attempts:ref.unitAttempts,
   closing_hp:amount(ledger.closingHp),
   retired_by:ledger.retirement?.owner??null,
+  ...(ledger.retirementCheck?.issue?{retirement_issue:ledger.retirementCheck.issue}:{}),
   target_identity:!!atomicSourceReferenceClasses,shield_ready:!!atomicShieldCopyMethod,
   unscoped:ref.unscoped===true,shield_unknown:!!(scope.numericShieldUnknown||scope.unmatchedShield||scope.unclockedShield),
   unit_calls:ref.units,unit_returned:ref.unitClose!==undefined,unit_before:amount(ref.unitInput),
@@ -6287,23 +6288,36 @@ function hpObservationIo(edge,enemy){
 // inside that same invocation has no spendable balance. Keep its observed
 // boundaries separate from the transfer stream. Never assume that equal
 // endpoints describe the unobserved interior of the notification.
+function retirementMismatch(check,reason,hp=null){
+ // Diagnostic only. Retain the first conflicting field, with no live object.
+ if(!check.ledger.hpDiscontinuity)check.issue??={reason,hp:Number.isFinite(hp)?hp:null};
+ return null;
+}
 function retirementEndpoint(check,receiver,io,entry){
  const {ledger,finish}=check,write=finish.writer,{enemy,key,atomicTx:tx}=write;
  if(receiver.threadId!==tx.thread||atomicTransactions.get(atomicTxKey(null,tx.thread))!==tx||
     enemyHpWrites.get(key)!==write||ledger.retirement!==finish||ledger.crossThreadDirty||
     ledger.hpDiscontinuity||!ledger.consistentUid||ledger.lastHpAfter!==0||
-    atomicTopFrameForTarget(tx,key)?.frameId!==finish.owner)return null;
+    atomicTopFrameForTarget(tx,key)?.frameId!==finish.owner)return retirementMismatch(check,'owner');
  io??=hpObservationIo(entry?'entry':'leave',enemy);
  const values=io.clock();
  const when=validatedClockValues(values[0],values[1],values[2],false,true,values[3]);
- if(!sameMitigationTime(finish.when,when)||!sameNativeEventScope(finish.when,when))return null;
+ if(!sameMitigationTime(finish.when,when))return retirementMismatch(check,'clock');
+ if(!sameNativeEventScope(finish.when,when))return retirementMismatch(check,'scope');
+ let raw;
  if(entry){
   const [klass,uid]=io.identity(enemy);
-  if(uid!==finish.uid||!ledger.subject.klass.equals(ptr(klass.toString()))||io.id(enemy)!==finish.cid)return null;
-  return Number(io.hp(enemy))/4294967296;
+  if(uid!==finish.uid)return retirementMismatch(check,'uid');
+  if(!ledger.subject.klass.equals(ptr(klass.toString())))return retirementMismatch(check,'class');
+  if(io.id(enemy)!==finish.cid)return retirementMismatch(check,'cid');
+  raw=io.hp(enemy);
+ }else{
+  const closing=io.closing(enemy);
+  if(closing[0]!==finish.uid)return retirementMismatch(check,'uid');
+  raw=closing[1];
  }
- const [uid,hp]=io.closing(enemy);
- return uid===finish.uid?Number(hp)/4294967296:null;
+ const hp=Number(raw)/4294967296;
+ return hp===0?hp:retirementMismatch(check,'hp',hp);
 }
 function openRetirementCheck(receiver,io,write){
  const tx=write.atomicTx,ledger=atomicFindTarget(tx,write.key),finish=ledger?.retirement;
@@ -6319,7 +6333,7 @@ function openRetirementCheck(receiver,io,write){
   if(hp!==0){ledger.hpDiscontinuity??='retirement_open';return true;}
   tx.retirementCount=(tx.retirementCount??0)+1;
   check.pending=receiver.retirementEdge={check,hp};
- }catch(_){ledger.hpDiscontinuity??='retirement_open';}
+ }catch(_){retirementMismatch(check,'unavailable');ledger.hpDiscontinuity??='retirement_open';}
  return true;
 }
 function closeRetirementCheck(check,receiver,io,writer){
@@ -6332,7 +6346,10 @@ function closeRetirementCheck(check,receiver,io,writer){
   if(hp!==0){ledger.hpDiscontinuity??=writer?'retirement_return':'retirement_close';return;}
   if(writer){if(!check.finish.writer.outerWriter)check.writerHp=hp;}
   else{check.endpoints.push([pending.hp,hp]);check.pending=null;}
- }catch(_){ledger.hpDiscontinuity??=writer?'retirement_return':'retirement_close';}
+ }catch(_){
+  retirementMismatch(check,'unavailable');
+  ledger.hpDiscontinuity??=writer?'retirement_return':'retirement_close';
+ }
 }
 function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null){
  if(stopped||fatal||(attributeChange&&args[1].toInt32()!==MAX_HP_ATTRIBUTE))return;

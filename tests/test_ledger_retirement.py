@@ -23,7 +23,8 @@ for(const retirement of ['inside','notify','twice','wrapped','unobserved','uid',
   assert.equal(JSON.stringify(held.events),JSON.stringify(direct.events),retirement);
   assert.equal(held.mark.error,null,retirement);
   assert.equal(held.ack.acknowledged,held.events.length,retirement);
-  result[retirement]={events:held.events,gaps:held.batch.ledger_coverage.gaps};
+  result[retirement]={events:held.events,gaps:held.batch.ledger_coverage.gaps,
+    issue:held.batch.hp_context.find(x=>x.retirement_issue)?.retirement_issue};
 }
 console.log(JSON.stringify(result));
 """)
@@ -47,6 +48,16 @@ def test_one_owned_debit_even_with_multiple_callbacks_and_wrappers(cases, case):
     for stop in range(1, len(events)):
         with pytest.raises(ValueError, match='atomic HP'):
             atomic_settlement_resolutions(events[stop:], 8, 8, baseline_sequence=stop)
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('uid', 'uid'), ('uid_exit', 'uid'), ('cid', 'cid'),
+    ('open', 'hp'), ('close', 'hp'), ('return', 'hp'),
+])
+def test_failed_boundary_identifies_the_field_without_paying_it(cases, case, reason):
+    assert cases[case]['issue'] == {'reason': reason, 'hp': 2**-32 if reason == 'hp' else None}
+    assert 'issue' not in cases['notify']
+    assert 'issue' not in cases['rewrite_restore']
 
 
 def test_endpoints_are_not_a_claim_about_an_unobservable_interior(cases):
