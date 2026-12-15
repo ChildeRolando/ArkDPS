@@ -58,15 +58,19 @@ def _verify_formula_identity(match, fact, node, target):
              and match['damage_type'] == node['damage_type'], 'invalid formula match component')
 
 
-def _unapplied_modifier(fact, node, target, hp, motion, parents):
-    """A no-op needs a stationary leaf and a bound offer, not just zero HP loss."""
-    from atomic_hp import _require
+def _unapplied_modifier(fact, node, target, hp, motion, children):
+    """Bind an unspent offer to the original's empty span, not its net HP."""
+    from atomic_hp import MAX_SAFE, _integer, _require
 
     proof = fact['unapplied']
     counters = {'unit_attempts', 'executions', 'assignments', 'cancel_reason'}
-    endpoints = {'apply_entry_bits', 'apply_return_bits', 'delta_entry_bits', 'delta_return_bits'}
-    _require(type(proof) is dict and proof.keys() == counters | endpoints | {'match'}
-             and all(type(proof[k]) is int and proof[k] == 0 for k in counters)
+    entered_unit = fact['version'] == 7 and type(proof) is dict and 'unit' in proof
+    endpoints = {'delta_entry_bits', 'delta_return_bits'}
+    evidence = {'unit', 'unit_return_at', 'child_calls'} if entered_unit else {'apply_entry_bits', 'apply_return_bits'}
+    _require(type(proof) is dict and proof.keys() == counters | endpoints | evidence | {'match'}
+             and all(type(proof[k]) is int for k in counters)
+             and proof['unit_attempts'] == int(entered_unit)
+             and proof['executions'] == proof['assignments'] == 0
              and all(proof[k] == '0' for k in endpoints), 'invalid unapplied observations')
     match = proof['match']
     _require(type(match) is dict and match.keys() == {
@@ -78,12 +82,28 @@ def _unapplied_modifier(fact, node, target, hp, motion, parents):
              and match['formula_bits'] == match['entry_bits'] == match['return_bits'],
              'changed unapplied formula')
     owner = fact['frame_id']
-    _require(target['verified'] and hp == 0 and owner in motion.stationary and owner not in parents
+    _require(target['verified'] and hp == 0 and owner in motion.stationary
              and node['source'] and node['hp_span'][0] == node['hp_span'][1]
              and fact['entry_sequence'] + 1 == fact['exit_sequence']
-             and node['hp_endpoints'][0] == node['hp_endpoints'][1]
-             and (bits == 0 or node['hp_endpoints'][0] == 0),
+             and node['hp_endpoints'][0] == node['hp_endpoints'][1],
              'unapplied modifier lacks independent stationary evidence')
+    if entered_unit:
+        unit = proof['unit']
+        _require(0 < bits <= MAX_SAFE and 0 <= proof['cancel_reason'] < 2**31
+                 and _integer(proof['unit_return_at'], zero=True)
+                 and proof['unit_return_at'] == node['hp_span'][0]
+                 and _integer(proof['child_calls'], zero=True) and proof['child_calls'] == len(children)
+                 and all(c['target_index'] != node['target_index'] and c['target_uid']
+                         and c['target_uid'] != node['target_uid'] and c['event_sequence'] is None
+                         for c in children), 'invalid stationary Unit scope')
+        _require(_hit_accumulator(unit, None, node, None, hp) == 0 and not unit['blocks']
+                 and unit['unit_input'] == unit['unit_output'] == bits / 4294967296,
+                 'unapplied Unit changed its offer or consumed a resource')
+    else:
+        _require(not children and proof['cancel_reason'] == 0
+                 and proof['apply_entry_bits'] == proof['apply_return_bits'] == '0'
+                 and (bits == 0 or node['hp_endpoints'][0] == 0),
+                 'unapplied modifier lacks independent stationary evidence')
     return UnappliedModifier(node['event_sequence'], fact['source_instance_uid'], target['target_uid'],
                              node['damage_type'], bits)
 
@@ -370,8 +390,8 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
     total_layers = total_blocks = 0
     header = {'version', 'frame_id', 'entry_sequence', 'exit_sequence', 'target_cid', 'source_instance_uid'}
     fields = header | {'nominal', 'mitigation', 'shield_layers', 'terminal'}
-    parents = None
-    allowed_versions = {5: (1, 2), 6: (1, 2, 3), 7: (1, 2, 4), 8: (5, 6)}.get(body['version'], (1,))
+    dependents = None
+    allowed_versions = {5: (1, 2), 6: (1, 2, 3), 7: (1, 2, 4), 8: (5, 6, 7)}.get(body['version'], (1,))
     layer_fields = {'version', 'layer_id', 'buff_uid', 'buff_key', 'entry_order', 'exit_order',
                     'before', 'after', 'absorbed', 'incoming'}
     layer_v2_fields = layer_fields | {'source_mode', 'debit_mode', 'assignment_input'}
@@ -379,7 +399,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
         _require(type(fact) is dict, 'invalid component fields')
         fact_version = fact.get('version')
         _require(type(fact_version) is int, 'invalid component version')
-        unapplied = fact_version == 6 and 'unapplied' in fact
+        unapplied = fact_version in (6, 7) and 'unapplied' in fact
         if unapplied:
             expected = header | {'unapplied'}
         else:
@@ -413,16 +433,19 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
 
         if unapplied:
             _require(body['complete'], 'unapplied modifier on incomplete transaction')
-            if parents is None:
-                parents = {item['parent_frame_id'] for item in nodes.values()}
+            if dependents is None:
+                dependents = {}
+                for item in nodes.values():
+                    dependents.setdefault(item['parent_frame_id'], []).append(item)
             number = node['event_sequence']
-            result[number] = _unapplied_modifier(fact, node, target, hp[number], movement_evidence, parents)
+            result[number] = _unapplied_modifier(fact, node, target, hp[number], movement_evidence,
+                                                 dependents.get(owner, ()))
             continue
 
         nominal, pair, shield, terminal = fact['nominal'], fact['mitigation'], fact['shield_layers'], fact['terminal']
-        through_shield = (fact_version == 6 and type(nominal) is dict
+        through_shield = (fact_version in (6, 7) and type(nominal) is dict
                           and nominal.get('method') == 'shield_incoming' and 'match' in nominal)
-        if through_shield or fact_version == 2 or (fact_version in (3, 4, 5, 6) and type(nominal) is dict
+        if through_shield or fact_version == 2 or (fact_version in (3, 4, 5, 6, 7) and type(nominal) is dict
                                 and nominal.get('method') == 'formula_matched_result'):
             _require(type(nominal) is dict and nominal.keys() == {'method', 'amount', 'cancel_reason', 'match'}
                      and (through_shield or nominal['method'] == 'formula_matched_result')
@@ -450,7 +473,9 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                          and (not ledger_only or int(match['return_bits']) == nominal['amount'] * 4294967296),
                          'invalid formula match component')
             _verify_formula_identity(match, fact, node, target)
-            if fact_version == 6:
+            if fact_version == 7 and not through_shield:
+                _require(target['verified'] and node['hp_loss'] > 0, 'nominal offer without HP payment')
+            elif fact_version in (6, 7):
                 _require(fact['hit_accumulator'] is not None or target['verified'] and node['hp_loss'] > 0,
                          'nominal offer without settlement evidence')
             if adjusted:
@@ -461,7 +486,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                      and _number(nominal['amount'], positive=True) and nominal['amount'] > 0
                      and type(nominal['cancel_reason']) is int and nominal['cancel_reason'] == 0,
                      'invalid nominal component')
-        if pair is not None and fact_version == 6:
+        if pair is not None and fact_version in (6, 7):
             pair = _ledger_formula_pair(pair, nominal)
         elif pair is not None:
             _require(type(pair) is dict and pair.keys() == {'before', 'after'} and nominal is not None

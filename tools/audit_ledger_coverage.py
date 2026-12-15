@@ -68,7 +68,7 @@ def components(fact, result):
     nominal = (fact.get('nominal') or {}).get('amount')
     terminal = (fact.get('terminal') or {}).get('state')
     pair = fact.get('mitigation')
-    if pair and fact['version'] == 6:
+    if pair and fact['version'] in (6, 7):
         before_bits, formula_bits = map(int, pair)
         match = fact['nominal'].get('match')
         require(formula_bits == (int(match['entry_bits']) if match else nominal * 2**32),
@@ -154,13 +154,23 @@ class LedgerAudit:
                 if 'unapplied' in fact:
                     receipt = parts.get(seq)
                     proof = fact['unapplied']
+                    unit = 'unit' in proof
                     require(type(receipt) is UnappliedModifier and loss == 0
                             and frame['hp_span'][0] == frame['hp_span'][1]
                             and int(proof['match']['entry_bits']) == receipt.formula_bits
-                            and (not receipt.formula_bits or frame['hp_endpoints'] == [0, 0]),
+                            and (unit or not receipt.formula_bits or frame['hp_endpoints'] == [0, 0]),
                             'unapplied modifier conflicts with its original')
+                    if unit:
+                        trace = proof['unit']
+                        require(trace['unit_input'] == trace['unit_output'] == receipt.formula_bits / 4294967296
+                                and not trace['blocks'] and trace['apply_return_bits'] == '0'
+                                and proof['unit_return_at'] == frame['hp_span'][0]
+                                and frame['hp_endpoints'][0] == frame['hp_endpoints'][1],
+                                'unapplied Unit conflicts with the ledger')
                     for counts in groups:
                         counts['unapplied'] += 1
+                        if unit:
+                            counts['stationary_units'] += 1
                     continue
                 shield, complete, nominal, terminal, pair = components(fact, parts.get(seq))
                 self.total['layers'] += len(fact.get('shield_layers') or [])

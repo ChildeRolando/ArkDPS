@@ -181,7 +181,7 @@ def test_adjusted_layer_rechecks_its_chain_on_readback(flows, fault):
 def test_formula_sign_is_an_outcome_not_a_binding_rule(flows, case, pre, after):
     sample = flows[case]
     fact = receipt(sample)
-    assert fact['version'] == 6
+    assert fact['version'] == 7
     assert fact['mitigation'] == [str(pre << 32), str(40 << 32)]
     assert resolve(sample)[1].mitigation == (pre, after)
 

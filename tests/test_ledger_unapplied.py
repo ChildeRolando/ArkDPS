@@ -25,7 +25,19 @@ const configs = {
   none: {}, zero: {type:3,fault:'missing_pre'}, empty: {hp:0,value:27,type:2},
   mixed: {nested:true,mixed:true,value:15,type:2}, live: {value:34},
   alone: {outputObserver:false}, repeat: {repeats:42,type:2},
+  returned: {takeUnit:true,value:29}, cancelled: {takeUnit:true,value:31,type:2,cancelReason:1},
+  unrelated: {takeUnit:true,value:25,type:3,children:2},
+  friendly: {takeUnit:true,value:33,friendly:true},
+  independent: {takeUnit:true,value:26,type:1,children:1,outputObserver:false},
+  cancelled_dirty: {takeUnit:true,value:28,cancelReason:1,fault:'delta_return'},
+  invalid_cancel: {takeUnit:true,value:36,cancelReason:-1},
+  fractional: {takeUnit:true,value:8.375 + 2**-32,hp:31.25,friendly:true},
+  limited: {takeUnit:true,value:47,debit:16,hp:17}, crossed: {takeUnit:true,value:31,children:1,fault:'same_subject'},
+  uncertain: {takeUnit:true,value:31,children:1,fault:'delta_return'},
 };
+for(const fault of ['dirty_entry','dirty_return','delta_entry','delta_return','writer','hidden_debit',
+                    'changed','missing_formula','missing_observer','unit_changed','twice','duplicate'])
+  configs['unit_'+fault]={fault,takeUnit:true,value:39};
 for(const fault of ['dirty_entry','dirty_return','delta_entry','delta_return','cancel','missing_formula',
                     'changed','seen_unit','duplicate','missing_observer','writer','hidden_debit','nested'])
   configs[fault]={fault};
@@ -61,7 +73,7 @@ def test_observed_unapplied_call_keeps_identity_without_monetary_fields(reports,
     raw = fact(report)
     assert set(raw) == {'version', 'frame_id', 'entry_sequence', 'exit_sequence', 'target_cid',
                         'source_instance_uid', 'unapplied'}
-    assert raw['version'] == 6
+    assert raw['version'] == 7
     assert raw['unapplied']['match']['formula_bits'] == str(value << 32)
     hp, decisions = resolve(report)
     assert hp == {1: 0}
@@ -83,6 +95,111 @@ def test_missing_disputed_or_consumed_evidence_never_removes_an_original(reports
     assert report['mark']['ledger_coverage']['gaps']
     if key == 'live':
         assert parts[1].nominal is parts[1].mitigation is None
+
+
+@pytest.mark.parametrize('key,amount,children,code', [
+    ('returned', 29, 0, 0), ('cancelled', 31, 0, 1), ('unrelated', 25, 2, 0), ('independent', 26, 1, 0),
+])
+def test_returned_offer_without_payment_needs_its_own_stationary_evidence(reports, key, amount, children, code):
+    report = reports[key]
+    raw = fact(report)
+    assert raw['version'] == 7 and 'nominal' not in raw and 'mitigation' not in raw
+    receipt = raw['unapplied']
+    assert receipt['child_calls'] == children and receipt['cancel_reason'] == code
+    assert receipt['unit_attempts'] == 1 and receipt['unit_return_at'] == 0
+    assert receipt['unit']['unit_input'] == receipt['unit']['unit_output'] == amount
+    assert receipt['unit']['blocks'] == []
+    hp, decisions = resolve(report)
+    assert hp == {1: 0} and decisions[1].formula_bits == amount << 32
+    assert report['mark']['ledger_coverage']['unapplied'] == 1
+    assert not report['mark']['ledger_coverage']['gaps']
+
+
+@pytest.mark.parametrize('key', [
+    'unit_dirty_entry', 'unit_dirty_return', 'unit_writer', 'unit_changed', 'unit_missing_formula',
+    'unit_duplicate', 'unit_delta_entry', 'unit_delta_return', 'unit_missing_observer', 'unit_unit_changed',
+    'unit_twice', 'uncertain', 'crossed', 'cancelled_dirty', 'invalid_cancel',
+])
+def test_unverified_unit_attempts_prove_neither_payment_nor_absence(reports, key):
+    report = reports[key]
+    hp, parts = resolve(report)
+    assert hp == {1: 0} and parts[1].nominal is parts[1].mitigation is None
+    assert 'unapplied' not in report['mark']['ledger_coverage']
+    if key in ('cancelled_dirty', 'uncertain', 'unit_delta_return'):
+        assert report['mark']['ledger_coverage']['gaps']['nominal.delta_return'] == 1
+
+
+@pytest.mark.parametrize('key,loss,amount', [('limited', 16, 47), ('unit_hidden_debit', 1, 39)])
+def test_actual_debit_retains_the_full_offer_even_after_healing_or_an_hp_floor(reports, key, loss, amount):
+    hp, parts = resolve(reports[key])
+    assert hp == {1: loss} and parts[1].nominal == amount and parts[1].terminal == 'alive'
+    assert parts[1].mitigation == (80, amount) and parts[1].shield == 0
+
+
+def test_old_paid_and_unapplied_receipts_stay_replayable_but_new_payment_needs_a_resource(reports):
+    for key in ('none', 'empty', 'limited'):
+        old = deepcopy(reports[key])
+        fact(old)['version'] = 6
+        assert resolve(old) == resolve(reports[key])
+    stationary = deepcopy(reports['returned'])
+    item = fact(stationary)
+    proof = item.pop('unapplied')
+    item.update(hit_accumulator=proof['unit'], shield_layers=None, mitigation=[str(80 << 32), str(29 << 32)],
+                nominal=dict(method='formula_matched_result', amount=29, cancel_reason=0, match=proof['match']),
+                terminal=dict(state='alive', finish_sequence=None, transfer_index=None))
+    with pytest.raises(ValueError, match='without HP payment'):
+        resolve(stationary)
+    item['version'] = 6
+    assert resolve(stationary)[1][1].nominal == 29
+
+
+@pytest.mark.parametrize('field,value', [
+    ('unit_attempts', True), ('unit_attempts', 0), ('executions', 1), ('assignments', 1),
+    ('cancel_reason', -1), ('cancel_reason', 2**31), ('cancel_reason', False), ('child_calls', 1),
+    ('unit_return_at', False), ('unit_return_at', 1), ('child_calls', True), ('delta_entry_bits', '-1'),
+    ('delta_return_bits', 0), ('unit', None), ('unit.unit_input', 0), ('unit.unit_output', 26),
+    ('unit.apply_entry_bits', '1'), ('unit.apply_return_bits', '1'), ('unit.unit_return_bits', '1'),
+    ('unit.unit_entry_bits', '1'), ('unit.blocks', [dict(entry_bits='0', return_bits='0')]),
+    ('match.entry_bits', '0'), ('match.target_uid', '510'), ('match.source_instance_uid', 11),
+    ('match.damage_type', 1), ('downgrade', 6), ('same_target', '501'), ('orphaned', None),
+])
+def test_invalid_unit_receipt_is_rejected_before_money_history_or_ack(reports, field, value):
+    sample = deepcopy(reports['unrelated'])
+    item, body = fact(sample), bodies(sample)[0]
+    if field == 'downgrade':
+        item['version'] = value
+    elif field in ('same_target', 'orphaned'):
+        body['frames'][1]['target_uid'] = value
+        body['targets'][1].update(verified=False, target_uid=value)
+    else:
+        owner = item['unapplied']
+        if '.' in field:
+            key, field = field.split('.')
+            owner = owner[key]
+        owner[field] = value
+    with pytest.raises(ValueError, match='atomic HP'):
+        resolve(sample)
+    _, observer, capture, _ = ordinary(sample, 'native_pc', capability=8)
+    with pytest.raises(StreamGap):
+        capture.sample()
+    assert not capture.adapter.statistics.settled
+    assert capture.adapter.event_stream.sequence == observer.acknowledged == 0
+
+
+def test_offer_keeps_the_lowest_fractional_bit_on_owned_replay(reports):
+    report = reports['fractional']
+    bits = (8 << 32) + (3 << 29) + 1
+    assert fact(report)['unapplied']['match']['formula_bits'] == str(bits)
+    assert resolve(report)[1][1].formula_bits == bits
+
+
+def test_different_subject_outside_enemy_ledger_cannot_supply_or_spend_the_offer(reports):
+    report = reports['friendly']
+    body, = bodies(report)
+    assert [t['verified'] for t in body['targets']] == [True, False]
+    assert body['frames'][1]['event_sequence'] is None and not body['transfers']
+    assert fact(report)['unapplied']['child_calls'] == 1
+    assert resolve(report)[1][1].formula_bits == 33 << 32
 
 
 def test_enclosing_call_cannot_borrow_its_childs_stationary_scope(reports):
@@ -159,7 +276,10 @@ def test_an_unpaid_claim_must_be_bound_and_consistent_before_any_reduction_or_ac
     assert capture.adapter.event_stream.sequence == observer.acknowledged == 0
 
 
-@pytest.mark.parametrize('case,attempts,hits', [('mixed', 2, 1), ('repeat', 42, 0)])
+@pytest.mark.parametrize('case,attempts,hits', [
+    ('mixed', 2, 1), ('repeat', 42, 0), ('returned', 1, 0), ('cancelled', 1, 0), ('unrelated', 1, 0),
+    ('friendly', 1, 0),
+])
 def test_originals_equal_unapplied_plus_settlement_in_replay_and_history(reports, case, attempts, hits, tmp_path):
     report = reports[case]
     recorded = deepcopy(report['events'])
@@ -185,6 +305,7 @@ def test_originals_equal_unapplied_plus_settlement_in_replay_and_history(reports
     result = ledger.report()
     assert not result['issues'] and not result['gaps']
     assert result['totals']['hits'] == hits and result['totals']['unapplied'] == attempts
+    assert result['totals']['stationary_units'] == int(case in ('returned', 'cancelled', 'unrelated', 'friendly'))
     assert result['diagnostic_totals']['hits'] == hits + attempts
     assert result['by_target_uid']['501']['unapplied'] == attempts
     assert not audit['compare_history'](ledger, archived)['assigned_minus_original']
@@ -200,8 +321,9 @@ def test_originals_equal_unapplied_plus_settlement_in_replay_and_history(reports
         BattleRecord.from_dict(archived)
 
 
-def test_multiplayer_receipts_keep_unapplied_children_out_of_both_players(reports):
-    report = reports['mixed']
+@pytest.mark.parametrize('case,hits', [('mixed', 1), ('unrelated', 0), ('cancelled', 0)])
+def test_multiplayer_receipts_keep_unapplied_children_out_of_both_players(reports, case, hits):
+    report = reports[case]
     events = deepcopy(report['events'])
     identity = events[0]['native_autochess_scope']
     members = [member(3, uid=301, cid=ROOT_CID), member(1, uid=101, cid=INTERVAL_CID)]
@@ -215,7 +337,7 @@ def test_multiplayer_receipts_keep_unapplied_children_out_of_both_players(report
     consume(meter, 0, native=native(0), quality=declared)
     result = consume(meter, 1, events, native=native(1), quality=declared)
     assert consume(meter, 1, events, native=native(1), quality=declared) == result
-    for side, count in [(3, 1), (1, 0)]:
+    for side, count in [(3, hits), (1, 0)]:
         actor, = player(result, side)['actor_ledgers']
         assert actor['ledger']['observed_hits'] == count
         assert actor['ledger']['known_hp_damage'] == 60 * count

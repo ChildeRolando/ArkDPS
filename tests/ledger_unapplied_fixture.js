@@ -3,18 +3,23 @@
 // terminal setter and another attempt after that transaction has closed.
 const {harness} = require('./event_probe_atomic_ledger_fixture');
 const {installOwnedShield} = require('./event_probe_atomic_shield_layers_fixture');
-const fixed = n => BigInt(n) << 32n;
+const fixed = n => BigInt(Math.round(n * 4294967296));
 const call = () => ({threadId: 1});
 
 function run({value = 0, hp = 60, type = 1, fault = '', owned = true, outputObserver = true,
-              mixed = false, nested = false, repeats = 1} = {}) {
+              mixed = false, nested = false, repeats = 1, takeUnit = false,
+              cancelReason = 0, children = 0, debit = 0, friendly = false} = {}) {
   const {f, source, explicit, enemy, writeHp} = harness({
     main: true, hitEvidence: true, shieldExecute: fault !== 'missing_observer', outputObserver,
   });
   f.installSyntheticMitigation();
   const target = enemy('enemy_stationary', 501);
   f.write(target.add(0x40), fixed(hp));
-  const held = owned && installOwnedShield(f, [source, explicit, target], {finishWitnesses: true});
+  const others = friendly ? [explicit] :
+    Array.from({length: children}, (_, i) => enemy('enemy_independent', 510 + i));
+  for (const other of others) f.write(other.add(0x40), fixed(82));
+  const held = owned && installOwnedShield(f, friendly ? [source, explicit, target] :
+    [source, explicit, target, ...others], {finishWitnesses: true});
   const apply = f.callback('ApplyModifier', f.entity), take = f.callback('OnTakeDamage', f.unitClass);
   function start(actor, kind, amount, bad = '') {
     function formula() {
@@ -44,10 +49,28 @@ function run({value = 0, hp = 60, type = 1, fault = '', owned = true, outputObse
     if (fault === 'delta_return') f.write(mod.add(0x48), -1n);
     if (fault === 'changed') f.write(mod.add(0x30), fixed(value) + 1n);
     if (fault === 'cancel') f.write(mod.add(0x70), 4);
-    if (fault === 'seen_unit') {
+    if (fault === 'seen_unit' || takeUnit) {
       const unit = call();
       take.onEnter.call(unit, [target, mod, f.ptr(0)]);
+      for (const other of others) {
+        const child = call(), receiver = fault === 'same_subject' ? target : other;
+        const different = f.modifier(actor, receiver, 0, 0, 0);
+        apply.onEnter.call(child, [receiver, different]);
+        apply.onLeave.call(child);
+      }
+      if (fault === 'unit_changed') f.write(mod.add(0x30), fixed(value + 1));
       take.onLeave.call(unit);
+      if (fault === 'unit_changed') f.write(mod.add(0x30), fixed(value));
+      if (fault === 'twice') {
+        const second = call();
+        take.onEnter.call(second, [target, mod, f.ptr(0)]);
+        take.onLeave.call(second);
+      }
+      if (debit) {
+        writeHp(target, hp - debit);
+        f.write(mod.add(0x48), fixed(-debit));
+      }
+      if (cancelReason) f.write(mod.add(0x70), cancelReason);
     }
     if (fault === 'writer') writeHp(target, hp);
     if (fault === 'hidden_debit') { writeHp(target, hp - 1); writeHp(target, hp); }
