@@ -229,6 +229,7 @@ def test_native_first_requires_a_finite_lobby_clock_for_component_order(local_co
     ('controller_conflict', 'contradictory_startup_order'),
     ('summary_conflict', 'contradictory_startup_order'),
     ('ready_conflict', 'ready_mismatch'),
+    ('ready_type', 'ready_mismatch'),
     ('lobby_after_capture', 'contradictory_startup_order'),
 ])
 def test_both_paths_preserve_capture_json_ticks(tmp_path, monkeypatch, entrypoint, case, reason):
@@ -261,7 +262,7 @@ def test_both_paths_preserve_capture_json_ticks(tmp_path, monkeypatch, entrypoin
     co = dict(run_id=key, root=root, plan_sha256=digest, error=None, capture_errors=[],
               capture_thread_stopped=True, framework_loader=dict(success=True, phase=4),
               normal_terminal='unverified', sandbox_leave_observed=True,
-              arkpie_ready=dict(started_at='CAPTURE_CLOCK'),
+              arkpie_ready=dict(started_at='CAPTURE_CLOCK', event_observation=True),
               stages=[{}, dict(command='replay start scenario.json', issued_ns=first)],
               rounds=[dict(started_ns=first)], game_startup=dict(
                   state='ready', limit_s=120, elapsed_ms=10025, confirmed_at='LOBBY_CLOCK',
@@ -269,7 +270,8 @@ def test_both_paths_preserve_capture_json_ticks(tmp_path, monkeypatch, entrypoin
     clock = earlier if case in ('controller_conflict', 'lobby_after_capture') else capture
     lobby = capture if case in ('equal_lobby', 'lobby_after_capture') else earlier
     write('coexistence-result.json', co, clock=clock, lobby=lobby)
-    write('coexistence/capture/READY.json', co['arkpie_ready'],
+    ready = dict(co['arkpie_ready'], event_observation=1) if case == 'ready_type' else co['arkpie_ready']
+    write('coexistence/capture/READY.json', ready,
           clock=earlier if case in ('ready_conflict', 'lobby_after_capture') else capture)
     write('coexistence/capture/summary.json', dict(started_at='CAPTURE_CLOCK'),
           clock=earlier if case in ('summary_conflict', 'lobby_after_capture') else capture)
@@ -319,8 +321,11 @@ def test_journal_metadata_keeps_exact_start_and_wall_clocks(summary_clock, wall,
     args = fixture()
     # Isolate the first metadata row; a consistent row reaches the later,
     # independent incomplete-rounds check, while conflicts fail immediately.
-    args[0] = ('{"kind":"metadata","wall":' + wall + ',"data":'
-               '{"started_at":1797285510.0248592}}\n').encode()
+    row = json.loads(args[0].splitlines()[0])
+    row.update(wall='WALL')
+    row['data']['started_at'] = 'START'
+    args[0] = (json.dumps(row).replace('"WALL"', wall).replace('"START"', '1797285510.0248592') + '\n').encode()
+    args[1]['arkpie_ready']['started_at'] = Decimal(summary_clock)
     args[3]['started_at'] = Decimal(summary_clock)
     args[-1] = 1_797_285_512_000_000_000
     with pytest.raises(data.Refused, match=reason):

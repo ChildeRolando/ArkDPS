@@ -98,6 +98,14 @@ def bind_physical_read(observation):
     events = observation['events']
     if events is None:
         return
+    for side in ('before', 'after', 'drain'):
+        events[side].update(skill_ready=True, enemy_entry_unknown=False, source_character_uid_ready=True,
+                            mitigation_diagnostics=dict(no_event_ready=True, factory_ready=True),
+                            engagement_unknown_sources=[],
+                            damage_settlement_unlocalized_unknown=False, unknown_sources=[],
+                            damage_settlement_failure_samples_version=1, damage_settlement_failure_samples=[],
+                            damage_settlement_source_issues=[],
+                            damage_settlement_first_issue=None)
     for side, serial in (('before', 2 * observation['sequence'] - 1), ('after', 2 * observation['sequence'])):
         mark = events[side]
         mark['native_sample_request'] = str(serial)
@@ -162,11 +170,15 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
     if native_first:
         from acceptance.prepare_ark41 import NEXT_BATTLE_CANDIDATE as pin
         head = pin['head']
-        control.update(framework_load_order='after-arkpie', arkpie_ready=dict(
-            status='observer_ready', event_status='ready', event_error=None, started_at=epoch+2,
-            pid=identity[0], process_instance=identity, native_pc_event_backend='native',
-            head=head, stage='SK-5', platform='native_pc', event_observation=True, require_events=True))
-    emit("metadata", epoch+2, dict(head=head, started_at=epoch+2))
+        control.update(framework_load_order='after-arkpie')
+    config = dict(head=head, stage='SK-5', platform='native_pc', native_pc_event_backend='native',
+                  event_observation=True, require_events=True, started_at=epoch+2, native_game_root='game',
+                  baseline_poll_seconds=0.2, steady_poll_seconds=0.1, capture_seconds_after_baseline=300,
+                  frida_remote=None, adb=None, serial=None,
+                  log_header=dict(source='foreground_capture', environment={'version': 'connected'}))
+    control['arkpie_ready'] = dict(copy.deepcopy(config), status='observer_ready', event_status='ready',
+                                  event_error=None, pid=identity[0], process_instance=identity)
+    emit("metadata", epoch+2, dict(config, log_header=dict(source='foreground_capture', environment={})))
     ready_wall = epoch+3 if connected_wall is None else connected_wall
     emit("connected", ready_wall, dict(pid=root['pid'], process_instance=identity))
     if native_first:
@@ -175,7 +187,10 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
         source = dict(provider='arkdps-native-hooks', frida_required=False,
                       dll_sha256=pin['members_sha256']['collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll'])
         emit('observer_ready', epoch+4, dict(probe_source=source, enemy_entry_ready=True,
-                                             source_character_uid_ready=True))
+                                             source_character_uid_ready=True, mitigation_ready=True,
+                                             mitigation_factory_ready=True, mitigation_no_event_ready=True,
+                                             mitigation_diagnostics=dict(no_event_ready=True, factory_ready=True),
+                                             skill_ready=True, skill_cast_state_ready=True))
         ready_wall = epoch+5 if bootstrap_wall is None else bootstrap_wall
         emit('native_pc_bootstrap', ready_wall, dict(
             provider=source['provider'], frida_required=False, status='ready', error=None, code=None,
@@ -287,7 +302,7 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
         event_status="finished", event_error=None))
     emit("coverage_closed", epoch+29, stats)
     emit("stopped", epoch+30, {})
-    summary = dict(last_sample=final, final_statistics=stats, started_at=epoch+2, ended_at=epoch+30, samples=samples,
+    summary = dict(config, last_sample=final, final_statistics=stats, ended_at=epoch+30, samples=samples,
                    retries=0, process_instance=identity)
     return [bytes(raw), control, root, summary, archives, first_timeline, (epoch+32)*10**9]
 
@@ -327,6 +342,7 @@ def test_journal_metadata_and_summary_require_one_numeric_capture_start(metadata
     args = fixture(alter)
     args[3].pop('started_at')
     args[3].update(summary)
+    args[1]['arkpie_ready']['started_at'] = summary.get('started_at')
     if valid:
         rows = audit.check_stream(*args)
         assert [row['damage'] for row in rows] == [153, 306]
@@ -1469,6 +1485,55 @@ def test_damage_projection_team_total(kind, reason):
         audit.check_stream(*fixture(alter))
 
 
+CAPTURE_CASES = [
+    ('metadata', 'head', '0' * 40), ('metadata', 'stage', 'SK-4'),
+    ('metadata', 'platform', 'other'), ('metadata', 'native_pc_event_backend', 'frida'),
+    ('metadata', 'event_observation', False), ('metadata', 'require_events', False),
+    ('metadata', 'event_observation', 1), ('metadata', 'require_events', 1.0),
+    ('metadata', 'native_pc_event_backend', DROP), ('metadata', 'event_observation', DROP),
+    ('metadata', 'native_game_root', 'other'), ('metadata', 'frida_remote', 'other'),
+    ('metadata', 'capture_seconds_after_baseline', 60), ('metadata', 'baseline_poll_seconds', 1),
+    ('metadata', 'steady_poll_seconds', DROP), ('metadata', 'log_header', {'source': 'other'}),
+    ('ready', 'stage', 'SK-4'), ('ready', 'require_events', 1),
+    ('ready', 'native_game_root', DROP), ('summary', 'event_observation', 1),
+    ('summary', 'native_pc_event_backend', 'other'), ('summary', 'steady_poll_seconds', 0),
+]
+OBSERVER_CASES = [
+    ('observer_ready', key, value)
+    for key in ('mitigation_ready', 'skill_ready', 'skill_cast_state_ready',
+                'mitigation_factory_ready', 'mitigation_no_event_ready')
+    for value in (False, DROP, 1)
+] + [('observer_ready', key, 'failed') for key in (
+    'mitigation_error', 'skill_finish_error', 'skill_cast_state_error',
+    'mitigation_no_event_error', 'mitigation_factory_error')] + [
+    ('observer_ready', 'mitigation_diagnostics', dict(no_event_ready=True, factory_ready=False)),
+]
+
+
+def startup_fixture(source, field, value):
+    def alter(kind, data):
+        if kind == source:
+            if value is DROP:
+                del data[field]
+            else:
+                data[field] = value
+
+    args = fixture(alter, native_first=True)
+    alter('ready', args[1]['arkpie_ready'])
+    alter('summary', args[3])
+    return args
+
+
+@pytest.mark.parametrize('source,field,value', CAPTURE_CASES + OBSERVER_CASES)
+def test_capture_configuration_and_observer_quality(source, field, value):
+    from acceptance.prepare_ark41 import NEXT_BATTLE_PROFILE
+
+    args = startup_fixture(source, field, value)
+    reason = 'invalid_observer_ready' if source == 'observer_ready' else 'capture_boundary'
+    with pytest.raises(audit.Refused, match=reason):
+        audit.check_stream(*args, profile=NEXT_BATTLE_PROFILE, native_ready_ns=6_000_000_000)
+
+
 QUALITY_CASES = [
     (2, 'mitigation_ready', False), (2, 'all_not_ready', False),
     (2, 'mitigation_ready', DROP), (2, 'mitigation_ready', 1),
@@ -1477,17 +1542,22 @@ QUALITY_CASES = [
     (1, 'mitigation_ready', False), (5, 'mitigation_ready', False),
     (2, 'shield_unknown', True), (2, 'shield_unknown', DROP),
     (2, 'skill_unknown', True), (2, 'engagement_unknown', True),
+    (2, 'skill_ready', False), (2, 'skill_ready', 1), (2, 'skill_ready', DROP),
+    (2, 'mitigation_error', 'failed'), (2, 'all_skills_not_ready', False),
+    (2, 'damage_settlement_first_issue', DROP), (2, 'error', DROP),
+    (2, 'mitigation_diagnostics', dict(no_event_ready=False, factory_ready=True)),
 ]
 
 
 def quality_fixture(generation, delay, field, value, *, native_first=False):
-    if field != 'all_not_ready':
+    if field not in ('all_not_ready', 'all_skills_not_ready'):
         return owner_fixture(generation, delay, ('events', 'drain', field), value, native_first=native_first)
 
     def alter(kind, data):
         if kind == 'lifecycle_observation' and data['sample']['observed_at'] == 10 * generation + delay:
             for name in ('before', 'after', 'drain'):
-                data['events'][name]['mitigation_ready'] = False
+                key = 'skill_ready' if field == 'all_skills_not_ready' else 'mitigation_ready'
+                data['events'][name][key] = False
 
     return fixture(alter, native_first=native_first)
 
@@ -1497,6 +1567,33 @@ def quality_fixture(generation, delay, field, value, *, native_first=False):
 def test_drain_quality(generation, delay, field, value):
     with pytest.raises(audit.Refused, match='event_diagnostic'):
         audit.check_stream(*quality_fixture(generation, delay, field, value))
+
+
+MARK_QUALITY_CASES = [
+    (delay, field, value) for delay in (1, 2, 5)
+    for field, value in (('mitigation_ready', False), ('skill_ready', False))
+] + [
+    (2, 'mitigation_ready', DROP), (2, 'mitigation_ready', 1),
+    (2, 'skill_ready', DROP), (2, 'skill_ready', 1), (2, 'skill_unknown', DROP),
+    (2, 'mitigation_unknown', True), (2, 'skill_unknown', True), (2, 'skill_unknown', 0),
+    (2, 'shield_unknown', True), (2, 'damage_unknown', True), (2, 'engagement_unknown', True),
+    (2, 'mitigation_error', 'failed'), (2, 'quality_contract_version', 2),
+    (2, 'source_character_uid_ready', False), (2, 'character_lifecycle_ready', False),
+    (2, 'enemy_entry_ready', False), (2, 'enemy_entry_unknown', True),
+    (2, 'damage_settlement_unlocalized_unknown', True), (2, 'unknown_sources', ['unknown']),
+    (2, 'damage_settlement_source_issues', ['unknown']),
+    (2, 'engagement_unknown_sources', ['unknown']),
+    (2, 'mitigation_diagnostics', dict(no_event_ready=True, factory_ready=True, factory_error='failed')),
+]
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('side', ['before', 'after'])
+@pytest.mark.parametrize('delay,field,value', MARK_QUALITY_CASES)
+def test_physical_mark_quality(generation, side, delay, field, value):
+    args = owner_fixture(generation, delay, ('events', side, field), value)
+    with pytest.raises(audit.Refused, match='event_diagnostic'):
+        audit.check_stream(*args)
 
 
 @pytest.mark.parametrize('change', [None, 'published', 'archive_ready', 'lifecycle_summary'])

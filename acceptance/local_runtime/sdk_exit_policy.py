@@ -580,7 +580,8 @@ def inspect(runs, services, key, build="rc58", *, restart_only=False):
         check_timed_receipt(profile, co, sdk, root, read_summary)
     check_business(d, key, root, sdk)
     check_controller(host, sdk, mode)
-    require(read(d / "coexistence/capture/READY.json", exact_clocks=True) == co["arkpie_ready"], "ready_mismatch")
+    ready = read(d / "coexistence/capture/READY.json", exact_clocks=True)
+    require(data.ready_matches(ready, co["arkpie_ready"]), "ready_mismatch")
     require(co["error"] is None and co["capture_errors"] == [] and not co.get("cleanup_error")
             and co["capture_thread_stopped"] is True and co["framework_loader"]["success"] is True
             and co["framework_loader"]["phase"] == 4 and co["normal_terminal"] == "unverified"

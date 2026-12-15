@@ -237,8 +237,8 @@ def check_saved_run(directory, key, game, profile='rc58', inventory=None, source
                                       lambda: files.obj('coexistence/capture/summary.json', exact_clocks=True))
         exits.verify_execution(controller, host['root'], profile)
         exits.require((directory / 'coexistence/capture/READY.json').is_file(), 'missing_ready')
-        exits.require(files.obj('coexistence/capture/READY.json', exact_clocks=True) == controller['arkpie_ready'],
-                      'ready_mismatch')
+        ready = files.obj('coexistence/capture/READY.json', exact_clocks=True)
+        exits.require(data.ready_matches(ready, controller['arkpie_ready']), 'ready_mismatch')
         proof = data.audit(key, run_dir=directory, profile=profile)
         # Retain digests on failure, but publish no provisional per-round ACKs.
         result['input_sha256'] = dict(files.digests, **proof['digests'])

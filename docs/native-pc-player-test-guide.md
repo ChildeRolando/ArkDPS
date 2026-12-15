@@ -127,7 +127,11 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 每次发布和归档按当时已收到的命中与逻辑时钟，用生产 `DamageSettlement` 重算第七版结算。逐项核对 `settled_damage`、`partial_damage`、干员行的减伤前后值、减伤率、命中数、接敌与技能分项，以及干员和全队过量伤害与覆盖区间。首击前减伤值和减伤率均为未知。场景没有独立施盾事件，干员贡献 `shield_absorbed` 为零，部分统计中的施盾观察值和窗口均为未知。受击目标的吸收量由命中凭证单独核对。首击前、命中后、归档中的冲突分别返回 `premature_damage`、`published_damage`、`archive_damage`。
 
-所有实际读取的事件批次，包括空批次和独立收尾批次，都按 `NATIVE_PC_CONTRACT.normalize_quality` 核对。减伤须明确 `mitigation_ready=true` 且 `mitigation_unknown=false`。严格质量字段缺失、类型错误或未就绪时返回 `event_diagnostic`，后续统计不能补证。没有新批次的终态刷新继续沿用已核实的水位。上述冲突均拒绝整轮，不发出逐局通过结果或 SDK 告警。复核命令和对照见 `review_sk5_damage_projection_and_quality`。
+日志首条 `metadata`、控制器留存的 `READY.json` 和 `summary.json` 须使用同一候选提交、关卡、平台、采集后端、事件开关、路径和采样配置。事件开关只接受布尔值。连接后才补写的进程、版本和 `log_header.environment` 不参与日志头比对，启动秒沿用十进制精确比较。日志头配置冲突返回 `capture_boundary`。两个入口都核对就绪文件与控制器副本，冲突返回 `ready_mismatch`。
+
+`native-first` 的 `observer_ready` 须确认减伤、技能及其依赖已就绪且无相应错误，否则返回 `invalid_observer_ready`。普通采样和带事件批次的终态采样逐一按 `NATIVE_PC_CONTRACT.normalize_quality` 核对 `before`、`after` 和 `drain`。三处均须确认减伤和技能已就绪，伤害、吸盾、接敌、减伤和技能质量均无未知。任一处缺证或矛盾返回 `event_diagnostic`，后续统计不能补证。
+
+空批次和独立收尾批次也要核对质量。独立 `end` 的精简边界沿用终局校验，没有新批次的终态刷新继续使用已核实的水位。上述冲突均拒绝整轮，不发出逐局通过结果或 SDK 告警。复核命令和对照见 `review_sk5_damage_projection_and_quality` 和 `review_sk5_readiness_and_capture_configuration`。
 
 专项检查通过后，文件审计将同一份已读的 `capture.jsonl` 字节交给仓库的 `capture_battles.replay_journal`。生产归约器从原始观察重算发布统计、归档和最终摘要。回放失败返回 `journal_replay_mismatch`，不签发逐局结果或退出告警。回放消费日志中记录的 ACK 决定，不能独立证明传输成功。
 

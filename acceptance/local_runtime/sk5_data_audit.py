@@ -496,6 +496,48 @@ def production_source(source, pin):
             and source.get("dll_sha256") == pin["members_sha256"][PRODUCTION_DLL])
 
 
+def pinned_capture(record, pin):
+    return (record.get("head") == pin["head"] and record.get("stage") == "SK-5"
+            and record.get("platform") == "native_pc" and record.get("native_pc_event_backend") == "native"
+            and record.get("require_events") is True and record.get("event_observation") is True)
+
+
+def capture_configuration(record):
+    """Fields copied unchanged by capture_cli, before and after connection."""
+    fields = ("head", "stage", "platform", "native_pc_event_backend", "event_observation", "require_events",
+              "native_game_root", "frida_remote", "adb", "serial", "capture_seconds_after_baseline",
+              "baseline_poll_seconds", "steady_poll_seconds", "arkframework_root", "maa_job_sha256")
+    config = {key: record[key] for key in fields if key in record}
+    if "log_header" in record:
+        config["log_header"] = {k: v for k, v in record["log_header"].items() if k != "environment"}
+    return config
+
+
+def ready_matches(receipt, recorded):
+    # Plain dict equality accepts 1 for true. Keep exact decimal clock comparison
+    # and compare the immutable configuration with JSON types intact.
+    return (isinstance(receipt, dict) and receipt == recorded
+            and _same(capture_configuration(receipt), capture_configuration(recorded)))
+
+
+def check_capture_metadata(metadata, ready, summary, wall, pin):
+    # capture_cli takes started_at before writing the first journal row.
+    clocks = [record.get("started_at") for record in (metadata, ready, summary)]
+    require(all(map(clock_number, clocks)) and len({Decimal(str(v)) for v in clocks}) == 1
+            and clocks[0] <= wall, "capture_start_mismatch")
+    config = capture_configuration(metadata)
+    require(pinned_capture(metadata, pin) and _same(config, capture_configuration(summary))
+            and _same(config, capture_configuration(ready)), "capture_boundary")
+
+
+def mitigation_ready(point):
+    diagnostics = point.get("mitigation_diagnostics")
+    return (point.get("mitigation_ready") is True and point.get("mitigation_error") is None
+            and isinstance(diagnostics, dict) and diagnostics.get("no_event_ready") is True
+            and diagnostics.get("factory_ready") is True and diagnostics.get("no_event_error") is None
+            and diagnostics.get("factory_error") is None)
+
+
 def check_native_readiness(seen, ready, root, pin):
     """The frozen controller must already have a ready production observer for this process."""
     require(list(seen) == ["metadata", "connected", "observer_ready", "native_pc_bootstrap"],
@@ -509,8 +551,12 @@ def check_native_readiness(seen, ready, root, pin):
     observer = seen["observer_ready"]
     source = observer.get("probe_source")
     require(production_source(source, pin), "wrong_production_payload")
-    require(observer.get("enemy_entry_ready") is True and observer.get("source_character_uid_ready") is True
-            and observer.get("enemy_entry_error") is None and observer.get("source_character_uid_error") is None,
+    ready_fields = ("enemy_entry_ready", "source_character_uid_ready", "skill_ready", "skill_cast_state_ready",
+                    "mitigation_no_event_ready", "mitigation_factory_ready")
+    error_fields = ("enemy_entry_error", "source_character_uid_error", "skill_finish_error", "skill_cast_state_error",
+                    "mitigation_no_event_error", "mitigation_factory_error")
+    require(mitigation_ready(observer) and all(observer.get(k) is True for k in ready_fields)
+            and all(observer.get(k) is None for k in error_fields),
             "invalid_observer_ready")
     boot = seen["native_pc_bootstrap"]
     lease = boot.get("lease")
@@ -614,6 +660,26 @@ class PublicationOrder:
                         reason)
         self.previous = current
         self.request = int(request)
+
+
+def check_event_quality(point):
+    """A clean drain cannot repair an unknown or unready physical mark."""
+    require(isinstance(point, dict), "event_diagnostic")
+    try:
+        quality = NATIVE_PC_CONTRACT.normalize_quality(point)
+    except ValueError as error:
+        raise Refused("event_diagnostic") from error
+    require(mitigation_ready(quality) and not quality["mitigation_unknown"]
+            and point.get("skill_ready") is True and not quality["skill_unknown"]
+            and not quality["shield_unknown"] and not quality["damage_unknown"]
+            and not quality["engagement_unknown"] and point.get("engagement_unknown_sources") == []
+            and point.get("error", True) is None and point.get("unknown_sources") == []
+            and point.get("damage_settlement_unlocalized_unknown") is False
+            and point.get("enemy_entry_ready") is True and point.get("enemy_entry_unknown") is False
+            and point.get("character_lifecycle_ready") is True and point.get("source_character_uid_ready") is True
+            and point.get("damage_settlement_failure_samples") == []
+            and point.get("damage_settlement_source_issues") == []
+            and point.get("damage_settlement_first_issue", True) is None, "event_diagnostic")
 
 
 def check_physical_marks(sample, generation, before, after, drain, order):
@@ -762,12 +828,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             require(isinstance(x, dict) and type(x.get("pid")) is int and x["pid"] == root["pid"],
                     "wrong_ready_identity")
         if kind == "metadata":
-            # capture_cli takes started_at before stamping the first journal row.
             require(start == 0, "journal_metadata_order")
-            started, summarized = x.get("started_at"), summary.get("started_at")
-            require(clock_number(started) and clock_number(summarized)
-                    and Decimal(str(started)) == Decimal(str(summarized)) and started <= wall,
-                    "capture_start_mismatch")
+            check_capture_metadata(x, controller["arkpie_ready"], summary, wall, sk5_candidate(profile))
         # Both pinned SK-5 rounds share one uninterrupted feed. No segment
         # handoff is certified by this profile.
         require(kind != "event_capture_segment", "observation_feed")
@@ -810,29 +872,23 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                 pending_refresh = True
                 event_sample = pending_sample
                 continue
-            dr = x["events"]["drain"]
+            evidence = x["events"]
+            dr = evidence["drain"]
             if native_ready_ns is not None:
                 require(source_build is not None and dr.get("source_build") == source_build, "wrong_source_build")
             require(dr["native_session"] == nkeys[n] and dr["native_process_pid"] == root["pid"]
                     and dr["native_generation"] == n + 1 and dr["native_stage_id"] == LEVEL,
                     "drain_binding")
-            try:
-                quality = NATIVE_PC_CONTRACT.normalize_quality(dr)
-            except ValueError as error:
-                raise Refused("event_diagnostic") from error
-            require(quality["mitigation_ready"] and not quality["mitigation_unknown"]
-                    and not quality["shield_unknown"] and not quality["damage_unknown"]
-                    and not quality["skill_unknown"] and not quality["engagement_unknown"]
-                    and not dr["retry"] and not dr["error"]
-                    and dr["damage_settlement_unlocalized_unknown"] is False and dr["unknown_sources"] == []
-                    and dr["enemy_entry_ready"] is True and dr["enemy_entry_unknown"] is False
-                    and dr["character_lifecycle_ready"] is True and dr["source_character_uid_ready"] is True
+            check_event_quality(dr)
+            # Independent end records carry compact fences, not new physical marks.
+            if x["kind"] in ("sample", "terminal"):
+                check_event_quality(evidence.get("before"))
+                check_event_quality(evidence.get("after"))
+            require(not dr["retry"]
                     and dr.get("native_battle_start_events_complete", True) is True
-                    and dr["hp_context_dropped"] == 0 and not dr["damage_settlement_failure_samples"]
-                    and not dr["damage_settlement_source_issues"] and not dr["damage_settlement_first_issue"],
+                    and dr["hp_context_dropped"] == 0,
                     "event_diagnostic")
             require(observed_terminal is None, "events_after_terminal")
-            evidence = x['events']
             try:
                 if x['kind'] == 'end':
                     # End drains reuse the last physical sample and its marks.
@@ -1034,7 +1090,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     require(len(report) == 2 and not active and not archived, "incomplete_rounds")
     require(not pending_commands, "controller_boundary")
     require("stopped" in seen and last_wall == summary["ended_at"] and summary["samples"] == samples
-            and counts.get("retry", 0) == summary["retries"] and seen["metadata"]["head"] == sk5_candidate(profile)["head"]
+            and counts.get("retry", 0) == summary["retries"] and "metadata" in seen
             and seen["connected"]["process_instance"] == summary["process_instance"], "capture_boundary")
     require(summary["last_sample"] == previous and "coverage_closed" in seen
             and _same(summary["final_statistics"], seen["coverage_closed"])
@@ -1080,11 +1136,9 @@ def _audit(key, run_dir=None, run_root=None, profile="rc58"):
     cap = "coexistence/capture/"
     raw = files.read(cap + "capture.jsonl")
     summary = files.obj(cap + "summary.json", exact_clocks=True)
-    require(summary["head"] == pin["head"] and summary["stage"] == "SK-5" and summary["platform"] == "native_pc"
+    require(pinned_capture(summary, pin)
             and summary["pid"] == root["pid"] and summary["process_instance"] == [root["pid"], root["birth_filetime"]]
-            and summary["require_events"] is True and summary["event_observation"] is True
-            and summary["native_pc_event_backend"] == "native" and not summary["error"]
-            and clock_number(summary.get("started_at"))
+            and not summary["error"] and clock_number(summary.get("started_at"))
             and (root["birth_filetime"]-EPOCH)*100 < summary["started_at"]*1_000_000_000
             < summary["ended_at"]*1_000_000_000 < exit_ns,
             "production_capture")

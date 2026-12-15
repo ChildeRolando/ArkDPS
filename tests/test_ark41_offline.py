@@ -11,7 +11,7 @@ from acceptance.local_runtime import ark41_offline as offline
 from acceptance.local_runtime import coexistence
 from test_sk5_data_audit import (
     CHECKPOINT_CASES, SETTLEMENT_CASES, checkpoint_fixture, settlement_fixture,
-    QUALITY_CASES, ROW_CASES, quality_fixture,
+    CAPTURE_CASES, MARK_QUALITY_CASES, OBSERVER_CASES, QUALITY_CASES, ROW_CASES, quality_fixture, startup_fixture,
     DAMAGE_CASES, HIT_CASES, LEAVE_CASES, LIFECYCLE_CASES, LOADED, OBSERVATION_CASES, PROGRESS_CASES,
     OWNER_CASES, PROJECTION_CASES, READ_IDENTITY_CASES, READ_PAIR_CASES, REFRESH_CASES, REQUEST_CASES,
     SEED_CASES, SUMMARY_CASES, owner_fixture, request_fixture,
@@ -667,6 +667,7 @@ def test_build_is_checked_in_both_ready_and_journal():
     with pytest.raises(offline.data.Refused, match='capture_boundary'):
         offline.data.check_stream(*case, profile=NEW_PROFILE)
     case[0] = case[0].replace(offline.data.HEAD.encode(), NEW_BUILD['head'].encode())
+    case[1]['arkpie_ready']['head'] = case[3]['head'] = NEW_BUILD['head']
     rows = offline.data.check_stream(*case, profile=NEW_PROFILE)
     assert rows[1]['retained_source_prefix']['version'] == 2
     assert all(row['terminal_ack'] for row in rows)
@@ -955,7 +956,9 @@ def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first
     save(tmp_path / 'private/host-bootstrap.json', dict(run_id=key, root=root, processes=[],
         forced_root_termination=False, coexistence_controller_exit=0,
         sdk_route_summary_sha256=offline.exits.sha(tmp_path / 'sdk-route-summary.json')))
-    ready = controller.get('arkpie_ready', dict(started_at=capture_start))
+    ready = controller['arkpie_ready']
+    if not native_first:
+        ready['started_at'] = capture_start
     controller.update(run_id=key, root=root, plan_sha256=plan_sha, variant='minimal', error=None,
                       capture_thread_stopped=True, capture_errors=[], sandbox_leave_observed=True,
                       framework_loader=dict(success=True), arkpie_ready=ready)
@@ -963,9 +966,7 @@ def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first
     capture = tmp_path / 'coexistence/capture'
     save(capture / 'READY.json', ready)
     (capture / 'capture.jsonl').write_bytes(raw)
-    summary.update(head=pin['head'], stage='SK-5', platform='native_pc', pid=root['pid'],
-                   started_at=ready['started_at'], require_events=True, event_observation=True,
-                   native_pc_event_backend='native', error=None)
+    summary.update(pid=root['pid'], started_at=ready['started_at'], error=None)
     save(capture / 'summary.json', summary)
     recorded = json.loads(scenario)
     timeline.update(stage_code='SK-5', source='replay', source_file='scenario.json',
@@ -1201,6 +1202,23 @@ def test_damage_projection_gates_sdk_warning(tmp_path, monkeypatch, generation, 
 @pytest.mark.parametrize('delay,field,value', QUALITY_CASES)
 def test_drain_quality_gates_sdk_warning(tmp_path, monkeypatch, generation, delay, field, value):
     args = quality_fixture(generation, delay, field, value, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, 'event_diagnostic', args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('source,field,value', CAPTURE_CASES + OBSERVER_CASES)
+def test_capture_configuration_and_observer_quality_gate_sdk_warning(tmp_path, monkeypatch, source, field, value):
+    args = startup_fixture(source, field, value)
+    reason = 'invalid_observer_ready' if source == 'observer_ready' else 'capture_boundary'
+    if source == 'summary' and field in ('event_observation', 'native_pc_event_backend'):
+        reason = 'production_capture'
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('side', ['before', 'after'])
+@pytest.mark.parametrize('delay,field,value', MARK_QUALITY_CASES)
+def test_physical_mark_quality_gates_sdk_warning(tmp_path, monkeypatch, generation, side, delay, field, value):
+    args = owner_fixture(generation, delay, ('events', side, field), value, native_first=True)
     check_native_warning(tmp_path, monkeypatch, args, 'event_diagnostic', args[1]['rounds'][0]['started_ns'])
 
 

@@ -6226,5 +6226,67 @@
     "limitations": [
       "The supervised receipts and ledger establish unattended execution. Offline verification covers recorded ACKs only. Normal settlement, lossless exit, fully offline cold start and the causes of the SDK and startup failures remain unverified."
     ]
+  },
+  "review_sk5_readiness_and_capture_configuration": {
+    "findings": [
+      "R59",
+      "R60"
+    ],
+    "reviewed_head": "fae7f6bd45103aa7ded4bbbecafef6c4dff21172",
+    "scope": "Offline checks of the retained CN PC 2.8.01 SK-5 sandbox series 168dc1c0, candidate 17594ba, and six historical attempts. No new client run.",
+    "repair": [
+      "Check native-first observer readiness for mitigation and skills before accepting the first command. Use NATIVE_PC_CONTRACT.normalize_quality on both marks of each physical event read and on every drain. Require known quality, explicit readiness and consistent diagnostics. Retain compact end fences and terminal refreshes without a new batch.",
+      "Match the first journal metadata to the pinned profile, controller READY copy and summary. Compare unchanged capture options with JSON types intact, excluding the environment updated on connection. Keep decimal clock comparison. Both offline paths also check READY.json against the controller without treating numeric 1 as true."
+    ],
+    "regression_owners": [
+      "tests/test_sk5_data_audit.py",
+      "tests/test_ark41_offline.py",
+      "tests/test_sk5_native_first_audit.py"
+    ],
+    "verification": {
+      "environment": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py tests/test_sk5_native_first_audit.py tests/test_bound_battle_audit.py -k 'capture_configuration or physical_mark_quality or drain_quality or ready_type or journal_metadata or build_is_checked'",
+      "baseline": "Loaded the three fae7f6b audit modules from git show in memory with the final tests. 340 failed and 90 passed. This includes refusal-code checks for missing keys. All 430 cases passed in the repaired regression run.",
+      "fixture_correction": "An intermediate run had seven failures. Five valid fixtures omitted the format version for settlement diagnostics. Two new summary controls expected a later boundary check instead of the existing production_capture refusal. Supplied version 1 and asserted the earlier specific reason.",
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_sk5_controller_identity.py tests/test_sk5_native_first_audit.py tests/test_sdk_exit_policy.py tests/test_ark41_offline.py tests/test_sk5_data_audit.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_bound_battle_audit.py tests/test_no_legacy_tk.py tests/test_battle_lifecycle.py tests/test_collection_session.py tests/test_lifecycle_full_cycle_panel.py tests/test_lifecycle_quality_isolation.py tests/test_next_native_battle_start.py tests/test_battle_history.py tests/test_lifecycle_events.py tests/test_multiplayer_integration.py tests/test_desktop_refresh_budget.py tests/test_event_retry.py tests/test_event_window_recovery.py tests/test_autochess_scope_end.py tests/test_desktop_native_autochess_projection.py tests/test_multiplayer_projection_snapshot.py tests/test_native_pc_repeated_battle_start.py tests/test_native_sampling_acquisition.py tests/test_native_pc_frida_probe.py tests/test_native_hook_portable.py::test_retained_inventory_is_exact_and_never_changes_runtime_admission tests/test_native_transport_recovery.py::test_large_range_is_paged_against_same_publication_without_ack tests/test_native_transport_recovery.py::test_second_battle_must_keep_the_same_origin_on_both_halves_of_a_split_response tests/test_deployment_lifecycle.py tests/test_capture_replay_diagnostics.py tests/test_settlement_failure_samples.py tests/test_settlement_snapshot.py",
+      "regression": "4363 passed, zero skipped.",
+      "memory_controls": {
+        "method": "Run coexistence.main with the original offline request. Substitute only equal-length capture.jsonl bytes in memory via Path.open. Each group uses a fresh directory. Verify each changed line and recheck original journal hashes.",
+        "order": "b25769c1, 48f80def, de3ab1de. First battle hit lines 1171, 1187, 1217. Second battle hit lines 2434, 2472, 2484.",
+        "r59": [
+          "Set observer_ready.mitigation_ready to false on line 4 in each journal.",
+          "Set mitigation_ready to false on the after mark of each first hit in battle one, then on the before mark in battle two in a separate group.",
+          "On the first hit in b25769c1 set before.mitigation_ready to false and before.mitigation_unknown to true. In 48f80def set skill_ready to false on both marks and the drain. In de3ab1de set observer_ready.skill_ready to false."
+        ],
+        "r60": "On line 1 change only native_pc_event_backend to frida, event_observation to false or stage to SK-4, respectively.",
+        "baseline": "Five groups of three returned 0 on fae7f6b. Each group reported six rounds and three SDK warnings.",
+        "repaired": "All five groups returned 1 with no accepted attempts, per-round results or warnings. Four invalid_observer_ready, eight event_diagnostic and three capture_boundary refusals."
+      },
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <fresh canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "4a51013e2eeebb6cc796f6eb6212d03616c6fa16a226d25ad0a20340ab4c54c9",
+        "comparison": "Only the three changed Python script digests differ from fae7f6b. Rechecked 84 sealed files, 57 audit inputs, 1244 publications, 1239 pairs of physical marks, 1245 drains including six independent ends, five refreshes without a drain, six archives and both earlier failure indexes (seven failures)."
+      },
+      "supervisor_series": "live_series_168dc1c0.verification.live_record_command and python -I -B -X utf8 check_actor.py both returned 0. Only the supervised three starts and six battles count towards the series.",
+      "compatibility": "The first history check used the rc58 default for the next-battle package and stopped at not_supported_profile. With each recording's pinned profile, all six retained_original_cases matched their recorded counts, exit codes, statuses and reasons. Two passed with warnings and four failed."
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "The supervised receipts and ledger establish unattended execution. The audit verifies recorded ACKs only. Normal settlement, lossless exit, fully offline cold start and the causes of the SDK and startup failures remain unverified."
+    ]
   }
 }
