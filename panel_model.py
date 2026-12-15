@@ -968,6 +968,57 @@ def live_damage_rates(statistics: Mapping, game_time: float, *, effective: bool 
     return None, operators
 
 
+def observed_live_damage_rate(statistics: Mapping, operators: list[dict], game_time: float, *,
+                              events_current: bool) -> tuple[float | None, bool]:
+    """Return observed DPS and whether every listed owner still has a current rate.
+
+    Coverage of the listed owners lets the trend continue across a counter
+    dropout. It cannot certify that the roster or the team total is complete.
+    """
+    event_only = statistics.get('event_only_projection') is True
+    if event_only and not events_current:
+        return None, False
+    rows = statistics.get('rows') or {}
+    full_windows = set()
+    samples = []
+    for operator in operators:
+        row = rows[operator['owner_id']]
+        lane = _settled_damage(row) or {}
+        rate = operator['recent_dps']
+        if rate is not None:
+            window = lane.get('observed_recent_damage_window') if event_only else row.get('recent_damage_window')
+            if not _valid_window(window):
+                return None, False
+            full_windows.add(tuple(window))
+        elif event_only:
+            # Event-only scopes have already been checked by live_damage_rates.
+            continue
+        else:
+            # A hit may arrive with the very first counter reading. The reading
+            # alone is a baseline, never evidence of when its damage occurred.
+            window = lane.get('observed_recent_damage_window')
+            if (events_current and not row.get('damage_scope_reason')
+                    and lane.get('observed_recent_damage_complete') is True
+                    and _finite(lane.get('observed_damage')) and lane['observed_damage'] >= 0
+                    and _valid_window(window) and 0 <= window[0] < window[1] == game_time):
+                rate = lane.get('observed_recent_damage')
+            elif row.get('counter_snapshot_complete') is True:
+                window = row.get('short_damage_window')
+                rate = row.get('recent_damage')
+        if (_finite(rate) and rate >= 0 and _valid_window(window)
+                and 0 <= window[0] < window[1] == game_time):
+            samples.append((rate, game_time - window[0]))
+    if not samples or len(full_windows) > 1:
+        return None, False
+    # Short windows end at the same instant. Sum their measured damage,
+    # not rates with different denominators or extrapolated pre-deployment hits.
+    duration = max(span for _, span in samples)
+    observed = sum(rate * (span / duration) for rate, span in samples)
+    if not _finite(observed):
+        return None, False
+    return observed, len(samples) == len(operators)
+
+
 def settled_boss_damage_rates(statistics: Mapping, game_time: float, *, effective: bool, prepared_rows=None):
     """Project the same canonical row rate, retaining a named incomplete subset."""
     rows = sorted(rows_from_statistics(statistics) if prepared_rows is None else prepared_rows,

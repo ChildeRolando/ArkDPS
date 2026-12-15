@@ -91,6 +91,11 @@ internal static class Program
             RefreshBudgetTests.Run();
             return;
         }
+        if (args is ["--live-trend"])
+        {
+            LiveTrendTests.Run();
+            return;
+        }
         if (args is ["--onboarding"])
         {
             OnboardingTests.Run();
@@ -242,6 +247,7 @@ internal static class Program
         ConnectionDetectionTests.Run();
         HudStatusNoticeTests.Run();
         ScreenshotCategoryTests.Run();
+        LiveTrendTests.Run();
         HistorySourceLabelTests.Run();
         MetricCoverageTests.Run();
         InspectorReadingTests.Run();

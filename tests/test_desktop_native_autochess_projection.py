@@ -86,6 +86,15 @@ def test_accepted_four_account_views_and_local_panels_share_the_existing_rendere
     assert sample == original  # View identity, flags and counters never enter raw/history data.
 
 
+def test_event_only_team_trend_requires_current_event_coverage(tmp_path):
+    sample = populated().runtime.display_sample()
+    state = four_player_state(tmp_path)
+    state.accept('sample', dict(sample, event_status='gap'))
+    trend = state.snapshot()['live_analysis']
+    assert trend['team_recent_dps'] is None
+    assert 'observed_team_recent_dps' not in trend
+
+
 def test_known_identity_without_events_stays_unknown_even_in_effective_footer(tmp_path):
     battle = ScopedNativeBattle()
     battle.poll()

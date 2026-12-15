@@ -348,6 +348,114 @@ def test_live_overview_retains_the_verified_team_subset_for_new_captures(tmp_pat
     assert dto['observed_team_recent_dps'] == 100
 
 
+def test_live_analysis_starts_with_first_increment_during_staggered_deployments(tmp_path):
+    state = DesktopState(tmp_path)
+    stats = Statistics('battle-a', 0)
+    starts = {}
+    for second in range(35):
+        if second % 4 == 1 and len(starts) < 8:
+            owner = f'unit-{second}'
+            stats.register_source(owner, owner)
+            starts[owner] = second
+        stats.snapshot(second, {owner: dict(damage=100 * (second - start), healing=0)
+                                for owner, start in starts.items()})
+        data = analysis_sample(second)
+        data['statistics'] = stats.result()
+        state.accept('sample', data)
+        point = state.snapshot()['live_analysis']
+        if second < 2:
+            assert point.get('observed_team_recent_dps') is None
+        elif second < 34:
+            assert point['team_recent_dps'] is point['observed_peak_dps'] is None
+            # Only measured damage in the shared interval counts. A new
+            # operator's first second cannot contribute five seconds of hits.
+            duration = min(5, second - 1)
+            expected = sum(100 * min(duration, second - t) for t in starts.values()) / duration
+            assert point['observed_team_recent_dps'] == pytest.approx(expected)
+        else:
+            assert point['team_recent_dps'] == point['observed_peak_dps'] == 800
+            assert 'observed_team_recent_dps' not in point
+
+
+def test_new_deployment_keeps_team_trace_continuous_without_inflating_peak(tmp_path):
+    state = DesktopState(tmp_path)
+    stats = Statistics('battle-a', 0)
+    stats.register_source('a', 'a')
+    for second in range(12):
+        counters = {'a': dict(damage=100 * second, healing=0)}
+        if second == 6:
+            stats.register_source('b', 'b')
+        if second >= 6:
+            counters['b'] = dict(damage=500 * (second - 6), healing=0)
+        stats.snapshot(second, counters)
+        data = analysis_sample(second)
+        data['statistics'] = stats.result()
+        state.accept('sample', data)
+        point = state.snapshot()['live_analysis']
+        assert point['segment'] == 0
+        if 6 <= second < 11:
+            assert point['team_recent_dps'] is None
+            assert point['observed_team_recent_dps'] == pytest.approx(100 + 100 * (second - 6))
+            assert point['observed_peak_dps'] == 100
+    assert point['team_recent_dps'] == point['observed_peak_dps'] == 600
+
+
+def test_live_analysis_never_counts_a_preexisting_counter_or_bridges_a_gap(tmp_path):
+    state = DesktopState(tmp_path)
+    stats = Statistics('battle-a', 0)
+    stats.snapshot(0, {})
+    stats.register_source('a', 'a')
+    for second, damage, expected in [(10, 9000, None), (10.5, 9050, 100),
+                                     (12, 12000, None), (13, 12040, 40)]:
+        if second == 12:
+            stats.invalidate_snapshots()
+        stats.snapshot(second, {'a': dict(damage=damage, healing=0)})
+        data = analysis_sample(second)
+        data['statistics'] = stats.result()
+        state.accept('sample', data)
+        point = state.snapshot()['live_analysis']
+        assert point['team_recent_dps'] is None
+        assert point.get('observed_team_recent_dps') == expected
+    state.accept('lifecycle', 'ended')
+    state.accept('sample', data)
+    assert 'observed_team_recent_dps' not in state.snapshot()['live_analysis']
+
+
+def test_live_analysis_uses_current_verified_hit_before_counter_has_a_delta(tmp_path):
+    state = DesktopState(tmp_path)
+    data = dict(analysis_sample(12.), event_status='recording')
+    meter = DamageSettlement()
+    meter.hit(11.9, 90., 0., 'physical', True, False, 100., 150., 100.)
+    row = data['statistics']['rows']['a']
+    del data['statistics']['rows']['b']
+    row.update(recent_damage=None, recent_damage_window=None,
+               settled_damage=meter.result(7., 12., 12., stream_complete=True))
+    state.accept('sample', data)
+    point = state.snapshot()['live_analysis']
+    assert point['team_recent_dps'] is point['observed_peak_dps'] is None
+    assert point['observed_team_recent_dps'] == 20
+    for change in (dict(observed_recent_damage_complete=False),
+                   dict(observed_recent_damage_complete=True, observed_recent_damage_window=(6., 11.))):
+        row['settled_damage'].update(change)
+        state.accept('sample', data)
+        assert 'observed_team_recent_dps' not in state.snapshot()['live_analysis']
+
+
+def test_aligned_hits_keep_trend_continuous_when_one_counter_drops_out(tmp_path):
+    state = DesktopState(tmp_path)
+    state.accept('sample', analysis_sample(11.))
+    data = dict(analysis_sample(12.), event_status='recording')
+    meter = DamageSettlement()
+    meter.hit(11.9, 90., 0., 'physical', True, False, 100., 150., 100.)
+    data['statistics']['rows']['b'].update(counter_snapshot_complete=False, recent_damage=None,
+        recent_damage_window=None, settled_damage=meter.result(7., 12., 12., stream_complete=True))
+    state.accept('sample', data)
+    point = state.snapshot()['live_analysis']
+    assert point['team_recent_dps'] is point['team_total_damage'] is None
+    assert point['observed_team_recent_dps'] == 120
+    assert point['segment'] == 0 and point['observed_peak_dps'] == 100
+
+
 def test_live_analysis_preserves_peak_across_gaps_and_resets_at_new_battle(tmp_path):
     state = DesktopState(tmp_path)
     state.accept('sample', analysis_sample(20., 50.))

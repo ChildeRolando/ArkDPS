@@ -1966,13 +1966,15 @@ class Statistics:
                             [self.sources[s]['segment_start'] for s in sources])
                 rates = [self._recent(self.sources[s], kind, start) for s in sources]
                 row['recent_' + kind] = sum(rates) if complete and rates and all(v is not None for v in rates) else None
-                # A short post-gap/new-source rate is useful, but cannot certify
-                # a full team window. Publish only the expected full interval.
+                # Keep the full-window certificate independent of the shorter
+                # observation available just after a deployment or a gap.
                 expected_start = max(self.start_time, self.now - 5)
                 row['recent_' + kind + '_window'] = (
                     (start, self.now) if row['recent_' + kind] is not None
                     and start == expected_start else None)
                 if kind == 'damage':
+                    if row['recent_damage'] is not None and start > expected_start and self.end_time is None:
+                        row['short_damage_window'] = (start, self.now)
                     row['recent_overkill_damage'] = None if self.settlement_enabled and self.damage_settlement_version >= 7 else (
                         sum(value for when, owner_key, value in self.overkill_events
                             if owner_key == owner and start <= when <= self.now)
