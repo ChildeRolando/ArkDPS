@@ -101,11 +101,15 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 每局控制器的首击回执来自首次出现已观测伤害的发布。审计按记录的字节范围核对该次发布，要求回执的帧、`event_status` 和完整 `event_watermark` 与发布一致，回执、发布和水位的 `game_time` 均匹配已验证的 mark。缺失或冲突返回 `first_hit_proof`。两类回归见 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py`，实录对照见离线证据的 `review_terminal_refresh_and_first_hit`。
 
-固定 SK-5 的每次发布都要从零覆盖。首击前允许尚未取得的累计值保持未知。命中后按当前已收到的结算事件数核对物理采样、发布累计、干员伤害与 `settled_damage` 的实际扣血、有效伤害、命中数和完整性。每击扣血 153，第二击到达后为 306。无新事件的终态刷新也要核对。开场覆盖缺失仍返回 `archive_coverage`，命中后金额或完整性冲突返回 `published_damage`。
+固定 SK-5 的每次发布都要从零覆盖。首击前尚未取得的累计值可保持未知，已读到的 `global_total`、`sum_damage` 及原生伤害行必须与同次发布相符，提前出现伤害返回 `premature_damage`。窗口的 `rows` 由 `BattleRuntime.display_damage_rows` 从同次统计生成。离线审计复用此方法核对完整行、合计与完整性标志，包含干员、伤害、秒伤、近期秒伤、占比和分类型伤害。统计行的伤害未知时不显示该行，实测为零时保留零值行。
+
+命中后按当前已收到的结算事件数核对物理采样、发布累计、干员伤害与 `settled_damage` 的实际扣血、有效伤害、命中数和完整性。每击扣血 153，第二击到达后为 306。无新事件的终态刷新也要核对。开场覆盖缺失仍返回 `archive_coverage`，命中后金额或完整性冲突返回 `published_damage`。每次发布都须核对物理采样、发布、水位及已验证 mark 的逻辑时间。`statistics.game_time` 缺失、非数值或与该时刻冲突返回 `publication_clock`，归档统计时钟偏离末次发布返回 `archive_clock`。
 
 最后一条生命周期观察和两份战绩写入之后，`coverage_closed` 和 `stopped` 之前，必须有且仅有一条 `lifecycle_summary`。停采状态应为 `ended`、`disconnected`、`capture_stopped`。战斗 ID、事件状态与错误、全部元数据和统计须与末局已回读的归档一致，包括尾部 ACK 和两端水位。缺失或冲突返回 `lifecycle_summary`，重复返回 `duplicate_journal_marker`。
 
 按冻结摘要读取 `scenario.json` 的 `meta.seed`。每局开始和首击的装载回执必须同时匹配场景名、操作数和种子。同 PID 的 `coexistence/framework/logs/ArkFramework.log` 每次装载到离场之间须恰有一次 `locked=0` 且 `requested`、`applied` 均为冻结种子。离场后的 `locked=1` 不计入下一局。冲突返回 `replay_seed`。回执保存日志摘要，当前候选还将其计入证据指纹。rc.58 继续使用原封存字段集比对旧指纹，复核时仍检查日志内容和摘要。实录与反例见离线证据的 `review_publications_summary_and_seed`。
+
+首局的 `first-operations.json` 和 `first-timeline.json` 分别与冻结场景核对 `meta.start.squad`，包括干员、等级、精英化、潜能、信赖、技能和模组。即使两份记录一致，偏离场景仍返回 `replay_squad`。关卡或操作表不符返回 `deployment_plan`。每局开始和首击的 `replay.total` 均为 2。开始时状态帧和回放帧均须早于 487，`operations` 和 `next` 均为 0。首击时两帧均须在第 487 帧部署至第 2243 帧撤退前，两项进度均为 1。回放帧不得领先状态帧。进度矛盾返回 `replay_progress`。沙箱在撤退前离场，撤退只核对计划。实录与派生反例见离线证据的 `review_sk5_publications_and_replay`。
 
 固定的 `after-arkpie` / `native-first` 配置还要求首局冻结范围内依次出现唯一的 `connected`、`observer_ready` 和 `native_pc_bootstrap`。若日志含 `observer_game_init_ready`，其 `data.pid` 必须是与本轮目标进程一致的整数。观察器须报告候选包的生产来源和 DLL 摘要。启动记录须就绪、有活动观察器且无错误，`lease.pid` 和 `lease.created` 须与连接、`READY.json` 和本轮进程一致，`source_build` 须与各次事件读取一致。READY 文件写入时间须在采集启动至首条命令之间，含两端。缺少、重复、失败、身份冲突或迟到的记录均不发布逐局完整性结果或 SDK 告警。回归见 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py`。
 

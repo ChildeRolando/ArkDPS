@@ -20,6 +20,7 @@ from acceptance.prepare_ark41 import RC58_CANDIDATE, sk5_candidate
 from acceptance.compare_pc_live_probes import (
     _same, _verify_terminal, _verify_terminal_archive, _verify_terminal_response, _verify_terminal_tail,
 )
+from battle_lifecycle import BattleRuntime
 from event_probe import NATIVE_PC_CONTRACT, _native_pc_mark_binding_valid, verified_native_battle_start
 from event_stream import baseline_barrier
 
@@ -32,6 +33,8 @@ CANDIDATE = RC58_CANDIDATE["sha256"]
 FRAMEWORK = "34c498f95481f03084ee27bdf170284d571e7f05b564ae51b03f07ba6d490838"
 ACTOR = "char_1045_svash2"
 LEVEL = "Obt/Weekly/level_weekly_armor_5"
+OPERATION_FRAMES = (487, 2243)
+DEPLOY_FRAME, WITHDRAW_FRAME = OPERATION_FRAMES
 HISTORY = "coexistence/capture/state/history"
 EPOCH = 116444736000000000
 DAMAGE = 153
@@ -133,7 +136,28 @@ class Evidence:
 
 
 def loaded_result(seed):
-    return f"录像回放已装载：scenario.json，2 个操作，seed={seed}，普通关卡"
+    return f"录像回放已装载：scenario.json，{len(OPERATION_FRAMES)} 个操作，seed={seed}，普通关卡"
+
+
+def check_replay_plan(scene, recorded, timeline):
+    """The pinned SK-5 replay has one branch and one command at each of two frames."""
+    meta = scene["meta"]
+    start = meta["start"]
+    require(timeline["stage_code"] == "SK-5" and timeline["source"] == "replay"
+            and timeline["source_file"] == "scenario.json", "replay_timeline")
+    operations = scene["tree"]["nodes"][0]["operations"]
+    require(set(operations) == {str(frame) for frame in OPERATION_FRAMES}
+            and all(len(commands) == 1 for commands in operations.values())
+            and _same(timeline.get("operation_count"), len(operations)), "deployment_plan")
+    for document, tree in ((recorded, recorded["tree"]), (timeline, timeline)):
+        actual = document.get("meta") or {}
+        setup = actual.get("start") or {}
+        require(_same(setup.get("squad"), start["squad"]), "replay_squad")
+        nodes = tree.get("nodes")
+        require(all(actual.get(k) == meta[k] for k in ("stage_id", "stage_code"))
+                and all(setup.get(k) == start[k] for k in ("kind", "text", "path"))
+                and isinstance(nodes, list) and len(nodes) == 1
+                and _same(nodes[0].get("operations"), operations), "deployment_plan")
 
 
 def check_framework_seeds(raw, pid, seed):
@@ -168,13 +192,21 @@ def check_snapshot(hit, leave, seed=SCENARIO_SEED):
     active, start, end = hit["hit_status"], hit["start_status"], leave["status"]
     require(hit["battle_id"] == hit["session"] == leave["session"] == leave["battle_id"]
             and hit["frame"] == leave["hit_frame"], "battle_pair")
-    for s in (start, active):
+    for s, done, lower, upper in ((start, "0", 0, DEPLOY_FRAME), (active, "1", DEPLOY_FRAME, WITHDRAW_FRAME)):
         require(s["ok"] is True and s["phase"] == "replay" and s["battle"] == 1
                 and s["stage_input"] == "wk_armor_5" and s["stage"] == LEVEL
                 and s["replay"]["active"] == "1" and s["replay"]["file"] == "scenario.json", "active_replay")
         require(s.get("result") == loaded_result(seed), "replay_seed")
-    require(active["replay"]["operations"] == "1" and active["damage"]["ended"] == "0"
-            and start["frame"] < 487 <= hit["frame"] <= active["frame"] <= end["frame"], "replay_progress")
+        replay = s["replay"]
+        frame = replay.get("frame")
+        # The replay cursor may trail the status frame. Both must be in the same operation interval.
+        require(replay.get("total") == str(len(OPERATION_FRAMES))
+                and replay.get("operations") == replay.get("next") == done
+                and type(s.get("frame")) is int and isinstance(frame, str) and re.fullmatch(r"[0-9]+", frame)
+                and lower <= int(frame) <= s["frame"] < upper, "replay_progress")
+    require(active["damage"]["ended"] == "0" and type(end.get("frame")) is int
+            and DEPLOY_FRAME <= hit["frame"] <= active["frame"] <= end["frame"] < WITHDRAW_FRAME,
+            "replay_progress")
     require(end["ok"] is True and end["result"] == LEAVE_RESULT
             and end["phase"] == "ended" and end["playing"] == "0"
             and end["replay"]["active"] == "0" and end["damage"]["ended"] == "1", "exit_snapshot")
@@ -262,16 +294,23 @@ def check_published_damage(publication, sample, count):
     require(numeq(stats.get("coverage_start"), 0), "archive_coverage")
     require(set(rows) == {ACTOR} or (not count and rows == {}), reason)
     amount = count * DAMAGE
-    require(all(numeq(publication.get(k), amount) for k in ("global_total", "sum_damage")), reason)
+    for key in ("global_total", "sum_damage"):
+        require(numeq(publication.get(key), amount), reason)
+        if count or sample.get(key) is not None:
+            require(_same(sample.get(key), publication[key]), reason)
     if rows:
         check_damage(rows[ACTOR], count, reason)
+    # Reuse the window's projection, including rates and the distinction between zero and unknown.
+    display, total, complete = BattleRuntime.display_damage_rows(stats)
+    require(_same(publication.get("rows"), display) and total == publication["sum_damage"]
+            and publication.get("statistics_complete") is complete, reason)
+    native = publication.get("native_rows")
+    require(isinstance(native, list) and _same(sample.get("rows"), native),
+            "invalid_terminal_boundary" if sample.get("state") == 3 else reason)
+    if count or native:
+        require(len(native) == 1 and isinstance(native[0], dict) and native[0].get("id") == ACTOR
+                and numeq(native[0].get("damage"), amount), reason)
     if count:
-        native = publication.get("native_rows")
-        require(_same(sample.get("rows"), native),
-                "invalid_terminal_boundary" if sample.get("state") == 3 else reason)
-        require(isinstance(native, list) and len(native) == 1 and native[0].get("id") == ACTOR
-                and numeq(native[0].get("damage"), amount)
-                and all(_same(sample.get(k), publication[k]) for k in ("global_total", "sum_damage")), reason)
         require(publication["statistics_complete"] is True and stats["totals_complete"] is True
                 and publication["frame"] >= 769 and all(rows[ACTOR].get(k) is True for k in (
                     "counter_snapshot_complete", "event_coverage_complete",
@@ -288,6 +327,7 @@ def check_archive(arc, hist, final, ordinal, root, hit, leave, hit_count, sequen
     require(st["ended"] is True and st["totals_complete"] is True and numeq(st["coverage_start"], 0)
             and set(st["rows"]) == {ACTOR} and st["snapshot_revision"] == final["snapshot_revision"],
             "archive_coverage")
+    require(numeq(st.get("game_time"), final["game_time"]), "archive_clock")
     require(all(st[k] == [] for k in ("unknown_sources", "unmapped_tokens", "missing_fields",
                                      "mapping_conflicts", "ambiguous_sources")), "archive_unattributed")
     row = st["rows"][ACTOR]
@@ -697,7 +737,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                     and _same(mark["frame"], x["frame"]) and _same(mark["sequence"], event_seq),
                     "publication_watermark")
             if new_generation:
-                require(x["frame"] < 487, "missing_pre_deploy_baseline")
+                require(x["frame"] < DEPLOY_FRAME, "missing_pre_deploy_baseline")
                 # publication_identity binds session and battle_id to the same scope.
                 published_scopes.append(x["session"])
                 revision = 0
@@ -707,8 +747,6 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             revision += 1
             require(x["snapshot_revision"] == st["snapshot_revision"] == revision, "missing_revision")
             count = sum(e["kind"] == "damage_settlement" for e in events)
-            check_published_damage(x, pending_sample, count)
-            pending_sample = None
             if count and first_pub is None:
                 first_pub = dict(offset=start, end=offset, wall=wall, observed_at=x["observed_at"])
                 require(first_pub == hit["publication"] and _same(hit["frame"], x["frame"])
@@ -719,6 +757,12 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                         "first_hit_proof")
                 if n == 0:
                     require(offset <= hits[1]["boundary"]["offset"], "controller_boundary")
+            require(all(numeq(point.get("game_time"), event_mark["game_time"])
+                        for point in (pending_sample, x, mark)),
+                    "invalid_terminal_boundary" if pending_sample.get("state") == 3 else "publication_clock")
+            require(numeq(st.get("game_time"), event_mark["game_time"]), "publication_clock")
+            check_published_damage(x, pending_sample, count)
+            pending_sample = None
             previous = x
             samples += 1
         elif kind == "archive_ready":
@@ -817,15 +861,13 @@ def _audit(key, run_dir=None, run_root=None, profile="rc58"):
             < summary["ended_at"]*1_000_000_000 < exit_ns,
             "production_capture")
     scenario = "coexistence/framework/scenario.json"
-    scene = files.read(scenario)
+    scene_bytes = files.read(scenario)
     require(files.digests[scenario] == SCENARIO, "changed_scenario")
-    seed = decode(scene)["meta"].get("seed")
+    scene = decode(scene_bytes)
+    seed = scene["meta"].get("seed")
     check_framework_seeds(files.read(FRAMEWORK_LOG), root["pid"], seed)
     timeline = files.obj(cap + "first-timeline.json")
-    require(timeline["stage_code"] == "SK-5" and timeline["source"] == "replay"
-            and timeline["source_file"] == "scenario.json", "replay_timeline")
-    require(files.obj(cap + "first-operations.json")["tree"]["nodes"][0]["operations"]["487"] ==
-            [["deploy", ACTOR, 0, [2, 5]]], "deployment_plan")
+    check_replay_plan(scene, files.obj(cap + "first-operations.json"), timeline)
     archives = {}
     paths = list((d / HISTORY).glob("*.json"))
     require(len(paths) == 2, "history_count")

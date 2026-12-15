@@ -54,12 +54,14 @@ def record(index, doubles=False, *, epoch=0):
     timeline = dict(damage_hits=[dict(actor=audit.ACTOR, frame=769, value=153, actor_uid=1,
                                      target="foe", target_uid=0)])
     second = epoch + index * 10
-    base = dict(ok=True, battle=1, phase="replay", stage_input="wk_armor_5", stage=audit.LEVEL, result=LOADED,
-                replay={"active": "1", "file": "scenario.json", "operations": "1"})
+    base = dict(ok=True, battle=1, phase="replay", stage_input="wk_armor_5", stage=audit.LEVEL, result=LOADED)
+    replay = dict(active="1", file="scenario.json", total="2")
     damage = dict(started="1", partial="0", overrun="0", battle=str(index), actual="153", events="1")
     hit = dict(round=index, session=name, battle_id=name, native_session=native, started_ns=second*10**9,
-               frame=770, start_status=dict(base, frame=1, mtime_ns=(second+1)*10**9),
-               hit_status=dict(base, frame=772, mtime_ns=(second+3)*10**9, damage=dict(damage, ended="0")))
+               frame=770, start_status=dict(base, frame=1, mtime_ns=(second+1)*10**9,
+                                            replay=dict(replay, operations="0", next="0", frame="0")),
+               hit_status=dict(base, frame=772, mtime_ns=(second+3)*10**9, damage=dict(damage, ended="0"),
+                               replay=dict(replay, operations="1", next="1", frame="771")))
     frame = 772 if count == 1 else 805
     end = dict(ok=True, phase="ended", result="已离开本地战斗，返回 home", playing="0",
                replay={"active": "0"}, frame=frame, mtime_ns=(second+5)*10**9, home_sync_s=second+6,
@@ -171,12 +173,16 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
             settled = dict(complete=True, observed_damage_complete=True, nominal_hits=count, observed_hits=count,
                            unverified_hits=0, known_shield_damage=0, observed_damage=total,
                            known_hp_damage=total, effective_damage=total)
-            row = dict(damage=total, observed_damage=total, effective_damage=total, settled_damage=settled,
+            row = dict(name="actor", damage=total, recent_damage=None, damage_by_type=dict(physical=total),
+                       observed_damage=total, effective_damage=total, settled_damage=settled,
                        counter_snapshot_complete=True, event_coverage_complete=True,
                        lifecycle_presence_complete=True, presence_complete=True)
-            stats = dict(session=name, adapter_session=name, snapshot_revision=revision,
+            stats = dict(session=name, adapter_session=name, snapshot_revision=revision, game_time=frame/32,
                          totals_complete=True, coverage_start=0, rows={audit.ACTOR: row})
             final = dict(frame=frame, game_time=frame/32, native_rows=copy.deepcopy(sample['rows']),
+                         rows=[dict(id=audit.ACTOR, name="actor", damage=total, physical=total, arts=None,
+                                    true=None, elemental=None, dps=total / (frame/32), recent_dps=None,
+                                    share=1.0 if total else 0)],
                          global_total=total, sum_damage=total, global_heal=sample['global_heal'],
                          session=name, battle_id=name, native_session=native, statistics=copy.deepcopy(stats),
                          event_watermark=mark, event_status="recording", event_error=None,
@@ -613,6 +619,117 @@ def test_first_hit_binding(generation, case):
     else:
         with pytest.raises(audit.Refused, match='first_hit_proof'):
             audit.check_stream(*args)
+
+
+# Round two has a second settlement at delay 5 and a same-clock refresh at 6.
+PROJECTION_CASES = [
+    (1, 'unknown', None), (1, 'no_actor', None), (1, 'zero', None),
+    (1, 'global_total', 'premature_damage'), (1, 'sum_damage', 'premature_damage'),
+    (1, 'native', 'premature_damage'), (1, 'invented_zero', 'premature_damage'),
+    (1, 'display', 'premature_damage'), (2, 'identity', 'published_damage'),
+    (2, 'missing', 'published_damage'), (5, 'duplicate', 'published_damage'),
+    (5, 'no_rows', 'published_damage'), (6, 'malformed', 'published_damage'),
+    *((delay, 'display', 'published_damage') for delay in (2, 5, 6)),
+    *((delay, field, 'published_damage') for delay in (2, 6)
+      for field in ('dps', 'recent_dps', 'share', 'physical')),
+    *((delay, 'clock', 'publication_clock') for delay in (1, 2, 5, 6)),
+    (6, 'archive_clock', 'archive_clock'),
+    *((5, case, 'publication_clock') for case in (
+        'no_clock', 'boolean_clock', 'string_clock', 'top_clock', 'mark_clock', 'all_clocks')),
+]
+
+
+def projection_fixture(delay, case, *, native_first=False):
+    def alter(kind, data):
+        if kind == 'archive_ready' and data['generation'] == 2 and case == 'archive_clock':
+            # Archive, disk and summary can agree on the wrong clock.
+            data['statistics']['game_time'] -= 10
+        if kind == 'lifecycle_observation' and data['sample']['observed_at'] == 20 + delay:
+            sample = data['sample'] = copy.deepcopy(data['sample'])
+            if case in ('global_total', 'sum_damage'):
+                sample[case] = 9
+            elif case == 'native':
+                sample['rows'][0]['damage'] = 9
+            elif case in ('unknown', 'no_actor', 'invented_zero'):
+                sample.update(global_total=None, sum_damage=None, rows=[])
+        if kind != 'published' or data['observed_at'] != 20 + delay:
+            return
+        stats = data['statistics']
+        if case in ('unknown', 'no_actor', 'invented_zero'):
+            data['native_rows'] = []
+            stats['rows'][audit.ACTOR]['damage'] = None
+            if case == 'no_actor':
+                stats['rows'].clear()
+            if case != 'invented_zero':
+                data['rows'] = []
+        elif case == 'native':
+            data['native_rows'][0]['damage'] = 9
+        elif case == 'display':
+            data['rows'][0]['damage'] += 153
+        elif case in ('dps', 'recent_dps', 'share', 'physical'):
+            data['rows'][0][case] = -1
+        elif case == 'identity':
+            data['rows'][0]['id'] = 'other'
+        elif case == 'missing':
+            data['rows'].clear()
+        elif case == 'duplicate':
+            data['rows'] *= 2
+        elif case == 'no_rows':
+            del data['rows']
+        elif case == 'malformed':
+            data['rows'] = [None]
+        elif case == 'no_clock':
+            del stats['game_time']
+        elif case == 'boolean_clock':
+            stats['game_time'] = True
+        elif case == 'string_clock':
+            stats['game_time'] = str(stats['game_time'])
+        else:
+            for label, point in [('clock', stats), ('top_clock', data), ('mark_clock', data['event_watermark'])]:
+                if case in (label, 'all_clocks'):
+                    point['game_time'] -= 10
+
+    return fixture(alter, native_first=native_first, refresh_round=2)
+
+
+@pytest.mark.parametrize('delay,case,reason', PROJECTION_CASES)
+def test_publication_projection(delay, case, reason):
+    args = projection_fixture(delay, case)
+    if reason:
+        with pytest.raises(audit.Refused, match=reason):
+            audit.check_stream(*args)
+    else:
+        assert [row['damage'] for row in audit.check_stream(*args)] == [153, 306]
+
+
+PROGRESS_CASES = [
+    ('start_status', 'operations', '1'), ('start_status', 'operations', None),
+    ('start_status', 'total', '1'), ('start_status', 'next', '1'),
+    ('start_status', 'frame', '487'), ('start_status', 'status_frame', -1),
+    ('hit_status', 'operations', '0'), ('hit_status', 'operations', 1),
+    ('hit_status', 'total', '0'), ('hit_status', 'total', None),
+    ('hit_status', 'next', '2'), ('hit_status', 'frame', '486'),
+    ('hit_status', 'frame', '2243'), ('hit_status', 'frame', '773'),
+]
+
+
+def progress_fixture(generation, status, field, value, *, native_first=False):
+    args = fixture(native_first=native_first)
+    snapshot = args[1]['rounds'][generation - 1][status]
+    if field == 'status_frame':
+        snapshot['frame'] = value
+    elif value is None:
+        del snapshot['replay'][field]
+    else:
+        snapshot['replay'][field] = value
+    return args
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('status,field,value', PROGRESS_CASES)
+def test_replay_progress(generation, status, field, value):
+    with pytest.raises(audit.Refused, match='replay_progress'):
+        audit.check_stream(*progress_fixture(generation, status, field, value))
 
 
 DAMAGE_CASES = [

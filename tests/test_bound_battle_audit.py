@@ -65,8 +65,9 @@ def journal(count, fault=None):
     initial['events']['drain'].update(dr)
     dr = initial['events']['drain']
     published = next(row['data'] for row in entries if row['kind']=='published' and row['wall']==21)
-    published.update(frame=frame)
-    published['event_watermark'].update(sequence=5+count, frame=frame)
+    published.update(frame=frame, game_time=sample['game_time'], native_rows=deepcopy(sample['rows']))
+    published['statistics']['game_time'] = sample['game_time']
+    published['event_watermark'].update(sequence=5+count, frame=frame, game_time=mark['game_time'])
     assert verified_native_battle_start(sample, dr, mark)[1] == prefix
     if fault == 'first_backwards':
         later['events'][0]['game_time'] = 0.5

@@ -5779,5 +5779,78 @@
       "Unattended execution is established by the original supervisor records. Independent review remains pending.",
       "Sandbox leave only. Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
     ]
+  },
+  "review_sk5_publications_and_replay": {
+    "date": "2026-12-15",
+    "findings": [
+      "R43",
+      "R44",
+      "R45",
+      "R46"
+    ],
+    "reviewed_head": "79556f8bcc26e9a67a007e22c9dc001ac2f4073c",
+    "scope": "Offline audit of the existing live_series_168dc1c0 and memory-only changes to the same inputs.",
+    "repair": [
+      "Reconcile known physical counters before the first hit. Use the same BattleRuntime.display_damage_rows as the window for the full rows, sum and completeness flag. Unknown damage has no display row. A measured zero does.",
+      "Bind statistics.game_time to each sample, publication and verified watermark through terminal refreshes. Check the archive clock against the final publication.",
+      "Match the first recording and timeline independently to the digest-verified scenario, including the entire squad, stage and operation list.",
+      "Check both battles for two planned operations, zero completed before deployment and one completed at the hit. Validate replay cursor and status frames against deployment at 487 and withdrawal at 2243."
+    ],
+    "regression_owners": [
+      "tests/test_sk5_data_audit.py",
+      "tests/test_ark41_offline.py",
+      "tests/test_bound_battle_audit.py"
+    ],
+    "verification": {
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py -k \"publication_projection or replay_progress or replay_squad or replay_plan\"",
+      "baseline": "With the 79556f8 audit loaded in memory, 153 tests failed and 15 passed. All 168 passed after the fix.",
+      "regression": "1954 passed with no skips or failures using live_series_168dc1c0.verification.regression_command and regression_environment with a fresh XML path.",
+      "memory_controls": {
+        "method": "Substitute equal-width bytes via Path.open in evaluate_attempt and aggregate, changing one field per attempt. Use the unmodified b25769c1 and 48f80def as controls.",
+        "cases_per_record": [
+          "Change global_total or sum_damage from 0 to 9 on physical sample line 1166 or 1180.",
+          "At the first hit and terminal refresh, independently change rows[0].damage from 153 to 306 or decrease statistics.game_time by ten seconds. Journal lines 1173 and 1194, or 1189 and 1212.",
+          "Change only the skill_index from 2 to 1 or the level from 90 to 80 in the first operations record.",
+          "Change the second battle start operations to 1 or the hit total to 0 on control receipt line 212 or 258."
+        ],
+        "baseline": "Both originals and all 20 changed attempts returned 0 with two rounds and one warning each.",
+        "repaired": "Both originals retained their results. All 20 changed attempts returned 1 without rounds or warnings. Each of premature_damage, published_damage, publication_clock, replay_squad and replay_progress accounted for four refusals.",
+        "mixed_cli": "Change b25769c1 display damage at line 1173, 48f80def statistics clock at line 1212 and de3ab1de skill_index in the same invocation of coexistence.main. Three passes and three warnings became three failures, exit 1, no rounds or warnings and retained_order.verified=false."
+      },
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <fresh canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "4e338513d5446b1666d57a21c3f2977210f40c1e022a82bddbd5332ad59fe8ed",
+        "comparison": "Verified all 57 input hashes, including the 54 in the supervisor receipt. All six round results, guarded sources and archive hashes matched."
+      },
+      "supervisor_series": "The existing live_record_command exited 0. Verified the series ledger, live receipt, closed index and 84 file hashes. Three starts, six battles, 1244 publications and three SDK warnings. Seven earlier failed attempts remain separate in two verified indexes.",
+      "compatibility": "Rechecked all six retained_original_cases attempts. Counts, exit codes, status, acceptance and reasons matched, with two warnings and four refusals.",
+      "projection": {
+        "command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_battle_lifecycle.py tests/test_battle_history.py tests/test_lifecycle_events.py tests/test_multiplayer_integration.py tests/test_desktop_refresh_budget.py tests/test_event_retry.py tests/test_event_window_recovery.py tests/test_autochess_scope_end.py tests/test_desktop_native_autochess_projection.py tests/test_multiplayer_projection_snapshot.py",
+        "passed": 535,
+        "comparison": "Compared the previous and extracted display_sample outputs for all 1895 publications. The two versions matched each other and the four recordings for display rows, native rows, sum and completeness.",
+        "rate_controls": "On b25769c1 and 48f80def, change recent_dps from null to -1.0 at the first hit or dps from 5.x to 6.x at the terminal refresh. All four previously accepted inputs now return published_damage, exit 1, no rounds or warnings.",
+        "independent_package_check": "python -I -B -S -X utf8 check_publications.py in the supervisor projection directory verified the 17594ba package and replayed 1878 samples, 1895 publications and nine archives. All 108 in-memory changes were rejected. The additional 651 publications of 72e65796 do not count toward the series. Replay reads the nine recorded ACKs without proving live transport.",
+        "supervisor_result_sha256": "98b115550ed833d9e4084928f6466f6b1a7c39c283bee0cc9b83526f275bb34c"
+      }
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Only the original supervisor records establish unattended execution. Independent review remains pending.",
+      "Sandbox leave occurs before the planned withdrawal. Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
+    ]
   }
 }
