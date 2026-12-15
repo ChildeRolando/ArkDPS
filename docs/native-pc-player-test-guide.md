@@ -133,7 +133,7 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 日志首条 `metadata`、控制器留存的 `READY.json` 和 `summary.json` 须使用同一候选提交、关卡、平台、采集后端、事件开关、路径和采样配置。事件开关只接受布尔值。连接后才补写的进程、版本和 `log_header.environment` 不参与日志头比对，启动秒沿用十进制精确比较。日志头配置冲突返回 `capture_boundary`。两个入口都核对就绪文件与控制器副本，冲突返回 `ready_mismatch`。
 
-`native-first` 的 `observer_ready` 须确认减伤、技能及其依赖已就绪且无相应错误，否则返回 `invalid_observer_ready`。普通采样和带事件批次的终态采样逐一按 `NATIVE_PC_CONTRACT.normalize_quality` 核对 `before`、`after` 和 `drain`。三处均须确认减伤和技能已就绪，伤害、吸盾、接敌、减伤和技能质量均无未知。任一处缺证或矛盾返回 `event_diagnostic`，后续统计不能补证。
+两种启动顺序的 `observer_ready` 都须确认伤害来源、敌人状态、减伤和技能相关能力已就绪，且没有报告错误，否则返回 `invalid_observer_ready`。普通采样和带事件批次的终态采样逐一按 `NATIVE_PC_CONTRACT.normalize_quality` 核对 `before`、`after` 和 `drain`。三处均须确认减伤和技能已就绪，伤害、吸盾、接敌、减伤和技能质量均无未知。任一处缺证或矛盾返回 `event_diagnostic`，后续统计不能补证。
 
 空批次和独立收尾批次也要核对质量。独立 `end` 的精简边界沿用终局校验，没有新批次的终态刷新继续使用已核实的水位。上述冲突均拒绝整轮，不发出逐局通过结果或 SDK 告警。复核命令和对照见 `review_sk5_damage_projection_and_quality` 和 `review_sk5_readiness_and_capture_configuration`。
 
@@ -145,7 +145,11 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 首局的 `first-operations.json` 和 `first-timeline.json` 分别与冻结场景核对 `meta.start.squad`，包括干员、等级、精英化、潜能、信赖、技能和模组。即使两份记录一致，偏离场景仍返回 `replay_squad`。关卡或操作表不符返回 `deployment_plan`。每局开始和首击的 `replay.total` 均为 2。开始时状态帧和回放帧均须早于 487，`operations` 和 `next` 均为 0。首击时两帧均须在第 487 帧部署至第 2243 帧撤退前，两项进度均为 1。回放帧不得领先状态帧。进度矛盾返回 `replay_progress`。沙箱在撤退前离场，撤退只核对计划。实录与派生反例见离线证据的 `review_sk5_publications_and_replay`。
 
-固定的 `after-arkpie` / `native-first` 配置还要求首局冻结范围内依次出现唯一的 `connected`、`observer_ready` 和 `native_pc_bootstrap`。若日志含 `observer_game_init_ready`，其 `data.pid` 必须是与本轮目标进程一致的整数。观察器须报告候选包的生产来源和 DLL 摘要。启动记录须就绪、有活动观察器且无错误，`lease.pid` 和 `lease.created` 须与连接、`READY.json` 和本轮进程一致，`source_build` 须与各次事件读取一致。READY 文件写入时间须在采集启动至首条命令之间，含两端。缺少、重复、失败、身份冲突或迟到的记录均不发布逐局完整性结果或 SDK 告警。回归见 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py`。
+固定的 `with-client` / `concurrent` 和 `after-arkpie` / `native-first` 配置均要求首局冻结范围内依次出现唯一的 `connected`、`observer_ready` 和 `native_pc_bootstrap`。若日志含 `observer_game_init_ready`，其 `data.pid` 必须是与本轮目标进程一致的整数。仅 `native-first` 另查 `READY.json` 写入时间是否在采集启动至首条命令之间，含两端。
+
+启动记录须就绪、有活动观察器且无错误。启动监视须早于目标进程出生，`lease.pid` 和 `lease.created` 须与连接、`READY.json` 和本轮进程一致，`source_build` 须与客户端构建及各次事件读取一致。启动状态或进程身份冲突返回 `invalid_native_bootstrap`，构建不符返回 `wrong_source_build`。
+
+同一记录的 `data.preparation` 须已准备、已移交、未关闭且无清理错误。`process_instance` 按整数 PID 和出生时间核对宿主，`source_build` 核对租约，`source_sha256` 核对候选脚本的 `submitted_sha256`，`dll_sha256` 核对候选 DLL 摘要。缺证或冲突返回 `invalid_native_preparation`。任一启动检查失败，均不发布逐局结果或 SDK 告警。回归见 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py`。
 
 120 秒留存配置的大厅回执还须绑定已核验的进程出生、同轮采集 READY 的 `started_at` 与首条 `replay start scenario.json`：大厅确认后才能启动采集，采集启动后才能发出首条命令；命令时间须与首局起始时间一致，严格位于该进程出生和退出之间。冻结的 `GameStartup` 按最近毫秒取整，大厅与采集启动、首条命令比较时最多容纳半毫秒误差；READY 的十进制秒在转换为纳秒时保留精度，缺失、布尔或非有限时间均拒绝。 READY 与同轮生产 `summary.json` 的 `started_at` 必须分别为数值且精确相等：两者直接继承同一采集元数据，因此不适用半毫秒容差。核对后使用生产汇总时间判断就绪顺序；两个入口均将该汇总绑定到证据摘要并重读防变更。启动中断且尚未生成汇总时，先保留原启动失败分类。大厅位于采集启动和首条命令之间也以 `contradictory_startup_order` 拒绝。SDK 工具启动等待须为非负整数，且不长于从进程出生累计的大厅就绪用时，因此不能超出已绑定的启动和宿主预算。矛盾记录以 `contradictory_startup_order` 或 `unverified_timed_startup` 拒绝；`check_saved_run` 与退出检查 `inspect` 共用同一校验，回归见 `tests/test_sk5_controller_identity.py`。旧计时配置继续走原规则；离线派生对照不改变原实录或严格退出要求。
 

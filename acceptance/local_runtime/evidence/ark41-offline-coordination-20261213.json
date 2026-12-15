@@ -6354,5 +6354,62 @@
     "limitations": [
       "File and receipt consistency cannot independently prove runtime execution or ACK transport. Unattended starts rely on the supervised ledger. Normal settlement, lossless exit, fully offline cold start and the causes of earlier startup and SDK failures remain unverified."
     ]
+  },
+  "review_sk5_bootstrap_preparation_and_concurrent_readiness": {
+    "findings": [
+      "R63",
+      "R64"
+    ],
+    "reviewed_head": "f9743bf16690e281a16ad54e2fb05bdda6c563e3",
+    "scope": "Offline verification of retained CN PC 2.8.01 SK-5 captures for both pinned startup orders. No client or service launch.",
+    "repair": [
+      "Check the claimed, open preparation against the host PID and birth, lease build, submitted script digest and candidate DLL digest. Reject incomplete handoff and cleanup errors before reporting rounds.",
+      "Require the ordered connection, ready observer and active, process-bound bootstrap in the first command prefix for both startup orders. Reject duplicate or failed markers. Only native-first also checks the READY file timestamp."
+    ],
+    "regression_owners": [
+      "tests/test_sk5_data_audit.py",
+      "tests/test_ark41_offline.py",
+      "tests/test_bound_battle_audit.py"
+    ],
+    "verification": {
+      "environment": "PYTEST_DISABLE_PLUGIN_AUTOLOAD=1",
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py -k 'bootstrap_preparation or concurrent_observer_readiness or frozen_readiness or game_init_pid or build_is_checked'",
+      "focused": "227 passed. With the f9743bf1 audit module in memory, 174 failed and 53 passed. Removing the source digest, claim, pending loader and mitigation checks in memory caused 28 failures and 199 passes.",
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_sk5_controller_identity.py tests/test_sk5_native_first_audit.py tests/test_sdk_exit_policy.py tests/test_ark41_offline.py tests/test_sk5_data_audit.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_bound_battle_audit.py tests/test_no_legacy_tk.py tests/test_battle_lifecycle.py tests/test_collection_session.py tests/test_lifecycle_full_cycle_panel.py tests/test_lifecycle_quality_isolation.py tests/test_next_native_battle_start.py tests/test_battle_history.py tests/test_lifecycle_events.py tests/test_multiplayer_integration.py tests/test_desktop_refresh_budget.py tests/test_event_retry.py tests/test_event_window_recovery.py tests/test_autochess_scope_end.py tests/test_desktop_native_autochess_projection.py tests/test_multiplayer_projection_snapshot.py tests/test_native_pc_repeated_battle_start.py tests/test_native_sampling_acquisition.py tests/test_native_pc_frida_probe.py tests/test_native_hook_portable.py::test_retained_inventory_is_exact_and_never_changes_runtime_admission tests/test_native_transport_recovery.py::test_large_range_is_paged_against_same_publication_without_ack tests/test_native_transport_recovery.py::test_second_battle_must_keep_the_same_origin_on_both_halves_of_a_split_response tests/test_deployment_lifecycle.py tests/test_capture_replay_diagnostics.py tests/test_settlement_failure_samples.py tests/test_settlement_snapshot.py tests/test_event_probe_source.py tests/test_compare_pc_live_probes.py",
+      "regression": "4842 passed with zero skips.",
+      "memory_controls": {
+        "method": "Use coexistence.main with a fresh output directory per group. Substitute an equal-length capture.jsonl via Path.open in memory. Change a single field per run. Check the original bytes after every group.",
+        "native_first": "Use b25769c1, 48f80def, de3ab1de in order. On line 6 replace preparation.source_sha256, dll_sha256 or process_instance with the corresponding value from rc.58 run 6ed3d5c4. In separate groups flip prepared, claimed or closed, then increment PID or birth by one or replace source_build.",
+        "concurrent": "Use 43cbdc46 and ee99e718 in order. Set mitigation_ready or skill_ready false on line 4. In separate groups on line 6 change status to error or active_observers to zero, then increment lease.pid or lease.created by one.",
+        "baseline": "All six groups exited 0 on f9743bf1. The 15 altered attempts retained the original per-round results and SDK warnings.",
+        "repaired": "All six groups exited 1. Nine invalid_native_preparation, two invalid_observer_ready and four invalid_native_bootstrap refusals. No rounds or warnings.",
+        "prior": "All 30 R59 through R62 controls still failed without rounds or warnings. The six retained_original_cases matched the recorded statuses, reasons and exit codes."
+      },
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <fresh canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "a1e59a9c504e71bb68a0ae18e87fa108ad5541b715f106c2714b66a4249fda8c",
+        "comparison": "Only the sk5_data_audit.py digest changed from f9743bf1. Verified 84 sealed file hashes, 57 audit inputs and two indexes covering seven earlier failures."
+      },
+      "supervisor_series": "python -I -B -X utf8 verify_series.py 168dc1c0-fcd4-4389-be8e-16ecad63b68d --final exited 0. Three recorded starts, 1244 publications and six terminal ACK records and archive readbacks.",
+      "coverage": "An auxiliary check initially conflated physical sampling and source coverage. The first physical sample in battle two of b25769c1 is frame 2. Its version 2 initial_boundary records frame 0 at sequence 5. Verified the original boundary and first sample separately for all six battles."
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Unattended execution relies on the original supervised ledger. Replay checks recorded ACKs only. Normal settlement, lossless shutdown, fully offline cold start and the causes of previous failures remain unverified."
+    ]
   }
 }

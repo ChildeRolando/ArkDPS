@@ -10,7 +10,7 @@ import pytest
 from acceptance.local_runtime import ark41_offline as offline
 from acceptance.local_runtime import coexistence
 from test_sk5_data_audit import (
-    CONNECTION_CASES, connection_case,
+    CONNECTION_CASES, PREPARATION_CASES, connection_case,
     CHECKPOINT_CASES, SETTLEMENT_CASES, checkpoint_fixture, settlement_fixture,
     CAPTURE_CASES, MARK_QUALITY_CASES, OBSERVER_CASES, QUALITY_CASES, ROW_CASES, quality_fixture, startup_fixture,
     DAMAGE_CASES, HIT_CASES, LEAVE_CASES, LIFECYCLE_CASES, LOADED, OBSERVATION_CASES, PROGRESS_CASES,
@@ -668,11 +668,18 @@ def test_build_is_checked_in_both_ready_and_journal():
     case[1]['arkpie_ready']['head'] = case[3]['head'] = NEW_BUILD['head']
     with pytest.raises(offline.data.Refused, match='wrong_production_payload'):
         offline.data.check_stream(*case, profile=NEW_PROFILE)
-    old_source = json.dumps(case[6]).encode()
+    old_probe = case[6]
+    old_source = json.dumps(old_probe).encode()
     case[6] = probe_fixture(NEW_BUILD)
     new_source = json.dumps(case[6]).encode()
     assert len(old_source) == len(new_source) and case[0].count(old_source) == 1
     case[0] = case[0].replace(old_source, new_source)
+    with pytest.raises(offline.data.Refused, match='invalid_native_preparation'):
+        offline.data.check_stream(*case, profile=NEW_PROFILE)
+    for field in ('submitted_sha256', 'dll_sha256'):
+        old_digest = old_probe[field].encode()
+        assert case[0].count(old_digest) == 1
+        case[0] = case[0].replace(old_digest, case[6][field].encode())
     rows = offline.data.check_stream(*case, profile=NEW_PROFILE)
     assert rows[1]['retained_source_prefix']['version'] == 2
     assert all(row['terminal_ack'] for row in rows)
@@ -975,11 +982,10 @@ def framework_log(case):
     return '\n'.join(lines)
 
 
-def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first=False,
+def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=None, pin=offline.preparation.RC58_CANDIDATE,
                    ready_ns=6_000_000_000, seed_case=None, alter_replay=None, full_replay=False):
     import os
     raw, controller, root, summary, histories, timeline, _, exit_ns = args
-    pin = NEW_BUILD if native_first else offline.preparation.RC58_CANDIDATE
     key = str(uuid4())
     frozen = Path(offline.data.__file__).parent / 'scenarios/ark39-sk5.json'
     scenario = frozen.read_bytes().replace(b'\r\n', b'\n')
@@ -993,8 +999,10 @@ def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first
                 exit_filetime=offline.data.EPOCH + exit_ns // 100)
     plan = dict(run_id=key, coexistence=dict(variant='minimal', scenario_sha256=scenario_sha,
                 candidate_sha256=pin['sha256'], framework_sha256=offline.data.FRAMEWORK))
-    if native_first:
+    if controller.get('framework_load_order') == 'after-arkpie':
         plan['coexistence'].update(framework_phase='after-arkpie', preload_order='native-first')
+    else:
+        plan['coexistence'].update(framework_phase='with-client', preload_order='concurrent')
     save(tmp_path / 'plan.json', plan)
     plan_sha = offline.exits.sha(tmp_path / 'plan.json')
     sdk = dict(run_id=key, root=root, plan_sha256=plan_sha, runtime_ready=True)
@@ -1003,7 +1011,7 @@ def save_audit_run(tmp_path, monkeypatch, args, *, capture_start=2, native_first
         forced_root_termination=False, coexistence_controller_exit=0,
         sdk_route_summary_sha256=offline.exits.sha(tmp_path / 'sdk-route-summary.json')))
     ready = controller['arkpie_ready']
-    if not native_first:
+    if capture_start is not None:
         ready['started_at'] = capture_start
     controller.update(run_id=key, root=root, plan_sha256=plan_sha, variant='minimal', error=None,
                       capture_thread_stopped=True, capture_errors=[], sandbox_leave_observed=True,
@@ -1077,6 +1085,14 @@ def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
         assert row['reason'] == 'capture_start_mismatch' and 'rounds' not in row
 
 
+@pytest.mark.parametrize('native_first', [True, False], ids=['native_first', 'concurrent'])
+@pytest.mark.parametrize('field,value', PREPARATION_CASES)
+def test_bootstrap_preparation_gates_sdk_warning(tmp_path, monkeypatch, native_first, field, value):
+    args = startup_fixture('preparation', field, value, native_first=native_first)
+    check_native_warning(tmp_path, monkeypatch, args, 'invalid_native_preparation', 6_000_000_000)
+
+
+@pytest.mark.parametrize('native_first', [True, False], ids=['native_first', 'concurrent'])
 @pytest.mark.parametrize('case,reason', [
     ('ready', None), ('equal', None),
     ('connected_only', 'missing_native_readiness'), ('observer_only', 'missing_native_readiness'),
@@ -1086,7 +1102,17 @@ def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
     ('cancelled', 'invalid_native_bootstrap'), ('not_ready', 'invalid_native_bootstrap'),
     ('no_observers', 'invalid_native_bootstrap'), ('missing_lease', 'invalid_native_bootstrap'),
     ('observer_error', 'journal_error'), ('native_pc_bootstrap_error', 'journal_error'),
+    ('observer_cleanup_error', 'journal_error'),
     ('observer_ready', 'duplicate_journal_marker'), ('native_pc_bootstrap', 'duplicate_journal_marker'),
+    ('no_preparation', 'invalid_native_preparation'), ('null_preparation', 'invalid_native_preparation'),
+    ('bad_preparation', 'invalid_native_preparation'),
+    ('not_resident', 'invalid_native_bootstrap'), ('dead_thread', 'invalid_native_bootstrap'),
+    ('pending_loader', 'invalid_native_bootstrap'), ('failed_recovery', 'invalid_native_bootstrap'),
+    ('inactive', 'invalid_native_bootstrap'), ('code', 'invalid_native_bootstrap'),
+    ('late_watch', 'invalid_native_bootstrap'), ('unarmed', 'invalid_native_bootstrap'),
+    ('no_material', 'invalid_native_bootstrap'), ('no_watch', 'invalid_native_bootstrap'),
+    ('mitigation', 'invalid_observer_ready'), ('skill', 'invalid_observer_ready'),
+    ('terminal_error', 'invalid_observer_ready'),
     ('out_of_order', 'missing_native_readiness'), ('early_ready', 'ready_before_capture'),
     ('error', 'invalid_native_bootstrap'), ('foreign_provider', 'invalid_native_bootstrap'),
     ('wrong_pid', 'invalid_native_bootstrap'), ('wrong_birth', 'invalid_native_bootstrap'),
@@ -1095,20 +1121,29 @@ def test_saved_run_checks_the_journal_even_when_ready_and_summary_agree(
     ('ready_late', 'ready_after_command'), ('late_100ns', 'capture_after_command'),
     ('late_200ns', 'capture_after_command'),
 ])
-def test_native_first_frozen_readiness_gates_sdk_warning(tmp_path, monkeypatch, case, reason):
+def test_frozen_readiness_gates_sdk_warning(tmp_path, monkeypatch, native_first, case, reason):
     def alter(kind, data):
         if kind == 'connected' and case == 'connected_pid':
             data['pid'] += 1
         if kind == 'observer_ready':
             data['probe_source'].update({'wrong_source': dict(provider='other'),
                                          'wrong_dll': dict(dll_sha256='0' * 64)}.get(case, {}))
-            if case == 'observer_failed':
-                data['enemy_entry_ready'] = False
+            data.update({'observer_failed': dict(enemy_entry_ready=False), 'skill': dict(skill_ready=False),
+                         'mitigation': dict(mitigation_ready=False),
+                         'terminal_error': dict(terminal_error='failed')}.get(case, {}))
         if kind == 'native_pc_bootstrap':
             data.update({'failed': dict(status='failed'), 'error': dict(error='failure'),
                          'cancelled': dict(cancelled=True), 'not_ready': dict(ready_generation=0),
                          'no_observers': dict(active_observers=0),
+                         'inactive': dict(active_observers=True), 'code': dict(code='failure'),
+                         'late_watch': dict(armed_filetime=data['lease']['created']), 'unarmed': dict(armed_filetime=0),
+                         'no_material': dict(material_generation=0), 'no_watch': dict(watch_generation=False),
+                         'not_resident': dict(expected_resident=False), 'dead_thread': dict(thread_alive=False),
+                         'pending_loader': dict(pending_loader=True), 'failed_recovery': dict(recovery='cleanup'),
+                         'null_preparation': dict(preparation=None), 'bad_preparation': dict(preparation=[]),
                          'foreign_provider': dict(provider='other')}.get(case, {}))
+            if case == 'no_preparation':
+                del data['preparation']
             lease = data['lease']
             lease.update({'wrong_pid': dict(pid=3), 'wrong_birth': dict(created=lease['created'] + 1),
                           'float_birth': dict(created=float(lease['created'])),
@@ -1118,7 +1153,7 @@ def test_native_first_frozen_readiness_gates_sdk_warning(tmp_path, monkeypatch, 
 
     wall = {'equal': '1797285513.8331511', 'late_100ns': '1797285513.8331512',
             'late_200ns': '1797285513.8331513'}.get(case)
-    args = fixture(alter, native_first=True, epoch=1797285503, bootstrap_wall=wall)
+    args = fixture(alter, native_first=native_first, pin=NEW_BUILD, epoch=1797285503, bootstrap_wall=wall)
     raw, controller = args[:2]
     first = controller['rounds'][0]
     first['started_ns'] = 1797285513833151100
@@ -1134,7 +1169,8 @@ def test_native_first_frozen_readiness_gates_sdk_warning(tmp_path, monkeypatch, 
         lines[2] = lines[2].replace(b'observer_ready', b'native_pc_bootstrap')
         lines[3] = lines[3].replace(b'native_pc_bootstrap', b'observer_ready')
         args[0] = b''.join(lines)
-    if case in ('observer_ready', 'native_pc_bootstrap', 'observer_error', 'native_pc_bootstrap_error'):
+    if case in ('observer_ready', 'native_pc_bootstrap', 'observer_error', 'native_pc_bootstrap_error',
+                'observer_cleanup_error'):
         # A second marker after the frozen prefix must not rescue or contradict the first.
         lines.insert(-1, lines[-1].replace(b'stopped', case.encode()))
         args[0] = b''.join(lines)
@@ -1142,6 +1178,9 @@ def test_native_first_frozen_readiness_gates_sdk_warning(tmp_path, monkeypatch, 
     ready_ns = first['started_ns'] + (100 if case == 'ready_late' else 0)
     if case == 'early_ready':
         ready_ns = args[3]['started_at'] * 10**9 - 100
+    if not native_first and case in ('early_ready', 'ready_late'):
+        # Only native-first pins READY.json's filesystem time.
+        reason = None
     check_native_warning(tmp_path, monkeypatch, args, reason, ready_ns)
 
 
@@ -1159,13 +1198,14 @@ def test_second_replay_boundary_gates_sdk_warning(tmp_path, monkeypatch, case, r
     check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
 
 
+@pytest.mark.parametrize('native_first', [True, False], ids=['native_first', 'concurrent'])
 @pytest.mark.parametrize('init_ready,reason', [
     ({'pid': 2}, None), ({'pid': 3}, 'wrong_ready_identity'), ({}, 'wrong_ready_identity'),
     ({'pid': 2.0}, 'wrong_ready_identity'), ({'pid': '2'}, 'wrong_ready_identity'),
     ({'pid': True}, 'wrong_ready_identity'),
 ])
-def test_native_first_game_init_pid_gates_sdk_warning(tmp_path, monkeypatch, init_ready, reason):
-    args = fixture(native_first=True, init_ready=init_ready)
+def test_game_init_pid_gates_sdk_warning(tmp_path, monkeypatch, native_first, init_ready, reason):
+    args = fixture(native_first=native_first, pin=NEW_BUILD, init_ready=init_ready)
     check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
 
 
@@ -1396,7 +1436,7 @@ def test_replay_plan_gates_sdk_warning(tmp_path, monkeypatch, case):
 def check_native_warning(tmp_path, monkeypatch, args, reason, ready_ns, *, seed_case=None, alter_replay=None,
                          full_replay=False):
     run = tmp_path / 'run'
-    key = save_audit_run(run, monkeypatch, args, native_first=True, ready_ns=ready_ns,
+    key = save_audit_run(run, monkeypatch, args, pin=NEW_BUILD, ready_ns=ready_ns,
                          seed_case=seed_case, alter_replay=alter_replay, full_replay=full_replay)
     monkeypatch.setattr(offline.exits, 'attempt_path', lambda *args: run)
     monkeypatch.setattr(offline.exits, 'classify_tree', lambda *args: 'late_sdk_only')

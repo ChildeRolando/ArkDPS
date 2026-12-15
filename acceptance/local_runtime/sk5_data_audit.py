@@ -578,41 +578,54 @@ def mitigation_ready(point):
             and diagnostics.get("factory_error") is None)
 
 
-def check_native_readiness(seen, ready, root, pin, expected_probe, *, native_first):
-    """Both startup orders need the pinned observer. Only native-first freezes a bootstrap lease."""
-    if native_first:
-        require(list(seen) == ["metadata", "connected", "observer_ready", "native_pc_bootstrap"],
-                "missing_native_readiness")
+def check_native_readiness(seen, ready, root, pin, expected_probe):
+    """Both pinned startup orders record the same handoff before the first replay command."""
     require("connected" in seen, "connection_outside_boundary")
-    observer = seen.get("observer_ready")
+    require(list(seen) == ["metadata", "connected", "observer_ready", "native_pc_bootstrap"],
+            "missing_native_readiness")
+    observer = seen["observer_ready"]
     require(isinstance(observer, dict) and isinstance(expected_probe, dict)
             and expected_probe.get("dll_sha256") == pin["members_sha256"][PRODUCTION_DLL]
             and _same(observer.get("probe_source"), expected_probe), "wrong_production_payload")
-    if not native_first:
-        return None
-    identity = [root["pid"], root["birth_filetime"]]
     require(ready.get("head") == pin["head"] and ready.get("native_pc_event_backend") == "native"
             and ready.get("status") == "observer_ready" and ready.get("event_status") == "ready"
-            and ready["event_error"] is None, "wrong_ready_identity")
+            and "event_error" in ready and ready["event_error"] is None, "wrong_ready_identity")
     ready_fields = ("enemy_entry_ready", "source_character_uid_ready", "skill_ready", "skill_cast_state_ready",
+                    "enemy_phase_ready", "enemy_state_ready", "enemy_max_hp_ready",
                     "mitigation_no_event_ready", "mitigation_factory_ready")
-    error_fields = ("enemy_entry_error", "source_character_uid_error", "skill_finish_error", "skill_cast_state_error",
-                    "mitigation_no_event_error", "mitigation_factory_error")
     require(mitigation_ready(observer) and all(observer.get(k) is True for k in ready_fields)
-            and all(observer.get(k) is None for k in error_fields),
+            and all(value is None for key, value in observer.items() if key.endswith("_error")),
             "invalid_observer_ready")
-    boot = seen["native_pc_bootstrap"]
+    check_native_bootstrap(seen["native_pc_bootstrap"], [root["pid"], root["birth_filetime"]], expected_probe)
+
+
+def check_native_bootstrap(boot, identity, expected_probe):
+    """The observer must have claimed the preparation for this process and these package bytes."""
+    require(isinstance(boot, dict), "invalid_native_bootstrap")
     lease = boot.get("lease")
-    require(boot.get("status") == "ready" and boot["error"] is None and boot["code"] is None
+    # The startup owner accepts only a process born after this watch was armed.
+    armed = boot.get("armed_filetime")
+    counters = ("watch_generation", "material_generation", "ready_generation", "active_observers")
+    require(boot.get("status") == "ready" and "error" in boot and boot["error"] is None
+            and "code" in boot and boot["code"] is None
             and boot.get("provider") == expected_probe["provider"] and boot.get("frida_required") is False
             and boot.get("cancelled") is False and boot.get("material_ready") is True
-            and type(boot.get("ready_generation")) is int and boot["ready_generation"] > 0
-            and type(boot.get("active_observers")) is int and boot["active_observers"] > 0
+            and boot.get("expected_resident") is True and boot.get("thread_alive") is True
+            and boot.get("pending_loader") is False and boot.get("recovery") == "automatic"
+            and type(armed) is int and EPOCH < armed < identity[1]
+            and all(type(boot.get(k)) is int and boot[k] > 0 for k in counters)
             and isinstance(lease, dict) and _same([lease.get("pid"), lease.get("created")], identity)
             and isinstance(lease.get("source_build"), str) and lease["source_build"],
             "invalid_native_bootstrap")
     require(lease["source_build"] == PC_2801_BUILD_ID, "wrong_source_build")
-    return lease["source_build"]
+    prepared = boot.get("preparation")
+    require(isinstance(prepared, dict) and prepared.get("prepared") is True
+            and prepared.get("claimed") is True and prepared.get("closed") is False
+            and prepared.get("cleanup_errors") == {}
+            and _same(prepared.get("process_instance"), identity)
+            and prepared.get("source_build") == lease["source_build"]
+            and prepared.get("source_sha256") == expected_probe["submitted_sha256"]
+            and prepared.get("dll_sha256") == expected_probe["dll_sha256"], "invalid_native_preparation")
 
 
 def physical_sample(entry, hit, feed, wall, previous):
@@ -812,12 +825,10 @@ def check_stream(raw, controller, root, summary, histories, timeline, expected_p
     exit_seconds = ns_to_seconds(exit_ns)
     feed = pending_sample = pending_roster = None
     pending_refresh = False
-    source_build = None
-    markers = {"metadata", "connected", "observer_ready", "lifecycle_summary", "stopped", "coverage_closed"}
-    errors = {"failure", "error", "history_save_error", "archive_error"}
-    if native_ready_ns is not None:
-        markers.add("native_pc_bootstrap")
-        errors.update(("observer_error", "native_pc_bootstrap_error"))
+    markers = {"metadata", "connected", "observer_ready", "native_pc_bootstrap",
+               "lifecycle_summary", "stopped", "coverage_closed"}
+    errors = {"failure", "error", "history_save_error", "archive_error",
+              "observer_error", "observer_cleanup_error", "native_pc_bootstrap_error"}
     seen = {}
     offset, last_wall, event_seq, last_lifecycle, samples = 0, 0, 0, 0, 0
     previous, report = None, []
@@ -844,9 +855,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, expected_p
             require(prefix["sessions"] == prefix["battles"] == published_scopes, "controller_boundary")
             require(last_wall <= ns_to_seconds(command["started_ns"]), "capture_after_command")
             if start == first_boundary:
-                source_build = check_native_readiness(
-                    seen, controller["arkpie_ready"], root, sk5_candidate(profile), expected_probe,
-                    native_first=native_ready_ns is not None)
+                check_native_readiness(seen, controller["arkpie_ready"], root, sk5_candidate(profile), expected_probe)
                 if native_ready_ns is not None:
                     require(native_ready_ns <= command["started_ns"], "ready_after_command")
         # Adjacent 100 ns ticks can share a float, including after the last command.
@@ -871,7 +880,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, expected_p
         if kind == "connected":
             require(offset <= first_boundary, "connection_outside_boundary")
             check_connection(x, controller["arkpie_ready"], summary, root)
-        if native_ready_ns is not None and kind == "observer_game_init_ready":
+        if kind == "observer_game_init_ready":
             require(isinstance(x, dict) and type(x.get("pid")) is int and x["pid"] == root["pid"],
                     "wrong_ready_identity")
         if kind == "metadata":
@@ -921,8 +930,6 @@ def check_stream(raw, controller, root, summary, histories, timeline, expected_p
                 continue
             evidence = x["events"]
             dr = evidence["drain"]
-            if native_ready_ns is not None:
-                require(source_build is not None and dr.get("source_build") == source_build, "wrong_source_build")
             require(dr["native_session"] == nkeys[n] and dr["native_process_pid"] == root["pid"]
                     and dr["native_generation"] == n + 1 and dr["native_stage_id"] == LEVEL,
                     "drain_binding")
@@ -956,6 +963,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, expected_p
                     require(not any(k.startswith("native_battle_start_") for k in dr), "unexpected_prefix")
             except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError) as error:
                 raise Refused('invalid_sample_read' if active else 'invalid_first_read') from error
+            require(dr.get("source_build") == PC_2801_BUILD_ID, "wrong_source_build")
             retained = []
             if not active:
                 # Retained events precede the first physical read. The previous
@@ -1206,7 +1214,7 @@ def _audit(key, run_dir=None, run_root=None, profile="rc58"):
         require(p.stem == digest(bid.encode()) and bid not in archives, "history_binding")
         archives[bid] = arc
     # Both coordinator paths match READY.json against the controller receipt.
-    # Only the native-first plan pins this startup sequence and file boundary.
+    # Only the native-first plan also pins the file timestamp.
     ready_ns = None
     if co.get("preload_order") == "native-first":
         ready_ns = (d / cap / "READY.json").stat().st_mtime_ns

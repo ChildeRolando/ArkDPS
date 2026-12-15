@@ -24,11 +24,13 @@ def journal(count, fault=None):
     frame = (1, 123, 424, 455)[count]
     sample.update(native_session=session, frame=frame, session=ctrl['rounds'][1]['battle_id'], observed_at=21)
     sample['battle_metadata']['stage_id'] = audit.LEVEL
+    sample['battle_metadata']['source_build'] = sample['native_window_guard']['source_build'] = audit.PC_2801_BUILD_ID
     for name in ('before', 'after'):
         sample['native_window_guard'][name].update(stage_id=audit.LEVEL, frame=frame)
         sample['native_window_guard']['process_instance_' + name] = [root['pid'], root['birth_filetime']]
     for item in (dr, mark):
         item.update(native_process_pid=root['pid'], native_session=session, native_generation=2,
+                    source_build=audit.PC_2801_BUILD_ID,
                     frame=frame, native_frame=frame, sequence=5+count, native_stage_id=audit.LEVEL)
         origin = item['initial_boundary']
         origin.update(native_process_pid=root['pid'], native_generation=2, native_stage_id=audit.LEVEL)

@@ -189,7 +189,7 @@ def set_settlement(stats, count):
 
 
 def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, native_first=False,
-            bootstrap_wall=None, init_ready=None, second_wall=None, refresh_round=None):
+            bootstrap_wall=None, init_ready=None, second_wall=None, refresh_round=None, pin=None):
     """Use memory only. A complete source records both battles and two production readbacks."""
     root = dict(pid=2, birth_filetime=audit.EPOCH + 10_000_000, image='D:/game/Arknights.exe')
     control = dict(rounds=[], sandbox_leaves=[])
@@ -206,9 +206,9 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
         raw.extend(f'{{"kind": "{kind}", "wall": {wall}, "data": {json.dumps(data)}}}\n'.encode())
         return start, len(raw)
 
-    pin = preparation.RC58_CANDIDATE
+    if pin is None:
+        pin = preparation.NEXT_BATTLE_CANDIDATE if native_first else preparation.RC58_CANDIDATE
     if native_first:
-        pin = preparation.NEXT_BATTLE_CANDIDATE
         control.update(framework_load_order='after-arkpie')
     env = dict(platform='native_pc', version_status='compatible', game_client_version=PC_2801_BUILD_ID,
                game_client_expected=PC_2801_BUILD_ID)
@@ -224,21 +224,27 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
     emit("connected", ready_wall, dict(pid=root['pid'], process_instance=identity,
                                        diagnostics=connection_fixture(root), environment=copy.deepcopy(env)))
     expected_probe = probe_fixture(pin)
-    if native_first:
-        if init_ready is not None:
-            emit('observer_game_init_ready', epoch+3, init_ready)
-        emit('observer_ready', epoch+4, dict(probe_source=expected_probe.copy(), enemy_entry_ready=True,
-                                             source_character_uid_ready=True, mitigation_ready=True,
-                                             mitigation_factory_ready=True, mitigation_no_event_ready=True,
-                                             mitigation_diagnostics=dict(no_event_ready=True, factory_ready=True),
-                                             skill_ready=True, skill_cast_state_ready=True))
-        ready_wall = epoch+5 if bootstrap_wall is None else bootstrap_wall
-        emit('native_pc_bootstrap', ready_wall, dict(
-            provider='arkdps-native-hooks', frida_required=False, status='ready', error=None, code=None,
-            cancelled=False, ready_generation=1, active_observers=1, material_ready=True,
-            lease=dict(pid=identity[0], created=identity[1], source_build=PC_2801_BUILD_ID)))
-    else:
-        emit('observer_ready', ready_wall, dict(probe_source=expected_probe.copy()))
+    if init_ready is not None:
+        emit('observer_game_init_ready', ready_wall, init_ready)
+    emit('observer_ready', epoch+4 if native_first else ready_wall, dict(
+        probe_source=expected_probe.copy(), enemy_entry_ready=True, source_character_uid_ready=True,
+        mitigation_ready=True, mitigation_factory_ready=True, mitigation_no_event_ready=True,
+        mitigation_diagnostics=dict(no_event_ready=True, factory_ready=True),
+        skill_ready=True, skill_cast_state_ready=True, enemy_phase_ready=True,
+        enemy_state_ready=True, enemy_max_hp_ready=True))
+    if bootstrap_wall is not None:
+        ready_wall = bootstrap_wall
+    elif native_first:
+        ready_wall = epoch+5
+    emit('native_pc_bootstrap', ready_wall, dict(
+        provider='arkdps-native-hooks', frida_required=False, status='ready', error=None, code=None,
+        armed_filetime=identity[1]-1, watch_generation=1, material_generation=1,
+        cancelled=False, ready_generation=1, active_observers=1, material_ready=True,
+        expected_resident=True, thread_alive=True, pending_loader=False, recovery='automatic',
+        lease=dict(pid=identity[0], created=identity[1], source_build=PC_2801_BUILD_ID),
+        preparation=dict(prepared=True, claimed=True, closed=False, process_instance=identity.copy(),
+                         source_build=PC_2801_BUILD_ID, source_sha256=expected_probe['submitted_sha256'],
+                         dll_sha256=expected_probe['dll_sha256'], cleanup_errors={})))
     emit("lifecycle_header", ready_wall, dict(feed="case"))
     for n in (1, 2):
         hit, leave, timeline, events = record(n, doubles=(n == 2), epoch=epoch)
@@ -267,9 +273,8 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                 item["sequence"] = sequence
                 item["game_time"] = item["frame"] / 32
             sample, sample_mark = first_read(n, sequence)
-            if native_first:
-                sample['battle_metadata']['source_build'] = PC_2801_BUILD_ID
-                sample['native_window_guard']['source_build'] = sample_mark['source_build'] = PC_2801_BUILD_ID
+            sample['battle_metadata']['source_build'] = PC_2801_BUILD_ID
+            sample['native_window_guard']['source_build'] = sample_mark['source_build'] = PC_2801_BUILD_ID
             sample.update(frame=frame, game_time=frame/32)
             sample_mark.update(frame=frame, game_time=frame/32,
                                native_frame=frame, native_fixed_time=str(frame << 27))
@@ -1619,6 +1624,7 @@ CAPTURE_CASES = [
 OBSERVER_CASES = [
     ('observer_ready', key, value)
     for key in ('mitigation_ready', 'skill_ready', 'skill_cast_state_ready',
+                'enemy_phase_ready', 'enemy_state_ready', 'enemy_max_hp_ready',
                 'mitigation_factory_ready', 'mitigation_no_event_ready')
     for value in (False, DROP, 1)
 ] + [('observer_ready', key, 'failed') for key in (
@@ -1628,18 +1634,48 @@ OBSERVER_CASES = [
 ]
 
 
-def startup_fixture(source, field, value):
+PREPARATION_CASES = [
+    ('prepared', False), ('prepared', 1), ('claimed', False), ('claimed', 1), ('closed', True), ('closed', 0),
+    ('process_instance', [3, audit.EPOCH + 10_000_000]), ('process_instance', [2, audit.EPOCH + 10_000_001]),
+    ('process_instance', [2.0, audit.EPOCH + 10_000_000]),
+    ('process_instance', [2, float(audit.EPOCH + 10_000_000)]),
+    ('source_build', 'other'), ('source_sha256', probe_fixture(preparation.RC58_CANDIDATE)['submitted_sha256']),
+    ('dll_sha256', probe_fixture(preparation.RC58_CANDIDATE)['dll_sha256']),
+    ('cleanup_errors', {'stage': 'failed'}),
+] + [(key, DROP) for key in ('prepared', 'claimed', 'closed', 'process_instance',
+                             'source_build', 'source_sha256', 'dll_sha256', 'cleanup_errors')]
+
+
+def startup_fixture(source, field, value, *, native_first=True):
     def alter(kind, data):
+        if kind == 'native_pc_bootstrap' and source == 'preparation':
+            kind, data = 'preparation', data['preparation']
         if kind == source:
             if value is DROP:
                 del data[field]
             else:
                 data[field] = value
 
-    args = fixture(alter, native_first=True)
+    args = fixture(alter, native_first=native_first, pin=preparation.NEXT_BATTLE_CANDIDATE)
     alter('ready', args[1]['arkpie_ready'])
     alter('summary', args[3])
     return args
+
+
+@pytest.mark.parametrize('field,value', PREPARATION_CASES)
+@pytest.mark.parametrize('native_first', [False, True])
+def test_bootstrap_preparation_matches_claimed_candidate(native_first, field, value):
+    args = startup_fixture('preparation', field, value, native_first=native_first)
+    with pytest.raises(audit.Refused, match='invalid_native_preparation'):
+        audit.check_stream(*args, profile=preparation.NEXT_BATTLE_PROFILE,
+                           native_ready_ns=6_000_000_000 if native_first else None)
+
+
+@pytest.mark.parametrize('source,field,value', OBSERVER_CASES)
+def test_concurrent_observer_readiness(source, field, value):
+    args = startup_fixture(source, field, value, native_first=False)
+    with pytest.raises(audit.Refused, match='invalid_observer_ready'):
+        audit.check_stream(*args, profile=preparation.NEXT_BATTLE_PROFILE)
 
 
 @pytest.mark.parametrize('source,field,value', CAPTURE_CASES + OBSERVER_CASES)
