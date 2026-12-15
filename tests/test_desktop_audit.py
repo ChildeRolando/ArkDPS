@@ -8,6 +8,7 @@ import pytest
 from capture_battles import replay
 from capture_cli import json_value
 from desktop_audit import DesktopAuditReader, DesktopAuditWriter, DesktopCaptureJournal, ENEMY_STATE_DELTA
+from metrics import TimingWindow
 from test_lifecycle_events import connected
 
 
@@ -17,6 +18,40 @@ def _test_header(source, *, debug_mode):
 
 def _records(path):
     return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+
+
+def test_debug_journal_write_after_ack_is_not_charged_to_event_consumption(tmp_path):
+    session, _, _, _ = connected()
+    now, windows = [0], []
+    session._performance_timings = TimingWindow(lambda: True, lambda _, data: windows.append(data),
+                                               source='collector', clock=lambda: now[0])
+    with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
+                               header=_test_header, debug_mode=True) as journal:
+        journal.write('opening', {})
+        original = journal.stream
+
+        class SlowFile:
+            def write(self, payload):
+                if b'"kind":"published"' in payload:
+                    now[0] += 2_100_000_000
+                return original.write(payload)
+
+        journal.stream = SlowFile()
+        session.audit = journal.write
+        try:
+            result = session.read()
+        finally:
+            journal.stream = original
+            session.close()
+    window, = windows
+    phases = window['phases']
+    assert phases['CollectionSession.read']['max_ns'] == phases['journal_persist']['max_ns'] == 2_100_000_000
+    for phase in ('journal_encode', 'display_sample', 'enemy_projection', 'event_consume'):
+        assert phases[phase]['calls'] >= 1 and phases[phase]['max_ns'] == 0
+    reader = DesktopAuditReader()
+    records = [reader.restore(record) for record in _records(next(tmp_path.glob('*.jsonl')))]
+    published, = [r['data'] for r in records if r['kind'] == 'published']
+    assert published['frame'] == result['frame']
 
 
 def test_capture_selects_key_events_until_debug_enabled_and_respects_live_toggle(tmp_path):

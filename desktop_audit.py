@@ -15,7 +15,7 @@ from event_probe import native_queue_reset_receipt, sanitize_stream_gap_failure
 from metrics import (sanitize_native_async_capture, sanitize_native_queue_failure, sanitize_native_pipe_failure,
                      sanitize_native_runtime_failure,
                      sanitize_native_publication_failure, sanitize_native_source_diagnostics,
-                     NATIVE_CAPTURE_RETRY_REASONS)
+                     NATIVE_CAPTURE_RETRY_REASONS, timed)
 
 
 ENEMY_STATE_DELTA = 'desktop_enemy_state_delta_v1'
@@ -618,6 +618,7 @@ class DesktopCaptureJournal:
             raise OSError(f'采集日志目录无法腾出 {required} 字节（上限 {self.total_bytes} 字节）')
         self.available = available
 
+    @timed('journal_encode')
     def _encode(self, record):
         return (json.dumps(record, ensure_ascii=False, default=self.encoder,
                            separators=(',', ':')) + '\n').encode('utf-8')
@@ -633,6 +634,11 @@ class DesktopCaptureJournal:
                 except Exception:
                     pass  # Optional rotation evidence cannot break a gameplay record.
             payload = self._encode(self.header('desktop_capture', debug_mode=self._detailed)) + payload
+        self._persist(payload)
+
+    @timed('journal_persist')
+    def _persist(self, payload):
+        """Include rotation and file writes, separately from serialization."""
         if len(payload) > self.total_bytes:
             raise OSError('单条采集记录超出目录容量上限')
         if self.stream is None or self.available < len(payload):

@@ -15,7 +15,7 @@ from event_observer import ObserverReadRetry, ObserverStatus
 from autochess_context import NATIVE_AUTOCHESS_CHARACTER_COUNTERS
 from event_probe import EventProbe, native_queue_reset_receipt, probe_cursor_lifetime
 from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB, event_queue_memory_mib as validate_event_queue_memory_mib
-from metrics import TimingWindow, timing_batch
+from metrics import TimingWindow, timed, timing_batch
 from native_pc_collector import NativePcCollector
 
 
@@ -594,6 +594,7 @@ class CollectionSession:
         self.audit('published', sample)
         return sample
 
+    @timed('enemy_projection')
     def _attach_enemy_guarded(self, sample):
         """An optional view cannot revoke an already admitted core sample."""
         session = sample.get('session')

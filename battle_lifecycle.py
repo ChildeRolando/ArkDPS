@@ -3562,6 +3562,7 @@ class BattleRuntime:
         if self._pending_event_ack is not None and self._pending_event_ack[0] is observer:
             self._pending_event_ack = None
 
+    @timed('display_sample')
     def display_sample(self):
         """Compatibility projection for the existing prototype window."""
         if self.sessions.latest_sample is None:
