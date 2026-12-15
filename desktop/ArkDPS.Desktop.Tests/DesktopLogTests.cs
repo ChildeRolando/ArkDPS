@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -85,13 +86,26 @@ internal static class DesktopLogTests
         }
     }
 
+    private sealed class HeaderFile(int faults) : MemoryStream
+    {
+        private int remaining = faults;
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            if (remaining-- > 0)
+            {
+                base.Write(buffer, offset, Math.Min(9, count));
+                throw new IOException("partial header");
+            }
+            base.Write(buffer, offset, count);
+        }
+    }
+
     private static void CheckBridgeLog()
     {
         foreach (var limits in new[] { (2, 100), (100, 11) })
         {
             var file = new HeldFile();
-            var logger = new BridgeLog(file, limits.Item1, limits.Item2);
-            logger.WriteLine("header");
+            var logger = new BridgeLog(file, "header", limits.Item1, limits.Item2);
             try
             {
                 Check(file.Started.Wait(TimeSpan.FromSeconds(3)), "writer reached disk");
@@ -114,15 +128,29 @@ internal static class DesktopLogTests
         }
 
         var recovery = new HeldFile();
-        var pending = new BridgeLog(recovery, maxChars: 32);
+        var pending = new BridgeLog(recovery, "start", maxChars: 32);
         pending.WriteLine(new string('x', 33));
         pending.WriteLine("broken");
         pending.WriteLine("ok");
         pending.DisposeAsync().AsTask().GetAwaiter().GetResult();
         Check(recovery.Closed && recovery.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries)
-              .SequenceEqual(new[] { "[bridge_log] omitted=1", "[bridge_log] omitted=1", "ok" }),
+              .SequenceEqual(new[] { "start", "[bridge_log] omitted=1", "[bridge_log] omitted=1", "ok" }),
               "oversized and failed lines are counted in order");
-        Console.WriteLine("PASS_BRIDGE_LOG 7 assertions (headless)");
+        foreach (int faults in new[] { 0, 1, 2 })
+        {
+            var file = new HeaderFile(faults);
+            int notices = 0;
+            string header = "{\"kind\":\"log_header\",\"data\":{\"label\":\"测试\"}}";
+            var logger = new BridgeLog(new StreamWriter(file, new UTF8Encoding(false)) { AutoFlush = true },
+                header, headerFailed: () => notices++);
+            logger.WriteLine("record");
+            logger.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            string text = Encoding.UTF8.GetString(file.ToArray());
+            Check(!file.CanWrite && (faults == 2 ? notices == 1 && text == "" :
+                notices == 0 && text == header + Environment.NewLine + "record" + Environment.NewLine),
+                "recovered header is complete or the log fails closed with one notice");
+        }
+        Console.WriteLine("PASS_BRIDGE_LOG 10 assertions (headless)");
     }
 
     private static void Check(bool result, string label)

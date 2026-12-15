@@ -543,8 +543,12 @@ def discover_target(package_root: Path, *, now=None) -> Target:
                  'source_terminal_failure')
     pid = diagnostic['pid']
     endpoints = set()
+    local = os.environ.get('LOCALAPPDATA')
+    staging_root = (Path(local) / 'ArkDPS' / 'native-hook-sessions' if local
+                    else Path.home() / 'AppData' / 'Local' / 'ArkDPS' / 'native-hook-sessions')
     for directory in (collector / 'runtime' / 'native-hook-sessions',
-                      collector / 'runtime' / 'native-pc' / 'native-hook-sessions'):
+                      collector / 'runtime' / 'native-pc' / 'native-hook-sessions',
+                      staging_root):
         if not directory.is_dir():
             continue
         for session in directory.iterdir():

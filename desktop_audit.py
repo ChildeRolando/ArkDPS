@@ -544,6 +544,10 @@ def _event_fields(data, fields):
     return result
 
 
+class _JournalCloseTimeout(TimeoutError):
+    """The writer still owns its file when the protocol needs a reply."""
+
+
 class _JournalQueue:
     """One writer owns disk I/O. Accepted bytes include the write in flight."""
 
@@ -642,14 +646,15 @@ class _JournalQueue:
             except BaseException as exc:
                 self._failed(exc)
 
-    def finish(self):
+    def finish(self, *, deadline=None):
         if self._thread.ident is None:
             return 0
         with self._gate:
             self._closing = True
             self._gate.notify()
         # Never take ownership of a stream still in a filesystem call.
-        self._thread.join(timeout=4)
+        remaining = 4. if deadline is None else max(0., deadline - time.perf_counter())
+        self._thread.join(timeout=remaining)
         with self._gate:
             # A final write can fail after the producer's last opportunity
             # to check(). Keep it distinct from closing a fully written file.
@@ -657,7 +662,7 @@ class _JournalQueue:
                 return self._lost_on_error
             self._check()
         if self._thread.is_alive():
-            raise TimeoutError('采集日志关闭超时')
+            raise _JournalCloseTimeout('采集日志关闭超时')
         return 0
 
 
@@ -678,6 +683,8 @@ class DesktopCaptureJournal:
         self._output = (_JournalQueue(self._persist, self._close_file, max_bytes=queue_bytes,
                                       max_records=queue_records) if background else None)
         self.retry_at = 0.
+        self.close_deadline = None
+        self.deferred_close = None
         self.header = header if header is not None else LogContext(directory.parent).header
         self.debug_enabled = debug_mode if callable(debug_mode) else lambda: debug_mode
         self._detailed = None
@@ -703,7 +710,7 @@ class DesktopCaptureJournal:
                 self._close_segment()
                 return
             else:
-                lost = self._output.finish()
+                lost = self._output.finish(deadline=self.close_deadline)
                 if not lost:
                     return
                 message = f'采集日志暂不可写，关闭时有 {lost} 条记录未保存。'
@@ -711,11 +718,27 @@ class DesktopCaptureJournal:
             if not can_contain_feature_failure(exc):
                 raise
             message = '采集日志关闭失败，部分诊断日志可能未完整保存。'
+            if isinstance(exc, _JournalCloseTimeout):
+                self.deferred_close = self._finish_after_reply
+                pending = self._output.snapshot()['pending_records']
+                if pending:
+                    message = f'采集日志关闭超时，仍有 {pending} 条记录未确认写入。'
         try:
             self.warn(message)
         except Exception as notice_error:
             if not can_contain_feature_failure(notice_error):
                 raise
+
+    def _finish_after_reply(self, deadline):
+        # Join the same owner. Never retry or duplicate the in-flight payload.
+        try:
+            return 'lost' if self._output.finish(deadline=deadline) else 'finished'
+        except _JournalCloseTimeout:
+            return 'unconfirmed'
+        except Exception as exc:
+            if not can_contain_feature_failure(exc):
+                raise
+            return 'failed'
 
     def _close_file(self):
         stream = self.stream

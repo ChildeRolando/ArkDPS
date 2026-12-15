@@ -1,5 +1,6 @@
 """An enemy rank affects only the boss filter. Old captures keep their original input."""
 from copy import deepcopy
+from dataclasses import asdict
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -8,7 +9,9 @@ from runpy import run_path
 import pytest
 
 from battle_history import BattleRecord, HistoryError
-from battle_lifecycle import BattleFeed
+from battle_lifecycle import BattleFeed, BattleSessions
+from capture_battles import observation_from_json
+from event_probe import reset_probe_cursor
 import boss_catalog as catalog
 from multiplayer_battle import MultiplayerBattleStatistics
 from test_atomic_hp_interval_integration import INTERVAL_CID, ROOT_CID, terminal_history_roundtrip
@@ -123,3 +126,80 @@ def test_player_projections_inherit_one_catalog_without_changing_the_shared_pref
     assert report == original and len(meter._players) >= 2
     for player in meter._players.values():
         assert player.statistics.result()['enemy_rank_catalog'] == catalog.CURRENT_RANKS
+
+
+@pytest.mark.parametrize('pin', [catalog.CURRENT_RANKS, 'unavailable'])
+def test_retained_round_carries_its_own_rank_through_live_and_replay(monkeypatch, reports, pin):
+    import test_autochess_scope_end as owner
+    from test_boss_round_transition_tail import checkpoint_handoff
+    from test_pc_serial_clock_reset_end import CollectorClockBattle
+
+    class Source(CollectorClockBattle):
+        def __init__(self):
+            super().__init__()
+            reset_probe_cursor(self.observer)
+            self.observer.read_round_start_range = self.read_range
+
+        def read_range(self, after, through):
+            events = [e for e in self.queue if after < e['sequence'] <= through]
+            return dict(self.batch(through), events=deepcopy(events))
+
+        def quality(self):
+            return dict(super().quality(), partial_damage_version=8, atomic_hp_settlement_version=8)
+
+        def advance(self, when, events=(), **kwargs):
+            expanded = []
+            for original in events:
+                hit, commit = deepcopy(reports['limited']['events'])
+                n = self.sequence + len(expanded) + 1
+                for i, event in enumerate((hit, commit)):
+                    event.update(sequence=n + i, frame=original['frame'], game_time=original['game_time'],
+                                 native_autochess_scope=deepcopy(original['native_autochess_scope']))
+                hit.update(source=original['source'], source_character_uid=original['source_character_uid'],
+                           target='enemy_1599_dctwch')
+                hit['proof']['atomic_hp_pending'].update(root_frame_id=n, frame_id=n)
+                body = commit['proof']['atomic_hp_commit']
+                body['root_frame_id'] = n
+                body['frames'][0].update(source=hit['source'], source_character_uid=hit['source_character_uid'],
+                                         frame_id=n, event_sequence=n)
+                body['components'][0].update(target_cid=hit['target'], frame_id=n, entry_sequence=n - 1, exit_sequence=n)
+                body['transfers'][0][0] = n
+                expanded.extend((hit, commit))
+            super().advance(when, expanded, **kwargs)
+
+    def check(sessions, expected):
+        assert sessions.generation == 2 and sessions.event_status == 'recording'
+        assert sessions.adapter.statistics.enemy_rank_catalog == expected
+        assert sessions.multiplayer_error is None
+        rows = []
+        for player in sessions.multiplayer._players.values():
+            assert player.statistics.enemy_rank_catalog == expected
+            rows.extend(r for r in player.statistics.result()['rows'].values()
+                        if r.get('settled_damage', {}).get('observed_hits'))
+        row, = rows
+        assert row['settled_damage']['known_hp_damage'] == 32
+        boss = row['boss_damage']['settled_damage']
+        assert (boss['known_hp_damage'], boss['unverified_hits']) == (
+            (32, 0) if expected == catalog.CURRENT_RANKS else (0, 2))
+
+    monkeypatch.setattr(owner, 'CrossingPcBattle', Source)
+    case = owner.OwnedScopeEnd('native_pc', phase=6, mode='all')
+    source = case.fixture
+    with monkeypatch.context() as scoped:
+        scoped.setattr('battle_lifecycle.capture_rank_catalog', lambda: pin)
+        held = checkpoint_handoff(case)
+    assert held.kind == 'preparing'
+    head = source.poll()
+    assert set(head.events) == {'sequence', 'scope_successor_head'}
+    case.advance(2, phase=6, amount=25)
+    source.poll()
+    assert source.commits == [0, 2, 4, 6, 8]
+    check(source.runtime.sessions, pin)
+    for old in (False, True):
+        replay = BattleSessions(source.runtime.feed.id)
+        for observation in case.records:
+            record = asdict(observation)
+            if old:
+                (record.get('events') or {}).pop('enemy_rank_catalog', None)
+            assert replay.consume(observation_from_json(record))
+        check(replay, None if old else pin)

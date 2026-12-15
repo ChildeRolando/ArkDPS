@@ -59,6 +59,12 @@ MAX_MESSAGE = 32 * 1024 * 1024
 BRIDGE_SLOW_PHASE_SECONDS = .5
 BRIDGE_EVENT_LIMIT = 32
 BRIDGE_EVENT_BUDGET = .025
+# Shared by both diagnostic writers. Leave time for the snapshot and the
+# final stdio response before BridgeClient's five-second quit deadline.
+BRIDGE_JOURNAL_CLOSE_SECONDS = 4.6
+# This additional budget starts only after the reply has left stdout.
+# It fits inside the separate ten-second process exit wait.
+BRIDGE_JOURNAL_EXIT_SECONDS = 3.
 
 COLLECTION_PERIOD = .2
 COLLECTION_MIN_REST = .05
@@ -1193,6 +1199,7 @@ class DesktopState:
         self.game_fps_monitor = None
         self.game_fps_journal = None
         self.game_fps_log_error = ''
+        self.deferred_log_close = None
         self.event_status = self.event_error = self.lifecycle = None
         self.observer_status = self.observer_error = None
         self.native_pc_bootstrap = None
@@ -1230,14 +1237,16 @@ class DesktopState:
 
         self.game_fps_monitor = GameFpsMonitor(emit=emit, frame_timing=lambda: self.layout.performance_diagnostics)
 
-    def close_game_fps(self):
+    def close_game_fps(self, *, journal_deadline=None):
         # Retain ownership when stop fails so final cleanup can retry. The
         # journal cannot be closed while the observer can still publish to it.
         if self.game_fps_monitor is not None:
             self.game_fps_monitor.close()
             self.game_fps_monitor = None
         if self.game_fps_journal is not None:
+            self.game_fps_journal.close_deadline = journal_deadline
             self.game_fps_journal.__exit__(None, None, None)
+            self.deferred_log_close = self.game_fps_journal.deferred_close
             self.game_fps_journal = None
 
     def game_fps_snapshot(self):
@@ -1290,6 +1299,10 @@ class DesktopState:
     def _invalidate_presentation(self):
         self._presentation_revision += 1
         self._materialized_views = dict(owner=self, scopes={}, views={})
+
+    def add_warning(self, message):
+        if message not in self.warnings:
+            self.warnings.append(message)
 
     def accept(self, kind, value):
         if kind == 'collection_presentation':
@@ -1371,8 +1384,7 @@ class DesktopState:
             if self.error:
                 self.analysis_interrupted = True
         elif kind == 'warning':
-            if value not in self.warnings:
-                self.warnings.append(value)
+            self.add_warning(value)
         elif kind == 'connection':
             self.connection_text = value
         elif kind == 'diagnostic':
@@ -2291,6 +2303,9 @@ class CollectionWorker:
         self._pc_startup_audit_dropped = 0
         self._pc_startup_audit_reported_drops = 0
         self.pending_history_count = 0
+        self._journal_deadline = None
+        self.capture_log_warning = ''
+        self.deferred_log_close = None
         self.last_connect_attempt = 0.0
         self.last_endpoint_check = 0.0
         self.thread = threading.Thread(target=self.run, name='ArkDPS collection')
@@ -2641,8 +2656,7 @@ class CollectionWorker:
                     data['environment'] = {'platform': latest_config.platform, 'provenance': 'not_observed'}
                 return result
 
-            with DesktopCaptureJournal(capture_dir, encoder=json_value,
-                                       warn=lambda message: self.events.put(('warning', message)),
+            with DesktopCaptureJournal(capture_dir, encoder=json_value, warn=self._warn_capture_log,
                                        header=header, debug_mode=lambda: self.debug_mode, background=True) as journal:
                 sampling_observation = last_lifecycle = None
                 preserved_read_error = None
@@ -3345,6 +3359,7 @@ class CollectionWorker:
                 finally:
                     # Session shutdown writes final audit records; keep its sink open.
                     # A transient cleanup failure gets one retry before the sink closes.
+                    journal.close_deadline = self._journal_deadline
                     flush_capture_health()
                     if not self.release():
                         self.release()
@@ -3357,9 +3372,23 @@ class CollectionWorker:
                     self.pending_history_count = len(runtime.pending_history)
                     audit('worker_stopped', {'pending_history_count': self.pending_history_count,
                         'cleanup_ok': not bool(self.cleanup_error or self.pc_cleanup_error or self.retired_errors)})
+            self.deferred_log_close = journal.deferred_close
         except Exception as exc:
             self.events.put(('worker_error', str(exc)))
             traceback.print_exc(file=sys.stderr)
+
+    def _warn_capture_log(self, message):
+        # The last write may fail after the bridge's final event drain. Retain
+        # its status separately so a backlog cannot hide it from the quit reply.
+        self.capture_log_warning = message
+        self.events.put(('warning', message))
+        if self.stop.is_set():
+            _write_diagnostic_event('capture-log', dict(code='log_incomplete', message='采集日志可能未完整保存。'))
+
+    def request_stop(self, journal_deadline):
+        with self._request_lock:
+            self._journal_deadline = journal_deadline
+            self.stop.set()
 
     def close(self, *, require_history_saved=False):
         with self._request_lock:
@@ -3377,6 +3406,40 @@ class CollectionWorker:
             errors.append(f'{self.pending_history_count} 局战绩尚未保存，更新未应用。')
         if errors:
             raise RuntimeError('；'.join(errors))
+
+
+def _close_collectors(state, worker, started, *, require_history_saved=False):
+    deadline = started + BRIDGE_JOURNAL_CLOSE_SECONDS
+    # Let the collection thread close its session and journal while the
+    # independent FPS producer stops. Each writer keeps ownership of its file.
+    request_stop = getattr(worker, 'request_stop', None)
+    if request_stop is not None:
+        request_stop(deadline)
+    try:
+        state.close_game_fps(journal_deadline=deadline)
+    finally:
+        if worker and require_history_saved:
+            worker.close(require_history_saved=True)
+        elif worker:
+            worker.close()
+
+    incomplete = []
+    for name, warning in (('captures', getattr(worker, 'capture_log_warning', '')),
+                          ('fps', state.game_fps_log_error)):
+        if warning:
+            incomplete.append(name)
+            # Shutdown belongs to the whole process, even before source binding.
+            state.add_warning(('帧率记录 · ' if name == 'fps' else '') + warning)
+    return dict(incomplete_logs=incomplete) if incomplete else None
+
+
+def _finish_deferred_logs(state, worker):
+    deadline = time.perf_counter() + BRIDGE_JOURNAL_EXIT_SECONDS
+    for name, owner in (('fps', state), ('captures', worker)):
+        finish = getattr(owner, 'deferred_log_close', None)
+        if finish is not None:
+            owner.deferred_log_close = None
+            _write_diagnostic_event('journal-close', dict(source=name, status=finish(deadline)))
 
 
 def _drain_worker_events(worker, state):
@@ -3517,12 +3580,8 @@ def serve(input_stream, output, state, worker=None, *, internal_capture=False):
                 require_history_saved = cmd.get('require_history_saved', False)
                 if type(require_history_saved) is not bool:
                     raise ValueError('require_history_saved 必须是布尔值')
-                state.close_game_fps()
-                if worker and require_history_saved:
-                    worker.close(require_history_saved=True)
-                elif worker:
-                    worker.close()
-                result, kind, quit_requested = None, 'bye', True
+                result = _close_collectors(state, worker, started, require_history_saved=require_history_saved)
+                kind, quit_requested = 'bye', True
             elif op == 'detect':
                 if internal_capture:
                     raise ValueError('内部事件候选不连接游戏或模拟器。')
@@ -3724,14 +3783,13 @@ def main(*, native_pc_observer_factory=None):
             serve(sys.stdin, output, state, worker)
     finally:
         try:
-            state.close_game_fps()
-        finally:
             try:
-                if worker:
-                    worker.close()
+                _close_collectors(state, worker, time.perf_counter())
             finally:
-                if instance:
-                    instance.close()
+                _finish_deferred_logs(state, worker)
+        finally:
+            if instance:
+                instance.close()
 
 
 if __name__ == '__main__':

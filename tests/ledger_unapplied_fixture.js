@@ -8,7 +8,7 @@ const call = () => ({threadId: 1});
 
 function run({value = 0, hp = 60, type = 1, fault = '', owned = true, outputObserver = true,
               mixed = false, nested = false, repeats = 1, takeUnit = false,
-              cancelReason = 0, children = 0, debit = 0, friendly = false} = {}) {
+              cancelReason = 0, children = 0, debit = 0, friendly = false, grandchild = ''} = {}) {
   const {f, source, explicit, enemy, writeHp} = harness({
     main: true, hitEvidence: true, shieldExecute: fault !== 'missing_observer', outputObserver,
   });
@@ -17,9 +17,11 @@ function run({value = 0, hp = 60, type = 1, fault = '', owned = true, outputObse
   f.write(target.add(0x40), fixed(hp));
   const others = friendly ? [explicit] :
     Array.from({length: children}, (_, i) => enemy('enemy_independent', 510 + i));
+  const third = grandchild === 'other' ? enemy('enemy_independent', 600) : null;
+  if (third) f.write(third.add(0x40), fixed(71));
   for (const other of others) f.write(other.add(0x40), fixed(82));
   const held = owned && installOwnedShield(f, friendly ? [source, explicit, target] :
-    [source, explicit, target, ...others], {finishWitnesses: true});
+    [source, explicit, target, ...others, ...(third ? [third] : [])], {finishWitnesses: true});
   const apply = f.callback('ApplyModifier', f.entity), take = f.callback('OnTakeDamage', f.unitClass);
   function start(actor, kind, amount, bad = '') {
     function formula() {
@@ -56,6 +58,11 @@ function run({value = 0, hp = 60, type = 1, fault = '', owned = true, outputObse
         const child = call(), receiver = fault === 'same_subject' ? target : other;
         const different = f.modifier(actor, receiver, 0, 0, 0);
         apply.onEnter.call(child, [receiver, different]);
+        if (grandchild) {
+          const inner = call(), subject = third || target;
+          apply.onEnter.call(inner, [subject, f.modifier(actor, subject, 0, 0, 0)]);
+          apply.onLeave.call(inner);
+        }
         apply.onLeave.call(child);
       }
       if (fault === 'unit_changed') f.write(mod.add(0x30), fixed(value + 1));

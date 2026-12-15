@@ -355,6 +355,41 @@ def compare_history(audit, data):
                 unassigned=stats.get('settlement_unassigned'), native_counters=native)
 
 
+def has_native_opening(window):
+    drain = window.get('drain') or {}
+    return 'native_battle_start_events' in drain or 'native_battle_start_events_complete' in drain
+
+
+def check_ordinary_sample(row, identity, process):
+    """Bind each desktop sample to its own guarded read and the accepted opening."""
+    from event_probe import NativePcBinding, _native_pc_mark_binding_valid
+
+    sample, window = row.get('sample'), row['events']
+    if sample is None and row.get('kind') != 'sample':
+        return  # A terminal tail can consist solely of delivery evidence.
+    require(type(sample) is dict and sample.get('session') == f"{row['feed']}:{row['generation']}",
+            'sample session differs from battle')
+    require((sample.get('battle_metadata') or {}).get('platform') == 'native_pc',
+            'expected ordinary PC sample')
+    for key in ('before', 'after'):
+        if key == 'before' and key not in window:
+            continue
+        mark = window.get(key)
+        require(type(mark) is dict and _native_pc_mark_binding_valid(sample, mark),
+                f'sample disagrees with guarded {key} mark')
+        require(identity and all(NativePcBinding._same(mark.get(k), identity.get(k)) for k in IDENTITY),
+                'sample mark differs from opening')
+    birth = tuple(sample['native_window_guard']['process_instance_before'])
+    require(process is None or process == birth, 'process changed within battle')
+    drain = window.get('drain')
+    if drain is not None:
+        require(all(NativePcBinding._same(drain.get(k), identity.get(k)) for k in IDENTITY)
+                and all(k not in drain or NativePcBinding._same(drain[k], expected)
+                        for k, expected in zip(('native_process_pid', 'native_process_created_filetime'), birth)),
+                'sample drain differs from opening')
+    return birth
+
+
 class BattleSeries:
     """One ordinary PC desktop run, fresh ledger per verified opening."""
 
@@ -371,8 +406,8 @@ class BattleSeries:
         require(type(generation) is int and generation > 0, 'invalid generation')
         previous = next(reversed(self.scopes), None)
         if generation == previous:
-            require('native_battle_start_events' not in (window.get('drain') or {}),
-                    'repeated opening in generation')
+            require(not has_native_opening(window), 'repeated opening in generation')
+            check_ordinary_sample(row, self.scopes[generation].identity, self.process)
             return self.scopes[generation], row
         start = receipts.confirmed
         require(not receipts.pending and start == receipts.seen and not receipts.issues,
@@ -384,12 +419,12 @@ class BattleSeries:
                     'new battle before confirmed terminal')
         drain = window.get('drain')
         require(row.get('kind') == 'sample' and type(drain) is dict and type(window.get('after')) is dict
-                and type(row.get('sample')) is dict and row['sample'].get('session') == f"{row['feed']}:{generation}",
+                and type(row.get('sample')) is dict,
                 'missing first ordinary sample')
         boundary = verified_native_battle_start(row['sample'], drain, window['after'])
         require(boundary is not None and boundary[0]['sequence'] == start,
                 'missing or discontinuous native opening')
-        process = tuple(row['sample']['native_window_guard']['process_instance_before'])
+        process = check_ordinary_sample(row, drain, None)
         require(self.process in (None, process), 'process changed between battles')
         prefix = boundary[1]
         require(type(drain['through']) is int and type(drain['after']) is int
@@ -474,8 +509,22 @@ def audit_capture(files, history=None, *, expected_head=None, history_dir=None):
                     continue
                 require(kind != 'log_header', 'unexpected header inside part')
                 original = data
-                if series is not None and kind == 'lifecycle_observation' and 'sequence' in (data.get('events') or {}):
-                    audit, data = series.select(data, receipts)
+                if kind == 'lifecycle_observation' and 'sequence' in (data.get('events') or {}):
+                    window = data['events']
+                    try:
+                        # A retained opening has the same representation in a
+                        # single-battle journal. Keep the original for receipts.
+                        if series is None and has_native_opening(window):
+                            require(not receipts.generations, 'late native opening')
+                            series = BattleSeries()
+                        if series is not None:
+                            if history_dir is None and series.scopes:
+                                require(data['generation'] in series.scopes, 'expected one continuous scope')
+                            audit, data = series.select(data, receipts)
+                        elif (data.get('sample') or {}).get('native_window_guard') is not None:
+                            check_ordinary_sample(data, audit.identity or window.get('drain'), None)
+                    except ValueError as error:
+                        raise ValueError(f'{path.name}:{line}: {error}') from error
                 receipts.ingest(kind, original, line)
                 if kind != 'lifecycle_observation':
                     continue
@@ -494,7 +543,7 @@ def audit_capture(files, history=None, *, expected_head=None, history_dir=None):
                     require(audit.cursor == window['sequence'], 'missing drain')
         require(path.stat().st_size > 0, 'empty part')
         sources[path.name] = digest.hexdigest()
-    if series is not None:
+    if history_dir is not None:
         result = series.report(receipts, history_dir)
         return dict(result, desktop_run_id=run[0], head=run[1], sources=sources)
     result = audit.report()

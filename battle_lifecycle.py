@@ -789,7 +789,10 @@ class BattleFeed:
                 memo = {id(records): records}
         # Host classification is a projection input, outside the native mark,
         # the original event pages and their acknowledgement.
-        if kind == 'sample' and events and atomic_hp_settlement_capability(events.get('drain')) == 8:
+        # A split publication may already contain next round's first sample.
+        # Freeze its host input here, before the head becomes a reference only.
+        retained = kind == 'preparing' and 'window_pages' in ((events or {}).get('scope_successor_tail') or {})
+        if (kind == 'sample' or retained) and events and atomic_hp_settlement_capability(events.get('drain')) == 8:
             events = dict(events, enemy_rank_catalog=capture_rank_catalog())
         return BattleObservation(self.id, self.sequence, self.generation,
                                  kind, deepcopy(sample), roster, reason, deepcopy(events, memo),
@@ -2620,6 +2623,10 @@ class BattleSessions:
             try:
                 head = retained_successor_head(observation.sample, evidence) if roster_matches else None
                 if head is not None:
+                    # Only the accepted tail supplies this input. The next record
+                    # can reference it but cannot substitute a later catalog.
+                    if 'enemy_rank_catalog' in evidence:
+                        head['enemy_rank_catalog'] = evidence['enemy_rank_catalog']
                     capture.scope_successor_window['head'] = deepcopy((replace(observation, events=None), head))
             except MemoryError:
                 # An optional retained window may be much larger than the proved old tail.

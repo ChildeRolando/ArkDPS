@@ -18,11 +18,15 @@ internal sealed class BridgeLog : IAsyncDisposable
     private long skipped;
     private bool closing;
 
-    internal BridgeLog(TextWriter stream, int maxRecords = 2048, int maxChars = 1024 * 1024)
+    internal BridgeLog(TextWriter stream, string header, int maxRecords = 2048, int maxChars = 1024 * 1024,
+        Action? headerFailed = null)
     {
         this.maxRecords = maxRecords;
         this.maxChars = maxChars;
-        writer = Task.Factory.StartNew(() => Run(stream), CancellationToken.None,
+        // Reserve the first record before either of the producers can enqueue.
+        records = 1;
+        characters = header.Length;
+        writer = Task.Factory.StartNew(() => Run(stream, header, headerFailed), CancellationToken.None,
             TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
@@ -45,11 +49,62 @@ internal sealed class BridgeLog : IAsyncDisposable
         }
     }
 
-    private void Run(TextWriter stream)
+    private static void WriteHeader(TextWriter stream, string header)
+    {
+        // The bridge owns a new, empty UTF-8 file. A partial first write
+        // must be rolled back before the single retry, never appended to.
+        if (stream is not StreamWriter file || !file.BaseStream.CanSeek)
+        {
+            stream.WriteLine(header);
+            return;
+        }
+        Stream output = file.BaseStream;
+        byte[] bytes = file.Encoding.GetBytes(header + file.NewLine);
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                output.Write(bytes, 0, bytes.Length);
+                output.Flush();
+                return;
+            }
+            catch (IOException)
+            {
+                output.SetLength(0);
+                output.Position = 0;
+                if (attempt != 0) throw;
+            }
+        }
+    }
+
+    private void Run(TextWriter stream, string header, Action? headerFailed)
     {
         long missing = 0;
         try
         {
+            try
+            {
+                if (header.Length > maxChars || maxRecords < 1)
+                    throw new IOException("Bridge log header exceeds the queue limit.");
+                WriteHeader(stream, header);
+            }
+            catch (IOException)
+            {
+                lock (gate)
+                {
+                    closing = true;
+                    pending.Clear();
+                }
+                System.Diagnostics.Trace.TraceWarning("采集进程日志头写入失败，已停止此文件的记录。");
+                try { headerFailed?.Invoke(); }
+                catch (UnauthorizedAccessException) { }
+                return;
+            }
+            lock (gate)
+            {
+                characters -= header.Length;
+                records--;
+            }
             while (true)
             {
                 (string Text, long Missing) item;

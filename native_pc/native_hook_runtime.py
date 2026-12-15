@@ -8,6 +8,7 @@ import ctypes
 from datetime import datetime, timezone
 from enum import Enum
 import math
+import os
 from pathlib import Path
 import re
 from threading import Condition, Event, Thread
@@ -15,7 +16,7 @@ import time
 
 from native_pc import probe_native_pc as access
 from event_observer import ObserverStatus
-from native_pc.native_hook_source import NativeHookEventProbe, PreparedNativeHooks
+from native_pc.native_hook_source import NativeHookEventProbe, PreparedNativeHooks, default_native_staging_root
 from native_pc.windows_dll_loader import RuntimeFailure
 from native_pc.event_source import commit_startup_operation, start_runtime_watcher, cancel_startup_owner
 
@@ -124,9 +125,15 @@ class NativeHookRuntime:
     failure_states = frozenset(('failed', 'process_failed', 'cleanup_pending'))
 
     def __init__(self, game_root, *, runtime_dir, collector_root=None, api=None, admin_check=None,
-                 clock=None, prepared_factory=None, material_factory=None, build_check=None, startup_trace=None):
+                 clock=None, prepared_factory=None, material_factory=None, build_check=None, startup_trace=None,
+                 staging_root=None):
         self.game_root = Path(game_root).expanduser().resolve()
+        self._expected_exe = os.path.normcase(os.path.abspath(str(self.game_root / 'Arknights.exe')))
         self.runtime_dir = Path(runtime_dir).resolve() / 'native-hook-sessions'
+        # Birth-independent sessions are staged on a local fast volume before
+        # arming; the legacy runtime_dir remains accepted for API compatibility.
+        self.staging_root = (Path(staging_root).expanduser().resolve() if staging_root is not None
+                             else default_native_staging_root())
         self.collector_root = Path(collector_root).resolve() if collector_root else Path(__file__).resolve().parents[1]
         self.api = api
         self.admin_check = admin_check or (lambda: bool(ctypes.windll.shell32.IsUserAnAdmin()))
@@ -145,6 +152,7 @@ class NativeHookRuntime:
         self._ready_generation = 0
         self._last_preparation = None
         self._material = None
+        self._prestaged = None
         self._material_ready = False
         self._material_generation = 0
         self._material_preflight_seconds = None
@@ -269,6 +277,14 @@ class NativeHookRuntime:
                 result.append(None)
         return tuple(result)
 
+    def _same_game_image(self, path):
+        try:
+            if os.path.normcase(os.path.abspath(str(path))) == self._expected_exe:
+                return True
+        except (TypeError, ValueError):
+            return False
+        return access.same_path(path, self.game_root / 'Arknights.exe')
+
     def _preflight(self):
         self._check_cancelled()
         with self._condition:
@@ -299,24 +315,57 @@ class NativeHookRuntime:
             raise RuntimeFailure('native_material_not_ready', 'ArkPie 组件完整预校验未返回有效物料')
         if self._files() != before:
             raise RuntimeFailure('native_build_changed', 'PC 客户端文件在组件预校验期间变化')
-        api = self.api or access.WindowsApi()
-        self._check_cancelled()
-        with self._condition:
+        prestage_factory = getattr(self.prepared_factory, 'prestage', None)
+        prestaged = None
+        if callable(prestage_factory):
+            prestaged = prestage_factory(self.game_root, root=self.collector_root,
+                runtime_dir=self.runtime_dir, staging_root=self.staging_root,
+                material=material, source_build=source_build)
+            if prestaged is not None and self._files() != before:
+                try:
+                    prestaged.close()
+                finally:
+                    raise RuntimeFailure('native_build_changed', 'PC 客户端文件在组件预校验期间变化')
+        replaced = None
+        committed = False
+        try:
+            api = self.api or access.WindowsApi()
             self._check_cancelled()
-            if self._retry_requested:
-                return False  # A newer explicit request superseded this result.
-            armed = self.clock.time_ns() // 100 + FILETIME_EPOCH
-            self._build_signature, self.api = before, api
-            self._source_build = source_build
-            self._material = material
-            self._material_ready = True
-            self._material_generation += 1
-            # No process born during the potentially slow file validation is
-            # new enough. Publish this fence only after the frozen bytes exist.
-            self._armed = armed
-            self._watch_generation += 1
-            self._condition.notify_all()
-        return True
+            with self._condition:
+                self._check_cancelled()
+                if self._retry_requested:
+                    return False  # A newer explicit request superseded this result.
+                armed = self.clock.time_ns() // 100 + FILETIME_EPOCH
+                self._build_signature, self.api = before, api
+                self._source_build = source_build
+                self._material = material
+                replaced = self._prestaged
+                self._prestaged = prestaged
+                committed = True
+                self._material_ready = True
+                self._material_generation += 1
+                # No process born during the potentially slow file validation,
+                # material validation or local session staging is new enough.
+                # Publish this fence only after the frozen bytes and staged DLL
+                # already exist on the local fast volume.
+                self._armed = armed
+                self._watch_generation += 1
+                self._condition.notify_all()
+            return True
+        finally:
+            pending = []
+            if not committed and prestaged is not None:
+                pending.append(prestaged)
+            if committed and replaced is not None and replaced is not prestaged:
+                pending.append(replaced)
+            errors = []
+            for item in pending:
+                try:
+                    item.close()
+                except Exception as error:
+                    errors.append(error)
+            if errors:
+                raise errors[0]
 
     def _instances(self):
         matches = []
@@ -326,7 +375,7 @@ class NativeHookRuntime:
             try:
                 handle = self.api.open_process(pid, access.PROCESS_QUERY_LIMITED_INFORMATION)
                 if (self.api.exit_code(handle) == access.STILL_ACTIVE
-                        and access.same_path(self.api.image_path(handle), self.game_root / 'Arknights.exe')):
+                        and self._same_game_image(self.api.image_path(handle))):
                     created = self.api.process_times(handle)[0]
                     if type(pid) is not int or type(created) is not int or pid <= 0 or created <= 0:
                         raise RuntimeFailure('process_identity_invalid', 'PC 进程实例无效')
@@ -358,7 +407,7 @@ class NativeHookRuntime:
             if type(exit_code) is not int or not 0 <= exit_code <= 0xffffffff:
                 raise RuntimeFailure('process_query_pending', '尚不能核验旧 PC 进程退出状态，保留所有权')
             return (exit_code == access.STILL_ACTIVE
-                    and access.same_path(self.api.image_path(handle), self.game_root / 'Arknights.exe'))
+                    and self._same_game_image(self.api.image_path(handle)))
         except access.ApiFailure as error:
             if error.code == 87:
                 return False
@@ -466,8 +515,10 @@ class NativeHookRuntime:
                 raise RuntimeFailure('native_material_not_ready', 'ArkPie 组件完整预校验尚未就绪')
             self._attempted.add(birth)
             self._lease = dict(pid=birth[0], created=birth[1], source_build=self._source_build)
-            candidate = self.prepared_factory(self.game_root, root=self.collector_root, runtime_dir=self.runtime_dir,
-                                              material=self._material)
+            options = dict(root=self.collector_root, runtime_dir=self.runtime_dir, material=self._material)
+            if self._prestaged is not None:
+                options['prestaged'] = self._prestaged
+            candidate = self.prepared_factory(self.game_root, **options)
             self._prepared = candidate  # Publish ownership before any mutation-capable call.
             candidate.cancelled, candidate.commit = self._cancel.is_set, self._commit
             self._state(RuntimeState.LOADING)
@@ -626,6 +677,13 @@ class NativeHookRuntime:
                 if self._thread.is_alive():
                     raise RuntimeFailure('cleanup_pending', '原生预加载监视器仍在清理')
             self._discard_unclaimed()
+            with self._condition:
+                prestaged = self._prestaged
+            if prestaged is not None:
+                prestaged.close()
+                with self._condition:
+                    if self._prestaged is prestaged:
+                        self._prestaged = None
         except Exception as error:
             self._state(RuntimeState.CLEANUP_PENDING, 'cleanup_pending', str(error))
             self._trace_startup('native_prepare_closed', preparation=self._last_preparation, error=error, cleanup_ok=False)
@@ -633,6 +691,7 @@ class NativeHookRuntime:
         self._state(RuntimeState.CLOSED)
         with self._condition:
             self._material, self._material_ready = None, False
+            self._prestaged = None
         self._trace_startup('native_prepare_closed', preparation=self._last_preparation, cleanup_ok=True)
 
 

@@ -37,6 +37,9 @@ internal static class BridgeStartupTests
                          kind={'hello':'hello', 'snapshot':'snapshot', 'quit':'bye'}.get(op, 'state'),
                          result=dict(transport='stdio-jsonl'),
                          state=dict(history=[], marker='synthetic startup'))
+            if mode == 'log_timeout' and op == 'quit':
+                assert command.get('require_history_saved') is True
+                reply['result'] = dict(incomplete_logs=['captures', 'fps'])
             print(json.dumps(reply), flush=True)
             if op == 'quit':
                 break
@@ -138,6 +141,15 @@ internal static class BridgeStartupTests
         await recovered.DisposeAsync().ConfigureAwait(false);
         BridgeField.SetValue(window, null);
         Console.WriteLine($"BRIDGE_STARTUP_DELAYED initial+recovery accepted after {clock.Elapsed.TotalSeconds:F2}s");
+
+        var incomplete = Fixture(directory, "exit-incomplete", "log_timeout");
+        var updater = new BridgeClient(incomplete.Root, App.Python, incomplete.Arguments);
+        try { await updater.ConnectAsync().ConfigureAwait(false); }
+        finally { await updater.DisposeForUpdateAsync().ConfigureAwait(false); }
+        string exitLog = File.ReadAllText(updater.LogPath);
+        Check("a quit with unconfirmed diagnostic writes preserves cleanup acknowledgement and a durable warning",
+            exitLog.Contains("event=diagnostic_logs_incomplete", StringComparison.Ordinal) &&
+            exitLog.Contains("event=exited code=0", StringComparison.Ordinal));
 
         var hanging = Fixture(directory, "hello-override", "hang_hello");
         await using (var client = new BridgeClient(hanging.Root, App.Python, hanging.Arguments))

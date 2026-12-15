@@ -33,6 +33,8 @@ const configs = {
   invalid_cancel: {takeUnit:true,value:36,cancelReason:-1},
   fractional: {takeUnit:true,value:8.375 + 2**-32,hp:31.25,friendly:true},
   limited: {takeUnit:true,value:47,debit:16,hp:17}, crossed: {takeUnit:true,value:31,children:1,fault:'same_subject'},
+  indirect_same: {takeUnit:true,value:29,children:1,grandchild:'root'},
+  indirect_other: {takeUnit:true,value:29,children:1,grandchild:'other'},
   uncertain: {takeUnit:true,value:31,children:1,fault:'delta_return'},
 };
 for(const fault of ['dirty_entry','dirty_return','delta_entry','delta_return','writer','hidden_debit',
@@ -134,6 +136,40 @@ def test_actual_debit_retains_the_full_offer_even_after_healing_or_an_hp_floor(r
     hp, parts = resolve(reports[key])
     assert hp == {1: loss} and parts[1].nominal == amount and parts[1].terminal == 'alive'
     assert parts[1].mitigation == (80, amount) and parts[1].shield == 0
+
+
+def test_indirect_return_to_original_target_retains_hit_and_other_targets_stay_independent(reports):
+    for case, uid, expected_hits in [('indirect_same', '501', 1), ('indirect_other', '600', 0)]:
+        report = reports[case]
+        body, = bodies(report)
+        assert [(n['parent_frame_id'], n['target_uid']) for n in body['frames']] == [
+            (0, '501'), (1, '510'), (2, uid)]
+        hp, decisions = resolve(report)
+        assert hp == {1: 0}
+        if expected_hits:
+            assert decisions[1].nominal is decisions[1].mitigation is None
+            assert report['mark']['ledger_coverage']['gaps']['nominal.nested_activity'] == 1
+        else:
+            assert decisions[1].formula_bits == 29 << 32
+            assert fact(report)['unapplied']['child_calls'] == 1
+        _, observer, capture, _ = ordinary(report, 'native_pc', capability=8)
+        stats = capture.sample()
+        assert sum((r.get('settled_damage') or {}).get('observed_hits', 0)
+                   for r in stats['rows'].values()) == expected_hits
+        assert stats.get('unapplied_modifiers', 0) == 1 - expected_hits
+        assert observer.acknowledged == 2
+
+
+def test_stationary_receipt_contradicted_by_grandchild_rejected_before_ack(reports):
+    report = deepcopy(reports['indirect_same'])
+    bodies(report)[0]['components'][0] = deepcopy(fact(reports['indirect_other']))
+    with pytest.raises(ValueError, match='invalid stationary Unit scope'):
+        resolve(report)
+    _, observer, capture, _ = ordinary(report, 'native_pc', capability=8)
+    with pytest.raises(StreamGap):
+        capture.sample()
+    assert not capture.adapter.statistics.settled
+    assert capture.adapter.event_stream.sequence == observer.acknowledged == 0
 
 
 def test_old_paid_and_unapplied_receipts_stay_replayable_but_new_payment_needs_a_resource(reports):

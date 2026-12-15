@@ -25,6 +25,7 @@ from metrics import (timed, diagnostic_enabled, sanitize_native_async_capture, N
 import re
 import secrets
 from threading import Lock
+import tempfile
 import time
 
 from connection import VersionStatus
@@ -790,21 +791,224 @@ def prepare_native_hook_material(root):
         tuple(sorted(provenance)))
 
 
+def default_native_staging_root():
+    """Return the local fast-volume directory for birth-independent staging.
+
+    The collector runtime directory can live on a slow or busy volume (for
+    example the E: SATA disk used by dev.53 packages). Creating a session
+    directory and copying the DLL there only after process birth delayed the
+    remote LoadLibraryW until the game had already initialized. Stage on the
+    user's local volume before arming instead. Resolve before the game starts;
+    this is never called from the post-birth hot path.
+    """
+    base = os.environ.get('LOCALAPPDATA') or tempfile.gettempdir()
+    return (Path(base).expanduser() / 'ArkDPS' / 'native-hook-sessions').resolve()
+
+
+@dataclass(frozen=True)
+class _NativeHookSession:
+    folder: Path
+    staged: Path
+    nonce: str
+    token: str
+
+
+class PrestagedNativeHooks:
+    """Validated, birth-independent session material prepared before arming.
+
+    A preflight creates the first nonce directory and writes the immutable DLL
+    once on a local fast volume. Each process birth then acquires a session:
+    the first uses the pre-created directory; later births for the same frozen
+    material create a fresh nonce directory with a hard link (or copy fallback)
+    so the 5.3 MiB DLL is never rewritten on the post-birth hot path. Only the
+    birth-bound JSON configuration is written after process birth.
+    """
+
+    def __init__(self, *, game_root, root, runtime_dir, staging_root, material, source_build,
+                 source, source_json, image_sha256, folder, staged, nonce, token, expected_exe):
+        self.game_root = game_root
+        self.root = root
+        self.runtime_dir = runtime_dir
+        self.staging_root = staging_root
+        self.material = material
+        self.source_build = source_build
+        self.source = source
+        self.source_json = source_json
+        self.image_sha256 = image_sha256
+        self.folder = folder
+        self.staged = staged
+        self.nonce = nonce
+        self.token = token
+        self.expected_exe = expected_exe
+        self._lock = Lock()
+        self._first_available = True
+        self._used = False
+        self._closed = False
+
+    def _effective_environment(self):
+        return self.material.effective_env
+
+    def config_bytes(self, pipe, token, process_instance):
+        """Serialize the birth-bound config without re-encoding the large source."""
+        prefix = ('{"pipe": ' + json.dumps(pipe, ensure_ascii=False, allow_nan=False)
+                  + ', "token": ' + json.dumps(token, ensure_ascii=False, allow_nan=False)
+                  + ', "process_instance": ' + json.dumps(list(process_instance),
+                      ensure_ascii=False, allow_nan=False)
+                  + ', "source": ').encode('utf-8')
+        return prefix + self.source_json + b'}'
+
+    def acquire(self):
+        with self._lock:
+            if self._closed:
+                raise RuntimeError('原生预留会话已关闭')
+            if self._first_available:
+                self._first_available = False
+                self._used = True
+                return _NativeHookSession(self.folder, self.staged, self.nonce, self.token)
+            nonce, token = secrets.token_hex(16), secrets.token_hex(32)
+            folder = self.staging_root / nonce
+            folder.mkdir(parents=True, exist_ok=False)
+            staged = folder / DLL_NAME
+            try:
+                try:
+                    os.link(self.staged, staged)
+                except OSError:
+                    staged.write_bytes(self.material.image)
+            except BaseException:
+                try:
+                    staged.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
+                raise
+            self._used = True
+            return _NativeHookSession(folder, staged, nonce, token)
+
+    def close(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            if self._used:
+                # Leave attempted session files as evidence, matching the
+                # existing ownership cleanup contract. Only the JSON config is
+                # removed by the preparation/observer owner.
+                return
+            errors = {}
+            try:
+                self.staged.unlink(missing_ok=True)
+            except Exception as exc:
+                errors['staged'] = str(exc)
+            if 'staged' not in errors:
+                try:
+                    self.folder.rmdir()
+                except Exception as exc:
+                    errors['folder'] = str(exc)
+            if errors:
+                raise RuntimeError('; '.join(f'{key}: {value}' for key, value in errors.items()))
+
+
 class PreparedNativeHooks:
     """Own an ordinary early DLL load, without connecting or evaluating JS.
 
     The native server waits at most 120 seconds for its first connection. A
     preparation belongs to exactly one process birth and is never resubmitted.
+    When created by NativeHookRuntime, all heavy validation and staging happen
+    in prestage() during preflight before arming; prepare() after process birth
+    only verifies cheap identity facts, writes the small birth-bound config on
+    the local staging volume, and issues the remote load.
     """
 
     valid_seconds = 120.0
 
-    def __init__(self, game_root, *, root=None, runtime_dir=None, loader_factory=WindowsDllLoader, material=None):
-        self.game_root = Path(game_root).expanduser().resolve()
-        self.root = Path(root).resolve() if root else Path(__file__).resolve().parents[1]
-        self.runtime_dir = Path(runtime_dir) if runtime_dir else self.root / 'runtime/native-pc/native-hook-sessions'
+    @classmethod
+    def prestage(cls, game_root, *, root=None, runtime_dir=None, staging_root=None,
+                 material=None, source_build=None):
+        """Create and validate all birth-independent session material.
+
+        Must run before arming the process watch. This function performs the
+        game-build-independent material validation, session directory creation,
+        and immutable DLL write that previously ran after process birth.
+        """
+        game_root = Path(game_root).expanduser().resolve()
+        root_path = Path(root) if root else Path(__file__).resolve().parents[1]
+        if source_build is None:
+            build, _ = access.verify_build(game_root)
+            if build.get('known_build') is not True or build.get('amd64') is not True:
+                raise RuntimeError('预加载需要已适配且指纹匹配的 Windows x64 PC 客户端')
+            source_build = build.get('source_build')
+        if type(source_build) is not str or source_build not in access.KNOWN_BUILDS:
+            raise RuntimeError('预加载需要已适配且指纹匹配的 Windows x64 PC 客户端')
+        root_path = root_path.resolve()
+        if material is None:
+            material = prepare_native_hook_material(root_path)
+        if (type(material) is not NativeHookMaterial or material.root != root_path
+                or type(material.effective_env) is not tuple or len(material.effective_env) != 3
+                or any(type(value) is not bool for value in material.effective_env)
+                or material.effective_env != _effective_native_environment()
+                or type(material.image) is not bytes or type(material.source) is not str
+                or type(material.assembled) is not AssembledProbeSource
+                or sha256(material.image).hexdigest() != material.image_sha256):
+            raise RuntimeError('原生已校验载荷类型、源码目录、环境或字节摘要不匹配')
+        source = native_pc_event_source(material.source, source_build)
+        runtime_path = (Path(runtime_dir) if runtime_dir
+                        else root_path / 'runtime/native-pc/native-hook-sessions')
+        base = (Path(staging_root).expanduser().resolve() if staging_root is not None
+                else default_native_staging_root())
+        base.mkdir(parents=True, exist_ok=True)
+        nonce, token = secrets.token_hex(16), secrets.token_hex(32)
+        folder = base / nonce
+        folder.mkdir(parents=True, exist_ok=False)
+        staged = folder / DLL_NAME
+        try:
+            staged.write_bytes(material.image)
+        except BaseException:
+            try:
+                staged.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+            raise
+        source_json = json.dumps(source, ensure_ascii=False, allow_nan=False).encode('utf-8')
+        expected_exe = os.path.normcase(os.path.abspath(str(game_root / 'Arknights.exe')))
+        return PrestagedNativeHooks(game_root=game_root, root=root_path, runtime_dir=runtime_path,
+            staging_root=base, material=material, source_build=source_build, source=source,
+            source_json=source_json, image_sha256=material.image_sha256, folder=folder, staged=staged,
+            nonce=nonce, token=token, expected_exe=expected_exe)
+
+    def __init__(self, game_root, *, root=None, runtime_dir=None, loader_factory=WindowsDllLoader,
+                 material=None, prestaged=None):
+        if prestaged is not None:
+            if type(prestaged) is not PrestagedNativeHooks:
+                raise TypeError('预加载需要原生预留会话')
+            if Path(game_root).expanduser() != prestaged.game_root:
+                raise RuntimeError('原生预留会话与游戏目录不匹配')
+            if root is not None and Path(root) != prestaged.root:
+                raise RuntimeError('原生预留会话与源码目录不匹配')
+            if runtime_dir is not None and Path(runtime_dir) != prestaged.runtime_dir:
+                raise RuntimeError('原生预留会话与运行时目录不匹配')
+            if material is not None and material is not prestaged.material:
+                raise RuntimeError('原生预留会话与已校验物料不匹配')
+            self.game_root = prestaged.game_root
+            self.root = prestaged.root
+            self.runtime_dir = prestaged.runtime_dir
+            self.material = prestaged.material
+            self._expected_exe = prestaged.expected_exe
+            self._expected_game = os.path.normcase(os.path.abspath(str(prestaged.game_root)))
+        else:
+            self.game_root = Path(game_root).expanduser().resolve()
+            self.root = Path(root).resolve() if root else Path(__file__).resolve().parents[1]
+            self.runtime_dir = Path(runtime_dir) if runtime_dir else self.root / 'runtime/native-pc/native-hook-sessions'
+            self.material = material
+            self._expected_exe = self._expected_game = None
+        self._prestaged = prestaged
         self.loader_factory = loader_factory
-        self.material = material
         self.process_instance = None
         self.prepared_at = self.expires_at = self.prepared_wall_time = None
         self.claimed = False
@@ -819,12 +1023,29 @@ class PreparedNativeHooks:
         self._assembled = self._source = self._pipe_name = self._token = None
         self._image_sha256 = self._config_sha256 = None
 
+    def _same_game_image(self, image):
+        if self._expected_exe is not None:
+            # Fast lexical comparison avoids opening the running executable on
+            # the game volume after birth. Fall back to canonical resolution
+            # for a symlinked launch path so the old identity contract holds.
+            if os.path.normcase(os.path.abspath(str(image))) == self._expected_exe:
+                return True
+            return access.same_path(image, self.game_root / 'Arknights.exe')
+        return access.same_path(image, self.game_root / 'Arknights.exe')
+
+    def _same_selected_root(self, selected_root):
+        if self._expected_game is not None:
+            if os.path.normcase(os.path.abspath(str(selected_root))) == self._expected_game:
+                return True
+            return access.same_path(selected_root, self.game_root)
+        return access.same_path(selected_root, self.game_root)
+
     def _identity(self):
         loader = self._loader
         if (loader.created_filetime != self.process_instance[1]
                 or loader.api.process_times(loader.handle)[0] != self.process_instance[1]
                 or loader.api.exit_code(loader.handle) != 259
-                or not access.same_path(loader.api.image_path(loader.handle), self.game_root / 'Arknights.exe')):
+                or not self._same_game_image(loader.api.image_path(loader.handle))):
             raise RuntimeError('预加载目标进程实例或游戏路径已变化')
 
     def prepare(self, process_instance):
@@ -838,42 +1059,79 @@ class PreparedNativeHooks:
             self.process_instance = tuple(process_instance)
             if self.cancelled():
                 raise InterruptedError('原生组件预加载已取消')
-            build, _ = access.verify_build(self.game_root)
-            source_build = build.get('source_build')
-            if (build.get('known_build') is not True or build.get('amd64') is not True
-                    or type(source_build) is not str or source_build not in access.KNOWN_BUILDS):
-                raise RuntimeError('预加载需要已适配且指纹匹配的 Windows x64 PC 客户端')
-            self.source_build = source_build
-            material = self.material
-            if material is None:
-                material = prepare_native_hook_material(self.root)
-            if (type(material) is not NativeHookMaterial or material.root != self.root
-                    or type(material.effective_env) is not tuple or len(material.effective_env) != 3
-                    or any(type(value) is not bool for value in material.effective_env)
-                    or material.effective_env != _effective_native_environment()
-                    or type(material.image) is not bytes or type(material.source) is not str
-                    or type(material.assembled) is not AssembledProbeSource
-                    or sha256(material.image).hexdigest() != material.image_sha256):
-                raise RuntimeError('原生已校验载荷类型、源码目录、环境或字节摘要不匹配')
-            self.material = material
-            image, self._image_sha256 = material.image, material.image_sha256
-            self._assembled = material.assembled
-            self._source = native_pc_event_source(material.source, source_build)
+            prestaged = self._prestaged
+            if prestaged is not None:
+                # All build verification, material hashing, session directory
+                # creation and immutable DLL writes happened before arming.
+                if prestaged._closed:
+                    raise RuntimeError('原生预留会话已关闭')
+                if prestaged._effective_environment() != _effective_native_environment():
+                    raise RuntimeError('原生已校验载荷环境或字节摘要不匹配')
+                material = self.material
+                if material is not prestaged.material:
+                    raise RuntimeError('原生预留会话与已校验物料不匹配')
+                source_build = prestaged.source_build
+                if type(source_build) is not str or source_build not in access.KNOWN_BUILDS:
+                    raise RuntimeError('预加载需要已适配且指纹匹配的 Windows x64 PC 客户端')
+                if (type(material) is not NativeHookMaterial or material.root != self.root
+                        or type(material.effective_env) is not tuple or len(material.effective_env) != 3
+                        or any(type(value) is not bool for value in material.effective_env)
+                        or material.effective_env != _effective_native_environment()
+                        or type(material.image) is not bytes or type(material.source) is not str
+                        or type(material.assembled) is not AssembledProbeSource
+                        or material.image_sha256 != prestaged.image_sha256):
+                    raise RuntimeError('原生已校验载荷类型、源码目录、环境或字节摘要不匹配')
+                self.source_build = source_build
+                image, self._image_sha256 = material.image, prestaged.image_sha256
+                self._assembled = material.assembled
+                self._source = prestaged.source
+                if native_pc_event_source(material.source, source_build) != self._source:
+                    raise RuntimeError('原生预留会话的探针源码已变化')
+            else:
+                build, _ = access.verify_build(self.game_root)
+                source_build = build.get('source_build')
+                if (build.get('known_build') is not True or build.get('amd64') is not True
+                        or type(source_build) is not str or source_build not in access.KNOWN_BUILDS):
+                    raise RuntimeError('预加载需要已适配且指纹匹配的 Windows x64 PC 客户端')
+                self.source_build = source_build
+                material = self.material
+                if material is None:
+                    material = prepare_native_hook_material(self.root)
+                if (type(material) is not NativeHookMaterial or material.root != self.root
+                        or type(material.effective_env) is not tuple or len(material.effective_env) != 3
+                        or any(type(value) is not bool for value in material.effective_env)
+                        or material.effective_env != _effective_native_environment()
+                        or type(material.image) is not bytes or type(material.source) is not str
+                        or type(material.assembled) is not AssembledProbeSource
+                        or sha256(material.image).hexdigest() != material.image_sha256):
+                    raise RuntimeError('原生已校验载荷类型、源码目录、环境或字节摘要不匹配')
+                self.material = material
+                image, self._image_sha256 = material.image, material.image_sha256
+                self._assembled = material.assembled
+                self._source = native_pc_event_source(material.source, source_build)
             self._loader = self.loader_factory(self.process_instance[0])
             self._identity()
             self._loader.cancelled = lambda: self.cancelled()
             self._loader.commit = lambda operation: self.commit(operation)
             self._loader.before_mutation = self._identity
-            nonce, self._token = secrets.token_hex(16), secrets.token_hex(32)
-            folder = self.runtime_dir / nonce
-            folder.mkdir(parents=True, exist_ok=False)
-            self._staged = folder / DLL_NAME
-            self._staged.write_bytes(image)
+            if prestaged is not None:
+                session = prestaged.acquire()
+                nonce, self._token = session.nonce, session.token
+                self._staged = session.staged
+            else:
+                nonce, self._token = secrets.token_hex(16), secrets.token_hex(32)
+                folder = self.runtime_dir / nonce
+                folder.mkdir(parents=True, exist_ok=False)
+                self._staged = folder / DLL_NAME
+                self._staged.write_bytes(image)
             self._pipe_name = rf'\\.\pipe\ArkDPS.NativeEvents.{self.process_instance[0]}-{nonce}'
             self._config = self._staged.with_suffix('.json')
-            raw = json.dumps(dict(pipe=self._pipe_name, token=self._token,
-                                 process_instance=list(self.process_instance), source=self._source),
-                             ensure_ascii=False, allow_nan=False).encode('utf-8')
+            if prestaged is not None:
+                raw = prestaged.config_bytes(self._pipe_name, self._token, self.process_instance)
+            else:
+                raw = json.dumps(dict(pipe=self._pipe_name, token=self._token,
+                                     process_instance=list(self.process_instance), source=self._source),
+                                 ensure_ascii=False, allow_nan=False).encode('utf-8')
             with self._config.open('xb') as stream:
                 stream.write(raw)
             self._config_sha256 = sha256(raw).hexdigest()
@@ -903,7 +1161,7 @@ class PreparedNativeHooks:
             if selected_root is None:
                 selected_root = getattr(probe.collector.diagnostics, 'native_game_root', None)
             if (tuple(process.process_instance) != self.process_instance or process.pid != self.process_instance[0]
-                    or selected_root is None or not access.same_path(selected_root, self.game_root)
+                    or selected_root is None or not self._same_selected_root(selected_root)
                     or probe.root.resolve() != self.root
                     or probe.collector.diagnostics.version_actual != self.source_build):
                 raise RuntimeError('原生预加载与采集器进程实例、游戏路径、源码目录或客户端版本不匹配')

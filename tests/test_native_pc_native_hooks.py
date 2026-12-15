@@ -762,6 +762,7 @@ def prepared_setup(tmp_path, monkeypatch, setup_probe):
     def prepare(**options):
         return module.PreparedNativeHooks(game_root, root=source_root, runtime_dir=tmp_path / 'early',
                                           loader_factory=EarlyLoader, **options)
+    prepare.source_root, prepare.game_root = source_root, game_root
 
     def probe(prepared, **options):
         selected = collector(**options)
@@ -1264,3 +1265,80 @@ def test_numeric_sampling_failure_context_is_strict_and_keeps_original_exception
         assert data['replay_ticket'] == 2**64 - 1
         assert data['replay_field_id'] == -1
         assert data['replay_reason_codes'] == '0.31'
+
+
+def test_prestaged_preparation_skips_post_birth_build_and_staging_writes(prepared_setup, tmp_path, monkeypatch):
+    prepare, make_probe, state, loaders, pipes = prepared_setup
+    source_root, game_root = prepare.source_root, prepare.game_root
+    material = module.prepare_native_hook_material(source_root)
+    staging_root = tmp_path / 'fast-staging'
+    prestaged = module.PreparedNativeHooks.prestage(game_root, root=source_root,
+        runtime_dir=tmp_path / 'early', staging_root=staging_root, material=material,
+        source_build=module.access.BUILD_ID)
+    assert prestaged.folder.parent == staging_root.resolve()
+    assert prestaged.staged.read_bytes() == material.image
+    assert prestaged.nonce == prestaged.folder.name and len(prestaged.nonce) == 32
+
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError('post-birth work repeated in the early-load hot path')
+
+    monkeypatch.setattr(module.access, 'verify_build', forbidden)
+    monkeypatch.setattr(module.access, 'same_path', forbidden)
+    monkeypatch.setattr(Path, 'mkdir', forbidden)
+    monkeypatch.setattr(Path, 'write_bytes', forbidden)
+    prepared = prepare(prestaged=prestaged).prepare((42, 100))
+    assert len(loaders) == 1 and loaders[0].loaded and not pipes
+    assert prepared._staged == prestaged.staged and prepared._config.parent == prestaged.folder
+    assert prepared._config.exists() and prepared._pipe_name.endswith(prestaged.nonce)
+    config = loaders[0].config
+    assert config['process_instance'] == [42, 100]
+    assert config['source'] == module.native_pc_event_source(material.source, module.access.BUILD_ID)
+    expected_raw = json.dumps(dict(pipe=prepared._pipe_name, token=prepared._token,
+        process_instance=[42, 100], source=prepared._source),
+        ensure_ascii=False, allow_nan=False).encode('utf-8')
+    assert prepared._config.read_bytes() == expected_raw
+    assert prepared.source_build == module.access.BUILD_ID
+    probe = make_probe(prepared)
+    probe.start()
+    assert prepared.claimed and pipes[0].calls[0][0] == 'initialize'
+    probe.stop()
+    prepared.close()
+    assert loaders[0].closed and pipes[0].closed
+
+
+def test_prestaged_later_birth_gets_fresh_nonce_without_rewriting_image(prepared_setup, tmp_path, monkeypatch):
+    prepare, _, _, _, _ = prepared_setup
+    material = module.prepare_native_hook_material(prepare.source_root)
+    prestaged = module.PreparedNativeHooks.prestage(prepare.game_root, root=prepare.source_root,
+        runtime_dir=tmp_path / 'early', staging_root=tmp_path / 'fast-staging', material=material,
+        source_build=module.BUILD_ID)
+    first = prestaged.acquire()
+    assert first.folder == prestaged.folder and first.staged == prestaged.staged
+    original = Path.write_bytes
+
+    def forbid_copy(self, data):
+        raise AssertionError('subsequent birth rewrote the immutable DLL')
+
+    monkeypatch.setattr(Path, 'write_bytes', forbid_copy)
+    second = prestaged.acquire()
+    assert second.folder != first.folder and second.nonce != first.nonce
+    assert second.folder.name == second.nonce and second.staged.parent == second.folder
+    assert second.staged.read_bytes() == material.image
+    assert first.token != second.token
+    monkeypatch.setattr(Path, 'write_bytes', original)
+
+
+def test_prestaged_preparation_rejects_swapped_material_and_environment_change(prepared_setup, tmp_path, monkeypatch):
+    prepare, _, _, loaders, _ = prepared_setup
+    material = module.prepare_native_hook_material(prepare.source_root)
+    prestaged = module.PreparedNativeHooks.prestage(prepare.game_root, root=prepare.source_root,
+        runtime_dir=tmp_path / 'early', staging_root=tmp_path / 'fast-staging', material=material,
+        source_build=module.access.BUILD_ID)
+    with pytest.raises(RuntimeError, match='物料'):
+        module.PreparedNativeHooks(prepare.game_root, root=prepare.source_root,
+            runtime_dir=tmp_path / 'early', loader_factory=lambda pid: None, material=object(), prestaged=prestaged)
+    monkeypatch.setenv('ARKDPS_TRACE_HP_CONTEXT', '1')
+    prepared = module.PreparedNativeHooks(prepare.game_root, root=prepare.source_root,
+        runtime_dir=tmp_path / 'early', loader_factory=lambda pid: None, prestaged=prestaged)
+    with pytest.raises(RuntimeError, match='环境'):
+        prepared.prepare((42, 100))

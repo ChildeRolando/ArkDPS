@@ -58,7 +58,7 @@ def _verify_formula_identity(match, fact, node, target):
              and match['damage_type'] == node['damage_type'], 'invalid formula match component')
 
 
-def _unapplied_modifier(fact, node, target, hp, motion, children):
+def _unapplied_modifier(fact, node, target, hp, motion, dependents):
     """Bind an unspent offer to the original's empty span, not its net HP."""
     from atomic_hp import MAX_SAFE, _integer, _require
 
@@ -82,6 +82,7 @@ def _unapplied_modifier(fact, node, target, hp, motion, children):
              and match['formula_bits'] == match['entry_bits'] == match['return_bits'],
              'changed unapplied formula')
     owner = fact['frame_id']
+    children = dependents.get(owner, ())
     _require(target['verified'] and hp == 0 and owner in motion.stationary
              and node['source'] and node['hp_span'][0] == node['hp_span'][1]
              and fact['entry_sequence'] + 1 == fact['exit_sequence']
@@ -92,10 +93,17 @@ def _unapplied_modifier(fact, node, target, hp, motion, children):
         _require(0 < bits <= MAX_SAFE and 0 <= proof['cancel_reason'] < 2**31
                  and _integer(proof['unit_return_at'], zero=True)
                  and proof['unit_return_at'] == node['hp_span'][0]
-                 and _integer(proof['child_calls'], zero=True) and proof['child_calls'] == len(children)
-                 and all(c['target_index'] != node['target_index'] and c['target_uid']
-                         and c['target_uid'] != node['target_uid'] and c['event_sequence'] is None
-                         for c in children), 'invalid stationary Unit scope')
+                 and _integer(proof['child_calls'], zero=True) and proof['child_calls'] == len(children),
+                 'invalid stationary Unit scope')
+        # The count covers direct calls. Every descendant must be independently
+        # identified. Indirect re-entry into this target invalidates the proof.
+        pending = list(children)
+        while pending:
+            child = pending.pop()
+            _require(child['target_index'] != node['target_index'] and child['target_uid']
+                     and child['target_uid'] != node['target_uid'] and child['event_sequence'] is None,
+                     'invalid stationary Unit scope')
+            pending.extend(dependents.get(child['frame_id'], ()))
         _require(_hit_accumulator(unit, None, node, None, hp) == 0 and not unit['blocks']
                  and unit['unit_input'] == unit['unit_output'] == bits / 4294967296,
                  'unapplied Unit changed its offer or consumed a resource')
@@ -438,8 +446,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                 for item in nodes.values():
                     dependents.setdefault(item['parent_frame_id'], []).append(item)
             number = node['event_sequence']
-            result[number] = _unapplied_modifier(fact, node, target, hp[number], movement_evidence,
-                                                 dependents.get(owner, ()))
+            result[number] = _unapplied_modifier(fact, node, target, hp[number], movement_evidence, dependents)
             continue
 
         nominal, pair, shield, terminal = fact['nominal'], fact['mitigation'], fact['shield_layers'], fact['terminal']

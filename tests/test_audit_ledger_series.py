@@ -72,6 +72,97 @@ def test_verified_prefix_starts_a_separate_ledger_at_the_last_confirmed_watermar
     assert series.opening_events == {1: 2, 2: 2}
 
 
+def test_opening_rejects_a_contradictory_before_mark_without_advancing_the_series(openings):
+    series, receipts = tool['BattleSeries'](), EventReceipts()
+    row = openings[0]
+    window = row['events']
+    window['before'] = dict(window['after'], native_process_created_filetime=1)
+    with pytest.raises(ValueError, match='before mark'):
+        series.select(row, receipts)
+    assert not series.scopes and series.process is None
+    window['before'] = deepcopy(window['after'])
+    assert series.select(row, receipts)[0] is series.scopes[1]
+
+
+@pytest.mark.parametrize('field', ['session', 'sample_build', 'guard_build', 'birth', 'after_birth',
+                                   'mark', 'before', 'drain_birth', 'scope', 'missing_sample', 'platform', 'repeat_flag'])
+def test_middle_sample_must_belong_to_the_opening_even_when_the_drain_is_unchanged(openings, field):
+    series, receipts = tool['BattleSeries'](), EventReceipts()
+    audit, first = series.select(openings[0], receipts)
+    audit.identity = {k: first['events']['drain'][k] for k in tool['IDENTITY']}
+    row = deepcopy(openings[0])
+    row['sequence'] += 1
+    window = row['events']
+    drain = window['drain']
+    for key in list(drain):
+        if key.startswith('native_battle_start_'):
+            del drain[key]
+    sample = row['sample']
+    guard = sample['native_window_guard']
+    assert series.select(row, receipts) == (audit, row)
+    assert series.select(dict(row, kind='end', sample=None), receipts)[0] is audit
+    if field == 'session':
+        sample['session'] = 'other:1'
+    elif field == 'sample_build':
+        sample['battle_metadata']['source_build'] = 'other'
+    elif field == 'guard_build':
+        guard['source_build'] = 'other'
+    elif field == 'birth':
+        guard['process_instance_before'][1] += 1
+        guard['process_instance_after'][1] += 1
+    elif field == 'after_birth':
+        guard['process_instance_after'][1] = True
+    elif field == 'mark':
+        window['after']['native_session'] = 'other'
+    elif field == 'before':
+        window['before'] = dict(window['after'], native_stage_id='different')
+    elif field == 'drain_birth':
+        drain['native_process_created_filetime'] = True
+    elif field == 'scope':
+        window['after']['damage_settlement_scope'] = True
+    elif field == 'missing_sample':
+        row['sample'] = None
+    elif field == 'platform':
+        sample['battle_metadata']['platform'] = 'android'
+    else:
+        drain['native_battle_start_events_complete'] = True
+    with pytest.raises(ValueError):
+        series.select(row, receipts)
+
+
+def test_single_ledger_restores_a_verified_nonempty_ordinary_opening(openings, reports, tmp_path):
+    row = openings[0]
+    mark, drain = row['events']['after'], row['events']['drain']
+    # Move one genuine C8 hit + commit into the ordinary guarded opening.
+    report = reports['limited']
+    for original, event in zip(drain['native_battle_start_events'], report['events'], strict=True):
+        stamp = original['frame'], original['game_time']
+        original.clear()
+        original.update(deepcopy(event))
+        original['frame'], original['game_time'] = stamp
+        original.pop('native_autochess_scope', None)
+    for target in (mark, drain):
+        target.update(partial_damage_version=8, atomic_hp_settlement_version=8)
+    drain.update(sequence=mark['sequence'], ledger_coverage=report['batch']['ledger_coverage'],
+                 hp_context=report['batch']['hp_context'])
+    header = dict(kind='log_header', data=dict(source='desktop_capture', desktop_run_id='a'*32,
+                                             build=dict(head='b'*40)))
+    path = tmp_path / 'wpf-test-part-000001.jsonl'
+    def write():
+        data = [header, dict(kind='lifecycle_observation', data=row)]
+        path.write_text(''.join(json.dumps(r) + '\n' for r in data), encoding='utf-8')
+    write()
+    before = path.read_bytes()
+    result = tool['audit_capture']([path])
+    assert result['totals']['hits'] == 1 and result['totals']['hp'] == 16
+    assert result['delivery']['by_source']['native_battle_start_events'] == 2
+    assert path.read_bytes() == before
+    drain['native_battle_start_read_after'] = 1
+    write()
+    with pytest.raises(ValueError, match='native battle-start'):
+        tool['audit_capture']([path])
+
+
 @pytest.mark.parametrize('fault', ['ack', 'terminal', 'after', 'retained', 'generation', 'changed_session',
                                    'duplicate', 'reused_scope', 'wrong_prior_generation', 'clock', 'process'])
 def test_series_requires_the_real_opening_and_a_closed_predecessor(openings, fault):

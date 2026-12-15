@@ -141,8 +141,9 @@ internal sealed class BridgeClient : IAsyncDisposable
         if (gameAssetManifests is not null)
             start.Environment["ARKDPS_GAME_ASSET_MANIFESTS"] = gameAssetManifests;
         process = new() { StartInfo = start, EnableRaisingEvents = true };
-        log = new BridgeLog(new StreamWriter(LogPath, false, new UTF8Encoding(false)) { AutoFlush = true });
-        log.WriteLine(header);
+        log = new BridgeLog(new StreamWriter(LogPath, false, new UTF8Encoding(false)) { AutoFlush = true },
+            header, headerFailed: () => DesktopLog.Append(directory, "wpf-startup.log",
+                $"[bridge_log] {DateTime.Now:O} event=log_header_failed file={Path.GetFileName(LogPath)}"));
         process.ErrorDataReceived += (_, e) =>
         {
             if (e.Data is not { } line || !DesktopLog.KeepWorkerLine(line, debugMode)) return;
@@ -372,6 +373,9 @@ internal sealed class BridgeClient : IAsyncDisposable
                         : null;
                     var bye=await ExchangeAsync("quit",fields,TimeSpan.FromSeconds(QuitSeconds)).ConfigureAwait(false);
                     if(bye.Text("kind")!="bye") error=new IOException("worker 退出确认缺失");
+                    var incomplete = bye.Get("result").Get("incomplete_logs");
+                    if (incomplete.ValueKind == JsonValueKind.Array && incomplete.GetArrayLength() > 0)
+                        WriteDiagnostic("exit","event=diagnostic_logs_incomplete 部分诊断日志可能未完整保存");
                 }
                 finally { gate.Release(); }
             }

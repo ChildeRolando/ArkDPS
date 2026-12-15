@@ -21,6 +21,13 @@ class RuntimeFailure(RuntimeError):
         super().__init__(message)
 
 
+def _same_module_path(left, right):
+    """Compare exact paths without opening every remote module file on disk."""
+    if os.path.normcase(os.path.abspath(str(left))) == os.path.normcase(os.path.abspath(str(right))):
+        return True
+    return access.same_path(left, right)
+
+
 def _transient_module_read(error):
     return ((isinstance(error, OSError) and getattr(error, 'winerror', None) in (24, 299))
             or isinstance(error, RuntimeFailure) and error.code == 'loader_not_ready')
@@ -217,7 +224,7 @@ class WindowsDllLoader:
             count = self.api.psapi.GetModuleFileNameExW(self.handle, module, name, len(name))
             if not count or count >= len(name):
                 self._win_error('GetModuleFileNameExW')
-            if access.same_path(name.value, path):
+            if _same_module_path(name.value, path):
                 info = access.ModuleInfo()
                 self.operation = 'GetModuleInformation'
                 if not self.api.psapi.GetModuleInformation(self.handle, module, ctypes.byref(info), ctypes.sizeof(info)):

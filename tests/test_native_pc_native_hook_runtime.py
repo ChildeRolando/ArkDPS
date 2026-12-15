@@ -52,8 +52,9 @@ class Preparations:
         self.failure = self.before_commit = self.after_commit = None
         self.source_build = lambda: module.access.BUILD_ID
         self.fail_cleanup = False
+        self.prestage_calls = []
 
-    def __call__(self, game_root, *, root, runtime_dir, material):
+    def __call__(self, game_root, *, root, runtime_dir, material, prestaged=None):
         owner = self
 
         class Prepared:
@@ -66,6 +67,7 @@ class Preparations:
                 self.close_calls = 0
                 self.root, self.runtime_dir = root, runtime_dir
                 self.material = material
+                self.prestaged = prestaged
 
             def prepare(self, birth):
                 self.process_instance = birth
@@ -1231,3 +1233,68 @@ def test_failed_arming_clock_does_not_partially_publish_material(env):
     assert runtime.describe()['material_ready'] is False
     assert runtime.describe()['material_generation'] == 0 and runtime.describe()['armed_filetime'] is None
     assert runtime._material is None and not env.factory.instances
+
+
+class PrestagedOwner:
+    def __init__(self, game_root, options):
+        self.game_root, self.options = game_root, options
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+
+def test_prestage_runs_before_arming_and_is_passed_only_to_new_births(env, tmp_path):
+    owners = []
+    def prestage(game_root, **options):
+        owner = PrestagedOwner(game_root, options)
+        owners.append(owner)
+        return owner
+    env.factory.prestage = prestage
+    staging = tmp_path / 'local-staging'
+    runtime = env.make(staging_root=staging).start()
+    wait_for(runtime, lambda r: r['status'] == 'waiting_for_process')
+    owner, = owners
+    assert owner.options['root'] == runtime.collector_root
+    assert owner.options['runtime_dir'] == runtime.runtime_dir
+    assert owner.options['staging_root'] == staging.resolve()
+    assert owner.options['material'] is env.material
+    assert owner.options['source_build'] == module.access.BUILD_ID
+    assert not env.factory.instances and not env.api.opened
+    lease = ready(env, runtime)
+    assert env.factory.loads == [(lease['pid'], lease['created'])]
+    assert env.factory.instances[0].prestaged is owner
+    runtime.close()
+    assert owner.closed == 1
+
+
+def test_unused_prestaged_owner_is_released_on_retry_and_close(env, tmp_path):
+    owners = []
+    def prestage(game_root, **options):
+        owner = PrestagedOwner(game_root, options)
+        owners.append(owner)
+        return owner
+    env.factory.prestage = prestage
+    runtime = env.make(staging_root=tmp_path / 'local-staging').start()
+    wait_for(runtime, lambda r: r['status'] == 'waiting_for_process')
+    first, = owners
+    runtime.retry()
+    wait_for(runtime, lambda r: len(owners) == 2 and owners[0].closed == 1)
+    second = owners[1]
+    assert not env.factory.instances
+    runtime.close()
+    assert first.closed == 1 and second.closed >= 1
+
+
+def test_prestage_failure_never_arms_or_opens_process(env, tmp_path):
+    calls = []
+    def prestage(game_root, **options):
+        calls.append(game_root)
+        raise RuntimeError('owned staging failure')
+    env.factory.prestage = prestage
+    runtime = env.make(staging_root=tmp_path / 'local-staging').start()
+    wait_for(runtime, lambda r: r['status'] == 'failed')
+    report = runtime.describe()
+    assert report['armed_filetime'] is None and report['material_ready'] is False
+    assert report['material_generation'] == 0 and not env.factory.instances
+    assert not env.api.opened and calls == [env.root]

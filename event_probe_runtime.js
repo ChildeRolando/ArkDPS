@@ -3952,6 +3952,13 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
    const parent=tx.stack.at(-1),ref=parent.scope.hitReference;
    if(ref&&frame.uid&&frame.uid!==parent.uid&&frame.targetId!==parent.targetId)
     ref.otherChildren=(ref.otherChildren??0)+1;
+   // child_calls counts immediate children only. A deeper A -> B -> A
+   // still invalidates A's stationary proof, even without a resource write.
+   for(let i=tx.stack.length-2;i>=0;i--){
+    const ancestor=tx.stack[i],open=ancestor.scope.hitReference;
+    if(open&&(!frame.uid||frame.uid===ancestor.uid||frame.targetIndex===ancestor.targetIndex))
+     open.nestedTargetConflict=true;
+   }
   }
   tx.frames.set(frame.frameId,frame);
   tx.stack.push(frame);scope.atomicFrameId=frame.frameId;
@@ -4112,7 +4119,7 @@ function unappliedModifier(frame,ledger,end,match,unit){
  // Before Unit we require a leaf. Inside Unit, calls to other subjects
  // cannot pay this original. The sequence and transfer spans must both be
  // empty, even when those calls have their own frames in the transaction.
- if((ref.nested??0)!==(unit?(ref.otherChildren??0):0)||frame.entrySequence+1!==hit.sequence)
+ if(ref.nestedTargetConflict||(ref.nested??0)!==(unit?(ref.otherChildren??0):0)||frame.entrySequence+1!==hit.sequence)
   return reject('nested_activity');
  if(!Number.isFinite(opening)||opening<0||opening!==closing)return reject('balance_changed');
  if(!unit&&opening>0&&match.entry_bits!=='0')return reject('available_input_and_hp');

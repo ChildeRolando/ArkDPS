@@ -1,5 +1,9 @@
 """A slow debug volume must not own the clock of a battle or a UI sample."""
-from threading import Event, get_ident
+import io
+import json
+import sys
+from threading import Barrier, Event, Thread, get_ident
+from types import SimpleNamespace
 
 import pytest
 
@@ -219,3 +223,150 @@ def test_thread_start_error_is_visible_and_does_not_admit_unwritable_rows(tmp_pa
     log, = tmp_path.glob('*.jsonl')
     assert log.stem.endswith('-000002')
     assert DesktopAuditReader().restore(_records(log)[-1])['data'] == publication(1, 2)
+
+
+def quit_with_two_journals(tmp_path, monkeypatch, after_reply=None):
+    from desktop_bridge import CollectionWorker, DesktopState, serve
+    from test_desktop_game_fps import Monitor
+
+    monkeypatch.setitem(sys.modules, 'game_fps', SimpleNamespace(GameFpsMonitor=Monitor))
+    state = DesktopState(tmp_path)
+    state.start_game_fps()
+    worker = CollectionWorker(state)
+    worker.set_debug_mode(True)
+    # main() announces a request first. The user can quit before source binding.
+    state.expect_connection_request(state.connection, worker.request(state.connection, False))
+
+    # Use the real worker's finalization, without connecting to any target.
+    def offline():
+        if worker.stop.wait(5):
+            worker.run()
+
+    class Commands(io.StringIO):
+        def readline(self, *args):
+            line = super().readline(*args)
+            if '"quit"' in line:
+                state.game_fps_monitor.emit(state.game_fps_monitor.sample)
+            return line
+
+    worker.thread = Thread(target=offline)
+    worker.thread.start()
+    output = io.StringIO()
+    commands = Commands('{"version":1,"op":"hello"}\n{"version":1,"op":"quit","require_history_saved":true}\n')
+    try:
+        serve(commands, output, state, worker)
+    finally:
+        worker.stop.set()
+        worker.thread.join(5)
+    assert not worker.thread.is_alive()
+    reply = json.loads(output.getvalue().splitlines()[-1])
+    assert reply['kind'] == 'bye' and reply['ok']
+    if after_reply is not None:
+        after_reply(state, worker, reply)
+    return reply
+
+
+def test_quit_finishes_both_journals_concurrently_with_one_deadline(tmp_path, monkeypatch):
+    from desktop_bridge import BRIDGE_JOURNAL_CLOSE_SECONDS
+
+    barrier = Barrier(2, timeout=2)
+    persist = DesktopCaptureJournal._persist
+    deadlines = []
+    finish = desktop_audit._JournalQueue.finish
+
+    def synchronize(self, part, payload):
+        if self.directory.name == 'fps' or b'worker_stopped' in payload:
+            barrier.wait()
+        persist(self, part, payload)
+
+    def timed_finish(self, *, deadline=None):
+        deadlines.append(deadline)
+        return finish(self, deadline=deadline)
+
+    monkeypatch.setattr(DesktopCaptureJournal, '_persist', synchronize)
+    monkeypatch.setattr(desktop_audit._JournalQueue, 'finish', timed_finish)
+    reply = quit_with_two_journals(tmp_path, monkeypatch)
+    assert not barrier.broken and not reply['state']['warnings']
+    assert len(deadlines) == 2 and deadlines[0] == deadlines[1] and deadlines[0] is not None
+    assert 4.35 < BRIDGE_JOURNAL_CLOSE_SECONDS < 5
+    capture, = (tmp_path / 'captures').glob('*.jsonl')
+    assert _records(capture)[-1]['kind'] == 'worker_stopped'
+
+
+@pytest.mark.parametrize('stream, cause', [('captures', 'failed'), ('fps', 'failed'), ('captures', 'held')])
+def test_quit_reports_unsaved_diagnostics_in_bye_and_stderr(tmp_path, monkeypatch, capsys, stream, cause):
+    import desktop_bridge
+
+    persist = DesktopCaptureJournal._persist
+    held, release, finished = Event(), Event(), Event()
+
+    def disrupt(self, part, payload):
+        if self.directory.name == stream and (stream == 'fps' or b'worker_stopped' in payload):
+            held.set()
+            if cause == 'failed':
+                raise OSError('final record')
+            try:
+                assert release.wait(4)
+                return persist(self, part, payload)
+            finally:
+                finished.set()
+        return persist(self, part, payload)
+
+    monkeypatch.setattr(DesktopCaptureJournal, '_persist', disrupt)
+    monkeypatch.setattr(desktop_bridge, 'BRIDGE_JOURNAL_CLOSE_SECONDS', .3)
+    try:
+        reply = quit_with_two_journals(tmp_path, monkeypatch)
+        assert held.is_set()
+        assert reply['result']['incomplete_logs'] == [stream]
+        assert any('1 条' in warning for warning in reply['state']['warnings'])
+        assert ('[game-fps]' if stream == 'fps' else '[capture-log]') in capsys.readouterr().err
+    finally:
+        release.set()
+        if cause == 'held':
+            assert finished.wait(2)
+
+
+@pytest.mark.parametrize('recover', [True, False])
+def test_exit_gives_writers_one_bounded_second_chance_only_after_reply(tmp_path, monkeypatch, capsys, recover):
+    import desktop_bridge
+
+    persist = DesktopCaptureJournal._persist
+    release = Event()
+    done = {key: Event() for key in ('fps', 'captures')}
+    starts = []
+
+    def slow(self, part, payload):
+        key = self.directory.name
+        if key == 'fps' or b'worker_stopped' in payload:
+            starts.append(key)
+            try:
+                assert release.wait(4)
+                return persist(self, part, payload)
+            finally:
+                done[key].set()
+        return persist(self, part, payload)
+
+    def after_reply(state, worker, reply):
+        assert reply['result']['incomplete_logs'] == ['captures', 'fps']
+        assert not any(event.is_set() for event in done.values())
+        if recover:
+            release.set()
+        desktop_bridge._finish_deferred_logs(state, worker)
+        desktop_bridge._finish_deferred_logs(state, worker)
+        outcomes = [json.loads(line.split(' ', 1)[1]) for line in capsys.readouterr().err.splitlines()
+                    if line.startswith('[journal-close]')]
+        assert outcomes == [dict(source=k, status='finished' if recover else 'unconfirmed')
+                            for k in ('fps', 'captures')]
+        assert all(event.is_set() == recover for event in done.values())
+
+    monkeypatch.setattr(DesktopCaptureJournal, '_persist', slow)
+    monkeypatch.setattr(desktop_bridge, 'BRIDGE_JOURNAL_CLOSE_SECONDS', .3)
+    monkeypatch.setattr(desktop_bridge, 'BRIDGE_JOURNAL_EXIT_SECONDS', .2)
+    try:
+        quit_with_two_journals(tmp_path, monkeypatch, after_reply)
+    finally:
+        release.set()
+        assert all(event.wait(2) for event in done.values())
+    assert sorted(starts) == ['captures', 'fps']
+    capture, = (tmp_path / 'captures').glob('*.jsonl')
+    assert sum(r['kind'] == 'worker_stopped' for r in _records(capture)) == 1
