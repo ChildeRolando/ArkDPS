@@ -3007,7 +3007,13 @@ function registerLedgerHit(scope,when){
  const issue=reason=>markDamageSettlementUnknown(when??scope.when,reason,scope);
  try{
   const qualification=settlementScopeQualification(scope,when);
-  if(qualification==='outside'){scope.settlementOutsideDomain=true;return;}
+  if(qualification==='outside'){
+   scope.settlementOutsideDomain=true;
+   if(domain?.kind==='unrelated'&&settlementDamageOperation(domain)){
+    try{reportNonEnemyUnit(scope,domain,when);}catch(_){/* Never veto an exclusion for a missing diagnostic. */}
+   }
+   return;
+  }
   const pending=atomicHpPendingFrame(scope);
   if(!pending||!when||qualification!=='potential'||scope.sourceReadFailed||
      scope.atomicHpReturn!==when||scope.nestedModifierConflict||scope.mitigationModifierReused||
@@ -3973,7 +3979,8 @@ function atomicHpPendingFrame(scope){
 // Bounded separate lanes keep the opening controls from crowding out a
 // later problem. Sampling limits apply only to the optional comparison log.
 function newHitReferenceSamples(){
- return {positive:0,zero:0,unverified:0,hits:0,unapplied:0,gaps:{},orphanTargets:0,orphanHp:0};
+ return {positive:0,zero:0,unverified:0,hits:0,unapplied:0,gaps:{},orphanTargets:0,orphanHp:0,
+  nonEnemyCalls:0,nonEnemyAttempts:0,nonEnemySamples:0};
 }
 let hitReferenceSamples=newHitReferenceSamples();
 const HIT_SAMPLE_BLOCKS=4;
@@ -4032,9 +4039,42 @@ function hitReferenceUnitEnter(invocation,scope){
  ref.unitOpen=hitReferenceBits(invocation.mod,invocation.atomicSourceReference?.hitAccumulator);
  invocation.hitReferenceScope=scope;
 }
+// The game's source counters can include recipients outside the enemy ledger.
+// Observe only an already owned Unit return, and retain it only when the same
+// Apply later closes outside the domain. This path has no event or amount vote.
+const NON_ENEMY_SAMPLE_LIMIT=32;
+function observeNonEnemyUnit(invocation,when){
+ const scope=invocation.modifierScope,entry=scope?.settlementDomainEntry;
+ if(entry?.kind!=='unrelated'||!settlementDamageOperation(entry)||
+    hitReferenceSamples.nonEnemyAttempts>=NON_ENEMY_SAMPLE_LIMIT||
+    scope.atomicSourceReference?.status!=='valid'||scope.atomicSourceConflict||
+    invocation.atomicSourceOwner!==scope||activeApplyScopes.get(scope.tid)?.at(-1)!==scope||
+    !scope.targetHit||scope.targetHitAmbiguous||scope.targetHit.uid!==entry.uid||
+    !invocation.target.equals(entry.target)||!invocation.mod.equals(entry.modifier)||
+    !sameMitigationTime(entry.when,when))return;
+ const output=fp(invocation.mod.add(0x30));
+ if(Number.isFinite(output)&&Number.isFinite(invocation.amount))
+  scope.nonEnemyUnit={unit_input:invocation.amount,unit_output:output};
+}
+function reportNonEnemyUnit(scope,entry,when){
+ const report=hitReferenceSamples,ordinal=++report.nonEnemyCalls;
+ if(!scope.nonEnemyUnit||report.nonEnemyAttempts>=NON_ENEMY_SAMPLE_LIMIT||
+    scope.targetHitAmbiguous||scope.atomicSourceConflict||scope.atomicHpReturn!==when||
+    !sameMitigationTime(entry.when,when)||!entry.uid||!scope.sourceCharacterUid||
+    !scope.nativeSourceInstanceUid||!Number.isFinite(scope.hpBefore))return;
+ report.nonEnemyAttempts++;
+ const real=fp(scope.mod.add(0x48));
+ if(!Number.isFinite(real))return;
+ if(recordHpContext({kind:'ledger_non_enemy_unit',version:1,ordinal,after_sequence:sequence,
+   frame:when.frame,game_time:when.game_time,source:scope.source,source_character_uid:scope.sourceCharacterUid,
+   source_instance_uid:scope.nativeSourceInstanceUid,target:entry.id,target_uid:entry.uid,
+   damage_type:entry.type,hp_before:scope.hpBefore,...scope.nonEnemyUnit,real_delta:real,
+   retired:scope.tokenRetired===true}))report.nonEnemySamples++;
+}
 function hitReferenceUnitExit(invocation,when){
  const scope=invocation.hitReferenceScope;
- if(!scope||scope.atomicSourceConflict||activeApplyScopes.get(scope.tid)?.at(-1)!==scope||
+ if(!scope){observeNonEnemyUnit(invocation,when);return;}
+ if(scope.atomicSourceConflict||activeApplyScopes.get(scope.tid)?.at(-1)!==scope||
     !sameMitigationTime(invocation.when,when)||!stableSettlementAnchor(scope,when))return;
  const ref=scope.hitReference;
  ref.unitOutput=fp(invocation.mod.add(0x30));
@@ -4166,8 +4206,9 @@ function ledgerGapReasons(frame,ledger,target){
  return gaps;
 }
 function ledgerCoverage(){
- const {hits,unapplied,gaps,orphanTargets,orphanHp}=hitReferenceSamples;
+ const {hits,unapplied,gaps,orphanTargets,orphanHp,nonEnemyCalls,nonEnemySamples}=hitReferenceSamples;
  return {version:1,hits,...(unapplied?{unapplied}:{}),gaps:{...gaps},orphan_targets:orphanTargets,orphan_hp:orphanHp,
+  ...(nonEnemyCalls?{non_enemy_calls:nonEnemyCalls,non_enemy_samples:nonEnemySamples}:{}),
   output_observer:outputObserverAvailable};
 }
 function publishHitReference(frame,ledger,bodySequence,target){

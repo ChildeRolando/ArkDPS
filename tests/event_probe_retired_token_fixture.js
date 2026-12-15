@@ -112,6 +112,31 @@ function run(mode, version = 'guarded') {
     assert.equal(events[1].killed, true);
   }
   const allowed = mode === 'stable' || (guarded && mode === 'retired');
+  if (ledger) {
+    const notes = JSON.parse(vm.runInContext("JSON.stringify(hpContext.map(x=>x.context))", f.context))
+      .filter(x=>x.kind==='ledger_non_enemy_unit');
+    assert.equal(notes.length, allowed ? 1 : 0, mode);
+    assert.equal(mark.ledger_coverage.hits, 0);
+    if (allowed) {
+      assert.equal(mark.ledger_coverage.non_enemy_calls, 1);
+      assert.equal(mark.ledger_coverage.non_enemy_samples, 1);
+      const [observed] = notes;
+      assert.equal(observed.source, 'char_4152_morphs');
+      assert.equal(observed.source_character_uid, 2147484063);
+      assert.equal(observed.source_instance_uid, 91);
+      assert.equal(observed.target, token);
+      assert.equal(observed.target_uid, 115);
+      assert.equal(observed.damage_type, 2);
+      assert.equal(observed.unit_input, nominal);
+      assert.equal(observed.unit_output, nominal);
+      assert.equal(observed.real_delta, -1766);
+      assert.equal(observed.after_sequence, 0);
+      assert.equal(observed.retired, mode === 'retired');
+      assert.equal(observed.frame, 2562);
+      assert.equal(observed.hp_before, 1766);
+      assert.equal(rpc.readEvents(0, 0).hp_context.length, 0);
+    }
+  }
   assert.equal(mark.enemy_damage_unknown, !allowed, version + ' ' + mode);
   if (allowed) {
     assert.equal(mark.damage_settlement_first_issue, null);

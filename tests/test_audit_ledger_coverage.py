@@ -18,6 +18,91 @@ LedgerAudit = tool['LedgerAudit']
 
 
 @pytest.fixture(scope='module')
+def outside():
+    return node("""
+const {harness}=require('./tests/event_probe_atomic_ledger_fixture');
+const vm=require('node:vm'), assert=require('node:assert/strict');
+function scenario(reject) {
+ const {f,enemy,spawn,source,apply,writeHp}=harness({main:true,hitEvidence:true,shieldExecute:true});
+ const friend=f.unit('char_ally',501), target=enemy('enemy_control',502);
+ const take=f.callback('OnTakeDamage',f.unitClass), rpc=f.context.rpc.exports;
+ f.write(friend.add(0x40),400n<<32n);f.write(target.add(0x40),33n<<32n);
+ f.context.attempts=0;f.context.reject=reject;
+ vm.runInContext(`const realContext=recordHpContext;
+ recordHpContext=(note,...rest)=>{
+   if(note.kind==='ledger_non_enemy_unit'){
+    attempts++;
+    if(reject)throw Error('diagnostic storage unavailable');
+   }
+   return realContext(note,...rest);
+ };`,f.context);
+ let cursor=0;const batches=[];
+ for(let i=1;i<=40;i++){
+   const mod=f.modifier(source,friend,11,0,1), owner=spawn(mod,friend), call={threadId:1};
+   take.onEnter.call(call,[friend,mod]);
+   f.write(mod.add(0x30),5n<<32n);f.write(mod.add(0x48),-5n<<32n);
+   take.onLeave.call(call);apply.onLeave.call(owner);
+   if(i!==1&&i!==40)continue;
+   assert.equal(f.mark().sequence,cursor);
+   const control=spawn(f.modifier(source,target,3,0,1),target);
+   writeHp(target,i===1?30:27);apply.onLeave.call(control);
+   const m=f.mark(),batch=rpc.readEvents(cursor,m.sequence);
+   assert.equal(JSON.stringify(batch),JSON.stringify(rpc.readEvents(cursor,m.sequence)));
+   batches.push({...batch,after:cursor,through:m.sequence,sequence:m.sequence});
+   cursor=rpc.ackEvents(m.sequence).acknowledged;
+   assert.equal(cursor,m.sequence);
+ }
+ vm.runInContext('resetDamageSettlementScope()',f.context);
+ return {batches,attempts:f.context.attempts,reset:f.mark().ledger_coverage};
+}
+console.log(JSON.stringify([scenario(false),scenario(true)]));
+""")
+
+
+def test_non_enemy_unit_samples_stay_outside_the_ledger_even_at_capacity_or_on_error(outside):
+    observations = []
+    for sample in outside:
+        assert sample['attempts'] == 32
+        assert 'non_enemy_calls' not in sample['reset']
+        audit = LedgerAudit()
+        for batch in sample['batches']:
+            audit.add(batch)
+        result = audit.report()
+        assert result['totals']['hits'] == 2 and result['totals']['hp'] == 6
+        assert not result['issues']
+        assert result['diagnostic_totals']['non_enemy_calls'] == 40
+        observations.append(result['non_enemy'])
+    for left, right in zip(outside[0]['batches'], outside[1]['batches']):
+        assert left['events'] == right['events']
+    assert observations[1] == dict(samples=[], unsampled=40, undelivered=0)
+    regular = observations[0]
+    assert regular['unsampled'] == 8 and regular['undelivered'] == 0
+    assert [n['ordinal'] for n in regular['samples']] == list(range(1, 33))
+    assert all(n['target'] == 'char_ally' and n['unit_input'] == 11
+               and n['unit_output'] == 5 and n['real_delta'] == -5 for n in regular['samples'])
+
+
+@pytest.mark.parametrize('defect', ['enemy', 'duplicate', 'future', 'decrease', 'cap'])
+def test_non_enemy_diagnostics_cannot_hide_missing_or_conflicting_samples(outside, defect):
+    first, second = deepcopy(outside[0]['batches'])
+    audit = LedgerAudit()
+    audit.add(first)
+    note = next(x for x in second['hp_context'] if x['kind'] == 'ledger_non_enemy_unit')
+    if defect == 'enemy':
+        note['target'] = 'enemy_control'
+    elif defect == 'duplicate':
+        note['ordinal'] = 1
+    elif defect == 'future':
+        note['after_sequence'] = second['through'] + 1
+    elif defect == 'decrease':
+        second['ledger_coverage']['non_enemy_calls'] = 0
+    else:
+        second['ledger_coverage']['non_enemy_samples'] = 33
+    with pytest.raises(ValueError, match='non-enemy'):
+        audit.add(second)
+
+
+@pytest.fixture(scope='module')
 def captures():
     return node("""
 const {harness}=require('./tests/event_probe_atomic_ledger_fixture');

@@ -96,6 +96,7 @@ class LedgerAudit:
         self.targets = defaultdict(Counter)
         self.gaps = Counter()
         self.sampled = Counter()
+        self.non_enemy = []
         self.examples = []
         self.issues = Counter()
 
@@ -173,6 +174,9 @@ class LedgerAudit:
                     self.examples.append(dict(sequence=seq, commit=event['sequence'], target=hit['target_uid'],
                                               source=hit.get('source'), missing=sorted(gaps)))
         for note in batch.get('hp_context', ()):
+            if note.get('kind') == 'ledger_non_enemy_unit':
+                self._non_enemy_sample(note, end)
+                continue
             if note.get('kind') != 'atomic_hit_observation':
                 continue
             seq = note['event_sequence']
@@ -186,6 +190,24 @@ class LedgerAudit:
         self.batches += int(bool(events))
         self._verify_coverage(batch)
 
+    def _non_enemy_sample(self, note, end):
+        """Keep bounded counter-scope observations separate from the financial records."""
+        prior = self.non_enemy[-1]['ordinal'] if self.non_enemy else 0
+        require(len(self.non_enemy) < 32 and note.get('version') == 1
+                and type(note.get('ordinal')) is int and note['ordinal'] > prior
+                and type(note.get('after_sequence')) is int and self.cursor <= note['after_sequence'] <= end
+                and all(isinstance(note.get(k), str) and note[k].startswith(('char_', 'token_'))
+                        for k in ('target', 'source'))
+                and all(type(note.get(k)) is int and 0 < note[k] <= 0xffffffff
+                        for k in ('source_instance_uid', 'source_character_uid', 'target_uid'))
+                and type(note.get('damage_type')) is int and note['damage_type'] in (1, 2, 3, 5)
+                and type(note.get('frame')) is int and note['frame'] >= 0
+                and type(note.get('retired')) is bool
+                and all(type(note.get(k)) in (int, float) and isfinite(note[k])
+                        for k in ('game_time', 'hp_before', 'unit_input', 'unit_output', 'real_delta')),
+                'invalid non-enemy observation')
+        self.non_enemy.append(note)
+
     def _verify_coverage(self, batch):
         coverage = batch.get('ledger_coverage') or {}
         unapplied = coverage.get('unapplied', 0)
@@ -193,6 +215,14 @@ class LedgerAudit:
                 and type(unapplied) is int and unapplied == self.total['unapplied']
                 and coverage['hits'] == self.total['hits'] + unapplied, 'missing or mismatched coverage')
         require(type(coverage.get('output_observer')) is bool, 'missing output observer status')
+        calls, samples = (coverage.get(key, 0) for key in ('non_enemy_calls', 'non_enemy_samples'))
+        require(('non_enemy_calls' in coverage) == ('non_enemy_samples' in coverage)
+                and type(calls) is int and type(samples) is int
+                and len(self.non_enemy) <= samples <= min(calls, 32)
+                and (not self.non_enemy or self.non_enemy[-1]['ordinal'] <= calls)
+                and (not self.coverage or calls >= self.coverage.get('non_enemy_calls', 0)
+                     and samples >= self.coverage.get('non_enemy_samples', 0)),
+                'invalid non-enemy counts')
         if not coverage['output_observer']:
             self.issues['output_observer_unavailable'] = 1
         reasons = coverage['gaps']
@@ -220,7 +250,12 @@ class LedgerAudit:
         require(self.coverage is not None, 'missing ledger coverage')
         if not self.total['hits'] and not self.total['unapplied']:
             self.issues['no_original_hits'] = 1
-        return dict(identity=self.identity, through=self.cursor, batches=self.batches, totals=self.total,
+        outside = {}
+        if self.coverage.get('non_enemy_calls'):
+            queued = self.coverage['non_enemy_samples']
+            outside['non_enemy'] = dict(samples=self.non_enemy, undelivered=queued - len(self.non_enemy),
+                                        unsampled=self.coverage['non_enemy_calls'] - queued)
+        return dict(identity=self.identity, through=self.cursor, batches=self.batches, totals=self.total, **outside,
                     by_source=self.sources, by_target_uid=self.targets, issues=self.issues,
                     gaps=self.gaps, diagnostic_totals=self.coverage, samples=self.notes, examples=self.examples)
 
