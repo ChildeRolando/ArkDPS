@@ -1,4 +1,4 @@
-"""Verify the existing journal format through C# and the loopback receiver without any live source."""
+"""Verify C# experience requests using synthetic journals and an in-memory test transport."""
 from pathlib import Path
 import json
 import sys
@@ -8,8 +8,6 @@ from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from experience_service.store import database
-from experience_service.receiver import LocalServer, Receiver
 
 
 def fixture(folder):
@@ -55,44 +53,13 @@ def fixture(folder):
 
 def main():
     dll = ROOT / 'desktop/ArkDPS.Desktop.Tests/bin/Release/net10.0-windows/ArkDPS.Desktop.Tests.dll'
-    seen, details = [], False
     with tempfile.TemporaryDirectory(prefix='ArkDPS-synthetic-') as folder:
         fixture(Path(folder))
-        with database(Path(folder) / 'test.sqlite') as db, LocalServer(('127.0.0.1', 0), Receiver) as server:
-            server.db = db
-            server.timeout = 0.3
-            with subprocess.Popen(['dotnet', str(dll), '--experience-loopback', str(server.server_port), folder]) as client:
-                try:
-                    for _ in range(120):
-                        if client.poll() is not None:
-                            break
-                        server.handle_request()
-                        size = db.execute('SELECT count(*) FROM reports').fetchone()[0]
-                        record = db.execute('SELECT note, trace FROM feedback_details').fetchone()
-                        if record and not details:
-                            events = json.loads(record[1])
-                            if (record[0] != '打开侧栏时帧率下降' or not any(e['event'] == 'stale' for e in events)
-                                    or 'private-player' in record[1] or 'utc' in record[1]):
-                                raise RuntimeError('Unexpected feedback details')
-                            details = True
-                        if size and not seen:
-                            row = db.execute('SELECT counts_json FROM reports').fetchone()[0]
-                            counts = json.loads(row)
-                            expected = dict(coverage_incomplete=1, history_reviewed=1, connected=1,
-                                            stale=1, recovered=1, pc_fps_high=3240, pc_fps_low=360)
-                            if any(counts.get(k) != v for k, v in expected.items()) or 'private-player' in row:
-                                raise RuntimeError('Unexpected summary')
-                            seen.append(size)
-                        if db.execute('SELECT count(*) FROM forgotten').fetchone()[0] == 2:
-                            seen.append(size)
-                            break
-                    if (client.wait(timeout=10) or seen != [1, 0] or not details or record
-                            or db.execute('SELECT count(*) FROM feedback').fetchone()[0]):
-                        raise RuntimeError(f'Unexpected row counts {seen}')
-                finally:
-                    if client.poll() is None:
-                        client.terminate()
-            print('PASS_LOOPBACK report and diagnostic feedback received and independently erased')
+        result = subprocess.run(['dotnet', str(dll), '--experience-journals', folder],
+                                timeout=60, check=True, stdout=subprocess.PIPE)
+        sys.stdout.buffer.write(result.stdout)
+        if not any(line.startswith(b'PASS_EXPERIENCE_OFFLINE ') for line in result.stdout.splitlines()):
+            raise RuntimeError('Missing experience client verification result. Rebuild the Release tests.')
 
 
 if __name__ == '__main__':

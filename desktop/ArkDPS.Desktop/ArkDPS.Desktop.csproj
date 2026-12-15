@@ -24,7 +24,7 @@
     <ArkExperienceContact>ArkDPS 项目组 · https://github.com/ChildeRolando/ArkDPS/issues</ArkExperienceContact>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="../../experience_service/contract.json" LogicalName="ArkDPS.ExperienceContract" />
+    <EmbeddedResource Include="../../contracts/experience.json" LogicalName="ArkDPS.ExperienceContract" />
     <AssemblyMetadata Include="ExperienceOrigin" Value="$(ArkExperienceOrigin)" />
     <AssemblyMetadata Include="ExperienceContact" Value="$(ArkExperienceContact)" />
     <EmbeddedResource Include="../../tools/public_releases.json" LogicalName="ArkDPS.PublicReleases" />

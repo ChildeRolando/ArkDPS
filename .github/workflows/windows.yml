@@ -39,7 +39,7 @@ jobs:
         run: dotnet build desktop/ArkDPS.Desktop/ArkDPS.Desktop.csproj --configuration Release --nologo
       - name: Verify WPF projections and connection guards without desktop input
         run: dotnet run --project desktop/ArkDPS.Desktop.Tests/ArkDPS.Desktop.Tests.csproj --configuration Release --no-launch-profile
-      - name: Verify synthetic journals and experience deletion on loopback
+      - name: Verify experience report, feedback and deletion requests offline
         run: python tools/verify_experience.py
       - name: Verify WPF source acceptance
         run: python acceptance/verify_wpf.py --output runtime/wpf-source

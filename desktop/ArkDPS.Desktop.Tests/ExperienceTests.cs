@@ -14,7 +14,7 @@ using System.Windows;
 using System.Windows.Controls;
 using ArkDPS.Desktop;
 
-// Only temporary fixtures. PublicReceiver is a separate, explicit operator command.
+// Only temporary fixtures. Offline checks inject Transport and never connect to a service.
 internal static class ExperienceTests
 {
     private static readonly DateTimeOffset Start = new(2026, 11, 30, 15, 59, 00, TimeSpan.Zero);
@@ -298,52 +298,41 @@ internal static class ExperienceTests
         Console.WriteLine($"Timeout fixture returned in {watch.Elapsed.TotalMilliseconds:F0} ms");
     }
 
-    internal static async Task PublicReceiver()
+    private static void CheckJournalRequests(Transport transport, string secret, string feedbackKey)
     {
-        var deployment = ExperienceDeployment.FromBuild();
-        Check(deployment.Origin?.AbsoluteUri == "https://rolando.top/arkdps/experience/" &&
-            deployment.Contact.Contains("ChildeRolando/ArkDPS/issues"), "build with the official receiver profile");
-        var temp = Directory.CreateTempSubdirectory("ArkDPS-Receiver-");
-        var store = new ExperienceStore(temp.FullName, false, TimeProvider.System);
-        var delivery = new ExperienceDelivery(store, deployment.Origin);
-        var state = store.Configure("", ExperienceContract.Groups);
-        var ticket = FeedbackReceipt.Create(new(store.Today, "0.0.0", "unknown", "unknown", "unknown"), "other") with
+        var sent = transport.Sent;
+        Check(sent.Select(r => r.Path).SequenceEqual(["/v1/feedback", "/v1/reports", "/v1/forget", "/v1/forget"]),
+            "one feedback, one report and separate deletion requests");
+        Check(!sent[0].Body.Contains("utc") && sent.Take(2).All(r => !r.Body.Contains("private-player") &&
+              !r.Body.Contains("_utc") && !r.Body.Contains("\"utc\"") &&
+              !r.Body.Contains(RunId) && !r.Body.Contains(secret) && !r.Body.Contains(feedbackKey)),
+            "no raw journal data or deletion secrets in reports");
+        using var feedback = JsonDocument.Parse(sent[0].Body);
+        var ticket = feedback.RootElement;
+        Check(ticket.GetProperty("ticket").GetString() == ExperienceContract.Identifier(feedbackKey) &&
+            ticket.GetProperty("note").GetString() == "打开侧栏时帧率下降" &&
+            ticket.GetProperty("trace").EnumerateArray().Any(x => x.GetProperty("event").GetString() == "stale"),
+            "selected feedback and redacted diagnostics");
+        using var summary = JsonDocument.Parse(sent[1].Body);
+        Check(summary.RootElement.GetProperty("experience_id").GetString() == ExperienceContract.Identifier(secret) &&
+            feedbackKey != secret, "independent identifiers");
+        var counts = summary.RootElement.GetProperty("reports").EnumerateArray().Single().GetProperty("counts");
+        Check(counts.GetProperty("coverage_incomplete").GetInt32() == 1 &&
+            counts.GetProperty("history_reviewed").GetInt32() == 1 && counts.GetProperty("connected").GetInt32() == 1 &&
+            counts.GetProperty("stale").GetInt32() == 1 && counts.GetProperty("recovered").GetInt32() == 1 &&
+            counts.GetProperty("pc_fps_high").GetInt32() == 3240 && counts.GetProperty("pc_fps_low").GetInt32() == 360,
+            "existing journal counts in the encoded report");
+        var expected = new HashSet<string> { feedbackKey, secret };
+        foreach (var request in sent.Skip(2))
         {
-            Note = "Synthetic desktop test", Trace = [new(5, "history", "skipped")]
-        };
-        try
-        {
-            using var run = store.Begin(state.Revision, default, "unknown", "selected")!;
-            run.Report.Add("check_ok");
-            run.Report.Outcome = "complete";
-            Check(store.Complete(run), "synthetic report ready");
-            store.AddFeedback(ticket);
-            var watch = Stopwatch.StartNew();
-            using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
-            try { await delivery.Flush(deadline.Token); }
-            catch (OperationCanceledException) { }
-            var after = store.Read();
-            Console.WriteLine($"Cold HTTPS flush {watch.Elapsed.TotalMilliseconds:F0} ms, feedback={after.Feedback.Single().Sent}, reports pending={after.Pending.Count}");
-            if (!after.Feedback.Single().Sent || after.Pending.Count != 0)
-            {
-                using var retry = new CancellationTokenSource(TimeSpan.FromSeconds(6));
-                await delivery.Flush(retry.Token);
-            }
-            Check(store.Read().Sent == store.Today && store.Read().Feedback.Single().Sent, "HTTPS acknowledgements");
+            using var deletion = JsonDocument.Parse(request.Body);
+            var item = deletion.RootElement;
+            Check(item.EnumerateObject().Count() == 2 && item.GetProperty("schema").GetInt32() == ExperienceContract.Schema &&
+                expected.Remove(item.GetProperty("secret").GetString()!), "separate deletion capability for each record");
         }
-        finally
-        {
-            store.ClearFeedback([ticket.Key]);
-            store.Configure(state.Revision, []);
-            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-            await delivery.Flush(cleanup.Token);
-            Check(store.Read().Erasures.Count == 0, "server confirmed both erasures");
-            temp.Delete(true);
-        }
-        Console.WriteLine("PASS_HTTPS official metadata, synthetic report and diagnostic receipt, both erased");
     }
 
-    internal static async Task Integration(string root, int port)
+    internal static async Task Integration(string root, int? port = null)
     {
         var store = new ExperienceStore(Path.Combine(root,"integration"), false, TimeProvider.System);
         var state = store.Configure("", ExperienceContract.Groups);
@@ -380,15 +369,21 @@ internal static class ExperienceTests
         var ticket = FeedbackReceipt.Create(FeedbackSample() with { Day = store.Today }, "lag") with
             { Note = "打开侧栏时帧率下降", Trace = trace };
         store.AddFeedback(ticket);
-        var delivery = new ExperienceDelivery(store, new Uri($"http://127.0.0.1:{port}/"));
+        using var capture = port == null ? new Transport() : null;
+        var delivery = new ExperienceDelivery(store, port == null ? Sink : new Uri($"http://127.0.0.1:{port}/"), capture);
         await delivery.Flush(default);
-        Check(store.Read().Sent == store.Today && store.Read().Pending.Count == 0, "actual loopback receipt");
+        Check(store.Read().Sent == store.Today && store.Read().Pending.Count == 0, "report acknowledged");
         Check(store.Read().Feedback.Single() is { Sent: true, Trace.Length: 0, Note.Length: 0 },
             "confirmed content is purged locally");
         store.ClearFeedback([ticket.Key]);
         store.Configure(state.Revision, []);
         await delivery.Flush(default);
-        Check(store.Read().Erasures.Count == 0, "actual loopback erasure");
+        Check(store.Read().Erasures.Count == 0, "deletions acknowledged");
+        if (capture != null)
+        {
+            CheckJournalRequests(capture, state.Secret!, ticket.Key);
+            Console.WriteLine("PASS_EXPERIENCE_OFFLINE synthetic journals, feedback and separate deletions");
+        }
     }
 
     private static FeedbackObservation FeedbackSample(bool stale = false)

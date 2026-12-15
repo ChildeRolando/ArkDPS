@@ -70,9 +70,9 @@ internal static class Program
         System.Reflection.Assembly.SetEntryAssembly(null);
         System.Windows.Application.ResourceAssembly = typeof(App).Assembly;
         BindPortraitFixture();
-        if (args is ["--experience-receiver-smoke"])
+        if (args is ["--experience-journals", var journals])
         {
-            ExperienceTests.PublicReceiver().GetAwaiter().GetResult();
+            ExperienceTests.Integration(journals).GetAwaiter().GetResult();
             return;
         }
         if (args is ["--experience-loopback", var port, var folder])
