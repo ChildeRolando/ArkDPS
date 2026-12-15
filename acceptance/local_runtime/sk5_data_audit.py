@@ -23,6 +23,7 @@ from acceptance.compare_pc_live_probes import (
 from battle_lifecycle import BattleRuntime
 from event_probe import NATIVE_PC_CONTRACT, _native_pc_mark_binding_valid, verified_native_battle_start
 from event_stream import baseline_barrier
+from native_pc.native_hook_source import NativeHookEventProbe
 
 HEAD = RC58_CANDIDATE["head"]
 SCENARIO = "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7"
@@ -458,6 +459,15 @@ def physical_sample(entry, hit, feed, wall, previous):
             and metadata.get("stage_id") == LEVEL and isinstance(sample.get("battle_identity"), list), reason)
     require(type(sample.get("state")) is int and sample["state"] == (3 if entry["kind"] == "terminal" else 2),
             "publication_lifecycle")
+    lifecycle, roster = entry.get("lifecycle"), entry.get("roster")
+    require(isinstance(lifecycle, dict) and isinstance(roster, dict)
+            and _same(lifecycle.get("battle"), sample["battle_identity"])
+            and _same(lifecycle.get("state"), sample["state"])
+            and _same(lifecycle.get("metadata"), metadata)
+            and type(sample.get("frame")) is int and type(roster.get("frame")) is int
+            and roster["frame"] == sample["frame"], reason)
+    if entry["kind"] == "sample":
+        require(lifecycle.get("ready") is True and lifecycle.get("transiting") is False, reason)
     require(sample.get("session") == f'{feed}:{entry["generation"]}' == hit["battle_id"]
             and sample.get("native_session") == hit["native_session"], "sample_session")
     observed = sample.get("observed_at")
@@ -467,6 +477,22 @@ def physical_sample(entry, hit, feed, wall, previous):
     else:
         require(observed >= previous["observed_at"], "stale_publication")
     return sample
+
+
+def check_physical_marks(sample, generation, before, after, drain):
+    """The closing mark selects the publication consumed by this read."""
+    for point in (before, after, drain):
+        require(_native_pc_mark_binding_valid(sample, point) is True
+                and point["native_generation"] == generation
+                and type(point.get("sequence")) is int and type(point.get("epoch")) is int,
+                "invalid_sample_read")
+        try:
+            NativeHookEventProbe._validated_publication_token(point)
+        except RuntimeError as error:
+            raise Refused("invalid_sample_read") from error
+    # A fresh confirmation may differ from the opening mark. Even with the
+    # same token, a different request or sampling serial is not the same read.
+    require(_same(after["native_publication"], drain["native_publication"]), "invalid_sample_read")
 
 
 def check_publication_copy(sample, published):
@@ -667,10 +693,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                 else:
                     require(x['kind'] in ('sample', 'terminal'), 'invalid_sample_read')
                     sample = pending_sample
-                    # The session string alone cannot attest to this physical read.
-                    require(all(_native_pc_mark_binding_valid(sample, point) is True
-                                and point['native_generation'] == x['generation']
-                                for point in (evidence['before'], evidence['after'], dr)), 'invalid_sample_read')
+                    check_physical_marks(sample, x['generation'], evidence['before'], evidence['after'], dr)
                 seq = baseline_barrier(evidence['before'], sample, evidence['after'],
                                        contract=NATIVE_PC_CONTRACT)
                 NATIVE_PC_CONTRACT.validate_binding(sample, dr)

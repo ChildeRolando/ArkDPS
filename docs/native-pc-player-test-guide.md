@@ -97,7 +97,11 @@ python -B -X utf8 -m acceptance.local_runtime.coexistence `
 
 每局首读必须落在冻结范围外。即使日志写入时间 `wall` 晚于发令，物理采样的 `sample.observed_at` 早于发令仍返回 `stale_first_read`。采样时间不得倒退或晚于写入时间。每次物理采样都须与一次发布的帧和 `observed_at` 对应，包括没有新事件的终态采样。时间按原始十进制秒核对，采样与发布副本不一致返回 `sample_publication_mismatch`。发布的采样时间和写入时间都必须严格晚于发令，等时返回 `stale_publication`。任一局失证都不输出逐局结果或 SDK 收尾告警。
 
+每次 `sample` 和 `terminal` 都必须包含同一次读取的 `lifecycle` 和 `roster`，包括没有新事件的终态刷新。审计按 JSON 类型逐项核对生命周期中的战局、状态和元数据与采样的 `battle_identity`、`state` 和 `battle_metadata`。编队和采样的 `frame` 必须是相同的整数。普通采样还要求 `ready=true` 且 `transiting=false`。
+
 带事件水位的 `sample` 和 `terminal` 每次都要核对本次物理读取的 `native_window_guard`。采样的进程与出生时间、战局对象、关卡、构建和时钟须与读取前后的 mark 及本次 `drain` 一致，三者的原生代次均须匹配本局。即使采样和发布同时写入同一个错误 PID，也会在首读时返回 `invalid_first_read`，在后续读取时返回 `invalid_sample_read`。
+
+审计用生产端的 `NativeHookEventProbe._validated_publication_token` 分别校验 `before`、`after` 和 `drain` 的 `native_publication`，核对各自的整数序号和 `epoch`。读取前后的发布凭证可以不同，生产端认可的非 `sampling_checkpoint` 凭证也有效。`drain` 必须完整引用 `after` 选定的发布，即使序号相同也不能换用旧凭证。独立的 `end` 和尾段继续按各自的确认规则核验。两局反例和原件复核见离线证据的 `review_sk5_physical_pair`。
 
 每次发布必须保留同次物理采样的 `battle_identity`、`native_window_guard` 和 `battle_metadata`，包括关卡、平台和构建。审计还逐项核对所有原样复制的字段及类型，包括本次读取才有的可选字段。发布缺失身份或复制内容冲突返回 `publication_identity`。采样时间仍按原始十进制值单独核对，显示状态、行和合计按下文的转换规则核对。两局的身份反例及原件对照见离线证据的 `review_sk5_read_identity`。
 

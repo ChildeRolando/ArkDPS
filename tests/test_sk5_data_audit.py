@@ -71,6 +71,24 @@ def record(index, doubles=False, *, epoch=0):
     return hit, leave, timeline, events
 
 
+def bind_physical_read(observation):
+    """Record independent copies of the lifecycle, roster frame and selected publication."""
+    sample = observation['sample']
+    observation['lifecycle'] = dict(battle=sample['battle_identity'][:], state=sample['state'],
+                                    metadata=copy.deepcopy(sample['battle_metadata']), ready=True, transiting=False)
+    observation['roster'] = dict(frame=sample['frame'])
+    events = observation['events']
+    if events is None:
+        return
+    for side, serial in (('before', 2 * observation['sequence'] - 1), ('after', 2 * observation['sequence'])):
+        mark = events[side]
+        mark['native_publication'] = dict(
+            version=1, kind='sampling_checkpoint', closed_ticket='10', token=f'10:{serial}',
+            activity_begin='10', activity_end='10', sequence=mark['sequence'], epoch=mark['epoch'],
+            sampling_serial=str(serial), sample_request=str(serial))
+    events['drain']['native_publication'] = events['after']['native_publication'].copy()
+
+
 def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, native_first=False,
             bootstrap_wall=None, init_ready=None, second_wall=None, refresh_round=None):
     """Use memory only. A complete source records both battles and two production readbacks."""
@@ -169,6 +187,7 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
                 sample['state'] = 3
                 if delay == 6:
                     observation['events'] = None
+            bind_physical_read(observation)
             # Keep the display copy independent of changes to the recorded physical read.
             final = copy.deepcopy(sample)
             emit("lifecycle_observation", wall, observation)
@@ -585,6 +604,90 @@ def test_read_identity(generation, delay, case, reason):
         audit.check_stream(*read_identity_fixture(generation, delay, case))
 
 
+READ_PAIR_CASES = [
+    # First read, first hit, terminal with events, then refresh without another drain.
+    (1, 'missing_lifecycle'), (1, 'missing_before'), (1, 'boolean_frame'),
+    (2, 'battle'), (2, 'state'), (2, 'state_type'), (2, 'metadata'), (2, 'roster_frame'),
+    (2, 'missing_lifecycle'), (2, 'missing_roster'), (2, 'not_ready'), (2, 'transiting'),
+    (2, 'before_request'), (2, 'after_epoch'), (2, 'drain_sequence'), (2, 'drain_request'),
+    (2, 'missing_drain'), (2, 'old_token'), (2, 'old_publication'), (2, 'missing_epoch'),
+    (2, 'selected_sequence'), (2, 'selected_epoch'), (2, 'drain_epoch_type'),
+    (5, 'battle'), (5, 'missing_roster'), (5, 'missing_after'), (5, 'old_publication'),
+    (6, 'roster_frame'), (6, 'frame_type'), (6, 'missing_lifecycle'), (6, 'metadata'),
+]
+
+
+def read_pair_fixture(generation, delay, case, *, native_first=False):
+    def alter(kind, data):
+        if kind != 'lifecycle_observation' or data['sample']['observed_at'] != 10 * generation + delay:
+            return
+        life, roster, events = data['lifecycle'], data['roster'], data['events']
+        if case in ('missing_lifecycle', 'missing_roster'):
+            del data[case.removeprefix('missing_')]
+        elif case == 'battle':
+            life['battle'] = first_read(3 - generation, 0)[0]['battle_identity']
+        elif case in ('state', 'state_type'):
+            life['state'] = 3 if case == 'state' else float(life['state'])
+        elif case == 'metadata':
+            life['metadata']['stage_id'] = 'Obt/Weekly/level_weekly_armor_4'
+        elif case == 'not_ready':
+            life['ready'] = False
+        elif case == 'transiting':
+            life['transiting'] = True
+        elif case == 'roster_frame':
+            roster['frame'] -= 1
+        elif case in ('frame_type', 'boolean_frame'):
+            roster['frame'] = True if case == 'boolean_frame' else float(roster['frame'])
+        elif case == 'missing_epoch':
+            del events['drain']['epoch']
+        elif case == 'drain_epoch_type':
+            events['drain']['epoch'] = float(events['drain']['epoch'])
+        elif case.startswith('missing_'):
+            del events[case.removeprefix('missing_')]['native_publication']
+        elif case == 'before_request':
+            events['before']['native_publication']['sample_request'] = '0'
+        elif case == 'after_epoch':
+            events['after']['native_publication']['epoch'] -= 1
+        elif case == 'drain_sequence':
+            events['drain']['native_publication']['sequence'] -= 1
+        elif case == 'drain_request':
+            events['drain']['native_publication']['sample_request'] = '999'
+        elif case in ('selected_sequence', 'selected_epoch'):
+            # Matching copies still have to describe the outer watermarks.
+            for side in ('after', 'drain'):
+                events[side]['native_publication'][case.removeprefix('selected_')] -= 1
+        elif case == 'old_token':
+            events['drain']['native_publication']['token'] = events['before']['native_publication']['token']
+        elif case == 'old_publication':
+            events['drain']['native_publication'] = events['before']['native_publication'].copy()
+        else:
+            raise AssertionError(case)
+
+    return fixture(alter, native_first=native_first, refresh_round=generation)
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('delay,case', READ_PAIR_CASES)
+def test_physical_read_pair(generation, delay, case):
+    reason = 'invalid_first_read' if delay == 1 else 'invalid_sample_read'
+    with pytest.raises(audit.Refused, match=reason):
+        audit.check_stream(*read_pair_fixture(generation, delay, case))
+
+
+@pytest.mark.parametrize('side', ['before', 'after'])
+def test_physical_read_pair_accepts_non_sampling_publication(side):
+    def alter(kind, data):
+        if kind == 'lifecycle_observation' and data['events']:
+            publication = data['events'][side]['native_publication']
+            for key in ('kind', 'sample_request', 'sampling_serial'):
+                del publication[key]
+            publication['activity_begin'] = '9'
+            if side == 'after':
+                data['events']['drain']['native_publication'] = publication.copy()
+
+    assert [row['damage'] for row in audit.check_stream(*fixture(alter, refresh_round=2))] == [153, 306]
+
+
 REFRESH_CASES = [
     ('valid', None), ('pid', 'invalid_sample_read'), ('birth', 'invalid_sample_read'),
     ('missing_guard', 'invalid_sample_read'), ('wrong_serial', 'invalid_sample_read'),
@@ -869,10 +972,10 @@ def lifecycle_fixture(generation, case, *, native_first=False):
                 data['sample']['state'] = 3
             if case == 'resumed_playing' and data['sample']['observed_at'] == generation * 10 + 5:
                 data['kind'] = 'sample'
-                data['sample']['state'] = 2
+                data['sample']['state'] = data['lifecycle']['state'] = 2
             if case == 'resumed_playing' and data['sample']['observed_at'] == generation * 10 + 2:
                 data['kind'] = 'terminal'
-                data['sample']['state'] = 3
+                data['sample']['state'] = data['lifecycle']['state'] = 3
         if kind != 'published' or data['session'] != f'case:{generation}':
             return
         delay = data['observed_at'] - generation * 10

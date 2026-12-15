@@ -5975,5 +5975,63 @@
     "limitations": [
       "Only the supervisor records establish unattended execution. Offline replay checks recorded ACKs. Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
     ]
+  },
+  "review_sk5_physical_pair": {
+    "findings": [
+      "R51",
+      "R52"
+    ],
+    "reviewed_head": "e8f15309a1cbb9c93d0b6cf1b0ba44aa668b5431",
+    "scope": "Offline review of the fixed SK-5 recordings in live_series_168dc1c0, retained historical controls and in-memory derivatives.",
+    "repair": [
+      "For every physical sample, including terminal refreshes, match lifecycle battle, state and metadata to the sample and require an identical integer roster frame. Normal samples require a ready lifecycle outside transition.",
+      "Check the before, after and drain publications with NativeHookEventProbe._validated_publication_token and require integer sequence and epoch on each carrier. Match the entire drain publication to the closing mark. Keep the independent end and terminal tail rules."
+    ],
+    "regression_owners": [
+      "tests/test_sk5_data_audit.py",
+      "tests/test_ark41_offline.py",
+      "tests/test_bound_battle_audit.py"
+    ],
+    "verification": {
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py -k physical_read_pair",
+      "focused": "With the e8f1530 audit loaded in memory, 124 refusal checks failed and both non-sampling controls passed. All 126 passed after repair. Removing the roster frame and selected publication comparisons in memory caused 24 failures.",
+      "memory_controls": {
+        "method": "Replace a single observation with equal-length bytes via Path.open for b25769c1 line 1171 and 48f80def line 1187. Run evaluate_attempt and aggregate for each variant. Verify byte-for-byte equality of the source files afterwards.",
+        "per_record": [
+          "Replace lifecycle battle with the next battle, change state to 3 or stage to armor_4, decrement the roster frame, omit lifecycle or omit roster.",
+          "Decrement drain publication sequence or closing publication epoch, omit the drain publication, or copy the opening token or entire opening publication to the drain."
+        ],
+        "baseline": "All 22 variants returned 0 with two rounds and one SDK warning each.",
+        "repaired": "All 22 returned 1 with invalid_sample_read, no rounds and no warnings. Both originals retained two rounds and one warning each.",
+        "mixed_cli": "Use coexistence.main with the wrong battle on b25769c1, wrong sequence on 48f80def and the opening publication on de3ab1de line 1217. The original audit returned 0 with three passes and three warnings. The repaired audit returned 1 with three refusals, no warnings and retained_order.verified=false."
+      },
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <fresh canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "e591eb6918a42ee342e38a204b4d519e63e0f81bcb4654301a80dcacfe8b1c2f",
+        "comparison": "All 57 audit input hashes matched on disk. Both rounds and guarded sources for each attempt matched the supervisory receipt. All 1233 samples and six terminal reads had valid marks with different opening and closing tokens, including one non-sampling opening. Five terminal refreshes had no event batch."
+      },
+      "supervisor_series": "live_series_168dc1c0.verification.live_record_command returned 0. Rechecked the ledger, 84 original file hashes, 1244 publications, six archives and seven earlier failures in separate indexes.",
+      "compatibility": "All six retained_original_cases kept their counts, acceptance, status, reasons and exit codes, including two warnings and four refusals.",
+      "regression_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sdk_host_verdict.py tests/test_reason_direct.py tests/test_sdk_route_receipt_publication.py tests/test_local_coexistence.py tests/test_sk5_controller_identity.py tests/test_sk5_native_first_audit.py tests/test_sdk_exit_policy.py tests/test_ark41_offline.py tests/test_sk5_data_audit.py tests/test_prepare_ark41.py tests/test_replay_sk5_package.py tests/test_replay_single_journal.py tests/test_replay_terminal_outcome.py tests/test_bound_battle_audit.py tests/test_no_legacy_tk.py tests/test_battle_lifecycle.py tests/test_collection_session.py tests/test_lifecycle_full_cycle_panel.py tests/test_lifecycle_quality_isolation.py tests/test_next_native_battle_start.py tests/test_battle_history.py tests/test_lifecycle_events.py tests/test_multiplayer_integration.py tests/test_desktop_refresh_budget.py tests/test_event_retry.py tests/test_event_window_recovery.py tests/test_autochess_scope_end.py tests/test_desktop_native_autochess_projection.py tests/test_multiplayer_projection_snapshot.py tests/test_native_pc_repeated_battle_start.py tests/test_native_sampling_acquisition.py tests/test_native_pc_frida_probe.py tests/test_native_hook_portable.py::test_retained_inventory_is_exact_and_never_changes_runtime_admission tests/test_native_transport_recovery.py::test_large_range_is_paged_against_same_publication_without_ack tests/test_native_transport_recovery.py::test_second_battle_must_keep_the_same_origin_on_both_halves_of_a_split_response",
+      "regression": "With PYTEST_DISABLE_PLUGIN_AUTOLOAD=1, 3087 passed with zero skips."
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "Only the supervised run establishes unattended execution. Offline verification checks recorded ACKs. Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
+    ]
   }
 }

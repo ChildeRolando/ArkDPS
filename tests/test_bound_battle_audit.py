@@ -7,7 +7,7 @@ from acceptance.local_runtime import sk5_data_audit as audit
 from event_capture import read_event_batch
 from event_probe import verified_native_battle_start
 from test_next_native_battle_start import second_run
-from test_sk5_data_audit import fixture
+from test_sk5_data_audit import bind_physical_read, fixture
 
 
 def journal(count, fault=None):
@@ -42,6 +42,7 @@ def journal(count, fault=None):
             for point in (proof['before'], proof['after'], proof['drain']):
                 point.update(epoch=98, damage_settlement_scope=3)
                 point['initial_boundary'].update(epoch=90, damage_settlement_scope=3)
+                point['native_publication']['epoch'] = point['epoch']
     prior = deepcopy(by_time[15]['events']['after'])
     # Preserve the final physical read, then replay its marks on an empty end drain.
     end = deepcopy(by_time[15])
@@ -66,6 +67,7 @@ def journal(count, fault=None):
     initial.update(sample=sample)
     initial['events'].update(sequence=5+count, after=mark, before=deepcopy(mark))
     initial['events']['drain'].update(dr)
+    bind_physical_read(initial)
     dr = initial['events']['drain']
     published = next(row['data'] for row in entries if row['kind']=='published' and row['wall']==21)
     published.update(deepcopy(sample), rows=published['rows'], native_rows=deepcopy(sample['rows']))
@@ -240,7 +242,7 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
     evidence = end['events']
     if tail:
         physical['kind'] = 'terminal'
-        physical['sample']['state'] = publication['state'] = 3
+        physical['sample']['state'] = physical['lifecycle']['state'] = publication['state'] = 3
         publication.update(lifecycle_state='finalizing', event_status='finished')
         publication['statistics']['ended'] = True
         anchor = physical['events']['after']
@@ -270,6 +272,7 @@ def terminal_journal(count, fault=None, *, tail=False, next_prefix=True):
     if fault == 'epoch_regression':
         for point in (physical['events']['before'], physical['events']['after'], physical['events']['drain']):
             point['epoch'] = 99
+            point['native_publication']['epoch'] = point['epoch']
     if fault in ('scope_conflict', 'root_conflict'):
         for point in (physical['events']['before'], physical['events']['after'], physical['events']['drain']):
             if fault == 'scope_conflict':

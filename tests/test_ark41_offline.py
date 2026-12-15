@@ -11,10 +11,10 @@ from acceptance.local_runtime import ark41_offline as offline
 from acceptance.local_runtime import coexistence
 from test_sk5_data_audit import (
     DAMAGE_CASES, HIT_CASES, LEAVE_CASES, LIFECYCLE_CASES, LOADED, OBSERVATION_CASES, PROGRESS_CASES,
-    PROJECTION_CASES, READ_IDENTITY_CASES, REFRESH_CASES, SEED_CASES, SUMMARY_CASES, first_hit_fixture, fixture,
-    leave_fixture, lifecycle_fixture, observation_fixture,
-    progress_fixture, projection_fixture, publication_fixture, read_identity_fixture, seed_fixture, summary_fixture,
-    terminal_refresh_fixture,
+    PROJECTION_CASES, READ_IDENTITY_CASES, READ_PAIR_CASES, REFRESH_CASES, SEED_CASES, SUMMARY_CASES,
+    first_hit_fixture, fixture, leave_fixture, lifecycle_fixture, observation_fixture, progress_fixture,
+    projection_fixture, publication_fixture, read_identity_fixture, read_pair_fixture, seed_fixture,
+    summary_fixture, terminal_refresh_fixture,
 )
 
 
@@ -1117,6 +1117,14 @@ def test_observation_binding_gates_sdk_warning(tmp_path, monkeypatch, generation
 @pytest.mark.parametrize('delay,case,reason', READ_IDENTITY_CASES)
 def test_read_identity_gates_sdk_warning(tmp_path, monkeypatch, generation, delay, case, reason):
     args = read_identity_fixture(generation, delay, case, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('generation', [1, 2])
+@pytest.mark.parametrize('delay,case', READ_PAIR_CASES)
+def test_physical_read_pair_gates_sdk_warning(tmp_path, monkeypatch, generation, delay, case):
+    args = read_pair_fixture(generation, delay, case, native_first=True)
+    reason = 'invalid_first_read' if delay == 1 else 'invalid_sample_read'
     check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
 
 
