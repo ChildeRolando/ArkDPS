@@ -1039,10 +1039,40 @@ def test_native_first_frozen_readiness_gates_sdk_warning(tmp_path, monkeypatch, 
         lines.insert(-1, lines[-1].replace(b'stopped', case.encode()))
         args[0] = b''.join(lines)
 
-    run = tmp_path / 'run'
     ready_ns = first['started_ns'] + (100 if case == 'ready_late' else 0)
     if case == 'early_ready':
         ready_ns = args[3]['started_at'] * 10**9 - 100
+    check_native_warning(tmp_path, monkeypatch, args, reason, ready_ns)
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('original', None), ('equal', None), ('zero', 'controller_boundary'),
+    ('before_publication', 'controller_boundary'), ('inside_line', 'controller_boundary'),
+    ('foreign_scope', 'controller_boundary'),
+    ('includes_read', 'stale_first_read'), ('includes_equal_read', 'stale_first_read'),
+    ('early_read', 'stale_first_read'), ('late_100ns', 'capture_after_command'),
+])
+def test_second_replay_boundary_gates_sdk_warning(tmp_path, monkeypatch, case, reason):
+    from test_sk5_data_audit import second_replay_fixture
+
+    args = second_replay_fixture(case, native_first=True)
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
+
+
+@pytest.mark.parametrize('init_ready,reason', [
+    ({'pid': 2}, None), ({'pid': 3}, 'wrong_ready_identity'), ({}, 'wrong_ready_identity'),
+    ({'pid': 2.0}, 'wrong_ready_identity'), ({'pid': '2'}, 'wrong_ready_identity'),
+    ({'pid': True}, 'wrong_ready_identity'),
+])
+def test_native_first_game_init_pid_gates_sdk_warning(tmp_path, monkeypatch, init_ready, reason):
+    from test_sk5_data_audit import fixture
+
+    args = fixture(native_first=True, init_ready=init_ready)
+    check_native_warning(tmp_path, monkeypatch, args, reason, args[1]['rounds'][0]['started_ns'])
+
+
+def check_native_warning(tmp_path, monkeypatch, args, reason, ready_ns):
+    run = tmp_path / 'run'
     key = save_audit_run(run, monkeypatch, args, native_first=True, ready_ns=ready_ns)
     monkeypatch.setattr(offline.exits, 'attempt_path', lambda *args: run)
     monkeypatch.setattr(offline.exits, 'classify_tree', lambda *args: 'late_sdk_only')
@@ -1057,6 +1087,7 @@ def test_native_first_frozen_readiness_gates_sdk_warning(tmp_path, monkeypatch, 
     assert row['reason'] == reason
     if reason is None:
         assert row['data_intact'] and result['exit_code'] == 0 and len(result['warnings']) == 1
+        assert len(row['rounds']) == 2
     else:
         assert result['exit_code'] == 1 and result['warnings'] == []
         assert not row.get('data_intact') and not row.get('data_audit_intact')

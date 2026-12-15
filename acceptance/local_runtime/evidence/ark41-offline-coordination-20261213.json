@@ -5554,5 +5554,58 @@
       "The supervisor's original series proves unattended execution. This offline review does not grant permission to launch another client.",
       "Independent review pending. Normal terminal, lossless exit, fully offline cold start and startup root cause remain unverified."
     ]
+  },
+  "review_replay_boundaries_and_init_pid": {
+    "date": "2026-12-15",
+    "findings": ["R34", "R35"],
+    "reviewed_head": "dc2728e155a350d652689bc28aefa417a5e21be9",
+    "scope": "Offline review of live_series_168dc1c0 and in-memory controls",
+    "failure": "A second command boundary could include its own first read or misstate earlier publications. An initialization record could name a different PID. Both defects allowed an SDK warning with an incorrect pass.",
+    "repair": [
+      "Match both byte offsets to line starts and prior published scopes in one journal scan. Include the first hit publication before the second command. Compare each frozen wall to the command in decimal seconds. Each first event read must fall outside the frozen prefix and cannot precede its command.",
+      "Check the integer PID in every supplied native-first observer_game_init_ready record against the target process."
+    ],
+    "regression_owners": ["tests/test_sk5_data_audit.py", "tests/test_ark41_offline.py"],
+    "verification": {
+      "focused_command": "python -B -X utf8 -m pytest -p no:cacheprovider -q --assert=plain --tb=short tests/test_sk5_data_audit.py tests/test_ark41_offline.py -k 'second_replay_boundary or native_first_game_init_pid'",
+      "baseline": "Loading the audit from dc2728e in memory gave 23 failures and 9 passes. Two failures concerned the reason for an already rejected mid-line offset.",
+      "focused": "32 passed after repair.",
+      "regression": "1432 passed, zero skipped, exit 0 using live_series_168dc1c0.verification.regression_command and regression_environment with a fresh XML path.",
+      "mutation_checks": "Disabling the second time check, prefix comparison or first read position check caused 3, 4 and 2 failures respectively. Inverting the PID comparison caused 2 failures. The initial time mutation also affected round one, so the second command was tested in isolation.",
+      "supervisor_series": "The existing live_record_command returned 0 for three starts, six battles, 1244 publications, three late SDK warnings and a stopped executor. The two earlier failure indexes matched their recorded digests. Their seven failed runs were excluded.",
+      "complete_cli": {
+        "command": "python -B -X utf8 -m acceptance.local_runtime.coexistence --offline-ark41 <168dc1c0/input.json> --prepared <ark41-prepare-next-battle-17594ba> --output-dir <new canonical directory>",
+        "exit_code": 0,
+        "passed": 3,
+        "warnings": 3,
+        "retained_order_verified": true,
+        "retained_package_files_per_run": 695,
+        "result_sha256": "5c05aac901c74cb0c124c96d12fd2f998e2b1d2de55aa51b3bd155ded6989fcb",
+        "comparison": "Only tool_sha256 differed from the retained review."
+      },
+      "memory_controls": {
+        "method": "Overlay only second boundary.offset, the final frozen wall or observer_game_init_ready.data.pid in memory. Run evaluate_attempt and aggregate on each case. All 11 negatives exited 1 with no warnings, data_intact or per-round results.",
+        "b25769c1": {"zero": 0, "late": 16560720, "includes_read": 16621008, "inside_line": 16621009, "init_pid_delta": 1},
+        "48f80def": {"zero": 0, "late": 17627453, "includes_read": 17683721, "inside_line": 17683722, "init_pid_delta": 1},
+        "48f80def_second_command_ns": 1797285551192122400,
+        "equal_wall": "1797285551.1921224 returned 0 with two rounds and one warning.",
+        "late_wall": "1797285551.1921225 returned capture_after_command.",
+        "unchanged_input_sha256_count": 54
+      }
+    },
+    "durable_knowledge": {
+      "spec_deviation": false,
+      "new_invariant": false,
+      "regression_condition_found": true,
+      "roadmap_state_changed": false,
+      "new_acceptance_outcome": false
+    },
+    "actual_client_executions": 0,
+    "consecutive_three_runs_verified": false,
+    "whole_ticket_acceptance": false,
+    "limitations": [
+      "The supervisor's records establish unattended execution. Independent review remains pending.",
+      "Normal settlement, lossless exit, fully offline cold start and the causes of SDK and startup failures remain unverified."
+    ]
   }
 }

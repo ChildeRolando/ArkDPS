@@ -66,7 +66,7 @@ def record(index, doubles=False, *, epoch=0):
 
 
 def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, native_first=False,
-            bootstrap_wall=None):
+            bootstrap_wall=None, init_ready=None, second_wall=None):
     """Use memory only. A complete source records both battles and two production readbacks."""
     root = dict(pid=2, birth_filetime=audit.EPOCH + 10_000_000)
     control = dict(rounds=[], sandbox_leaves=[])
@@ -95,6 +95,8 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
     emit("connected", epoch+3 if connected_wall is None else connected_wall,
          dict(pid=root['pid'], process_instance=identity))
     if native_first:
+        if init_ready is not None:
+            emit('observer_game_init_ready', epoch+3, init_ready)
         source = dict(provider='arkdps-native-hooks', frida_required=False,
                       dll_sha256=pin['members_sha256']['collector/native_pc/native_event_runtime/ArkDPS.NativeEvents.dll'])
         emit('observer_ready', epoch+4, dict(probe_source=source, enemy_entry_ready=True,
@@ -106,6 +108,8 @@ def fixture(mutate=None, *, empty_read=False, connected_wall=None, epoch=0, nati
     for n in (1, 2):
         hit, leave, timeline, events = record(n, doubles=(n == 2), epoch=epoch)
         native, name = hit["native_session"], hit["battle_id"]
+        if n == 2 and second_wall is not None:
+            emit("native_hook_request_timing", second_wall, {})
         hit["boundary"] = dict(sessions=list(archives), battles=list(archives), offset=len(raw))
         control["rounds"].append(hit)
         control["sandbox_leaves"].append(leave)
@@ -261,6 +265,68 @@ def test_first_replay_boundary_cannot_exclude_connection():
     args[1]['rounds'][0]['boundary']['offset'] = args[0].index(b'\n') + 1
     with pytest.raises(audit.Refused, match='connection_outside_boundary'):
         audit.check_stream(*args)
+
+
+def second_replay_fixture(case, *, native_first=False):
+    wall = {'equal': '1797285513.8331511', 'late_100ns': '1797285513.8331512',
+            'late_200ns': '1797285513.8331513'}.get(case)
+    args = fixture(native_first=native_first, epoch=1797285493, second_wall=wall)
+    raw, controller = args[:2]
+    first, second = controller['rounds']
+    boundary = second['boundary']
+    start = boundary['offset']
+    if wall:
+        second['started_ns'] = 1797285513833151100
+    elif case == 'zero':
+        boundary['offset'] = 0
+    elif case == 'before_publication':
+        boundary['offset'] = raw.index(b'\n', first['boundary']['offset']) + 1
+    elif case == 'before_hit':
+        boundary['offset'] = first['publication']['offset']
+    elif case in ('sessions', 'battles'):
+        boundary[case] = []
+    elif case == 'foreign_scope':
+        boundary.update(sessions=['foreign'], battles=['foreign'])
+    elif case == 'inside_line':
+        boundary['offset'] -= 1
+    elif case == 'float_offset':
+        boundary['offset'] = float(start)
+    elif case == 'float_command':
+        second['started_ns'] = float(second['started_ns'])
+    elif case in ('includes_read', 'includes_equal_read', 'early_read'):
+        end = raw.index(b'\n', start) + 1
+        # Leave the later publication and its offsets unchanged. Even a first
+        # read stamped exactly at command time cannot be in the frozen prefix.
+        if case != 'includes_read':
+            row = raw[start:end].replace(b'"wall": 1797285514', b'"wall": 1797285513')
+            args[0] = raw[:start] + row + raw[end:]
+        if case == 'early_read':
+            second['started_ns'] += 100
+        else:
+            boundary['offset'] = end
+    else:
+        assert case == 'original'
+    return args
+
+
+@pytest.mark.parametrize('case,reason', [
+    ('original', None), ('equal', None),
+    ('zero', 'controller_boundary'), ('before_publication', 'controller_boundary'),
+    ('before_hit', 'controller_boundary'), ('inside_line', 'controller_boundary'),
+    ('sessions', 'controller_boundary'), ('battles', 'controller_boundary'),
+    ('foreign_scope', 'controller_boundary'),
+    ('float_offset', 'controller_boundary'), ('float_command', 'controller_boundary'),
+    ('late_100ns', 'capture_after_command'), ('late_200ns', 'capture_after_command'),
+    ('includes_read', 'stale_first_read'), ('includes_equal_read', 'stale_first_read'),
+    ('early_read', 'stale_first_read'),
+])
+def test_second_replay_boundary(case, reason):
+    args = second_replay_fixture(case)
+    if reason is None:
+        assert len(audit.check_stream(*args)) == 2
+    else:
+        with pytest.raises(audit.Refused, match=reason):
+            audit.check_stream(*args)
 
 
 class TestDamageAudit(unittest.TestCase):

@@ -318,22 +318,22 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     require(set(histories) == set(scopes), "history_set")
     require(len({h["hit_status"]["damage"]["battle"] for h in hits}) == 2, "betterbattle_scope_reuse")
     check_time = (root["birth_filetime"] - EPOCH) * 100
+    pending_commands = {}
     for index, (hit, leave) in enumerate(zip(hits, leaves), 1):
+        position = hit["boundary"]["offset"]
+        require(type(position) is int and position > 0 and type(hit["started_ns"]) is int,
+                "controller_boundary")
+        pending_commands[position] = hit
         check_snapshot(hit, leave)
         require(hit["round"] == leave["round"] == index and check_time < hit["started_ns"]
                 and hit["native_session"].startswith(f"{root['pid']}:{root['birth_filetime']}:"),
                 "foreign_round")
-        boundary = hit["boundary"]
-        require(boundary["sessions"] == boundary["battles"] == scopes[:index - 1], "controller_boundary")
         check_time = max(leave["status"]["mtime_ns"], leave["status"]["home_sync_s"] * 10**9)
     require(check_time < exit_ns, "exit_before_leave")
     require(raw.endswith(b"\n"), "truncated_journal")
     first_boundary = hits[0]["boundary"]["offset"]
-    first_command = hits[0]["started_ns"]
-    require(type(first_boundary) is int and first_boundary > 0 and type(first_command) is int,
-            "controller_boundary")
-    command_wall = Decimal(first_command) / 1_000_000_000
-    frozen_wall = 0
+    require(first_boundary < hits[1]["boundary"]["offset"], "controller_boundary")
+    exact_wall = 0
     source_build = None
     markers = {"metadata", "connected", "stopped", "coverage_closed"}
     errors = {"failure", "error", "history_save_error", "archive_error"}
@@ -344,7 +344,7 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     offset, last_wall, event_seq, last_lifecycle, samples = 0, 0, 0, 0, 0
     previous, report = None, []
     new_generation = True
-    lines = set()
+    published_scopes = []
     events = []
     archived = None
     counts = {}
@@ -355,9 +355,19 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
     tail_expected = False
     observed_terminal, prior_archive, prefix_proof = None, None, None
     for line in raw.splitlines(keepends=True):
-        msg = decode(line)
-        lines.add(offset)
         start, offset = offset, offset + len(line)
+        # A boundary is the start of the next line. Check only publications
+        # already validated in the prefix, before consuming this line.
+        if start in pending_commands:
+            command = pending_commands.pop(start)
+            prefix = command["boundary"]
+            require(prefix["sessions"] == prefix["battles"] == published_scopes, "controller_boundary")
+            require(exact_wall <= Decimal(command["started_ns"]) / 1_000_000_000, "capture_after_command")
+            if start == first_boundary and native_ready_ns is not None:
+                source_build = check_native_readiness(
+                    seen, controller["arkpie_ready"], root, sk5_candidate(profile))
+                require(native_ready_ns <= command["started_ns"], "ready_after_command")
+        msg = decode(line)
         kind, x, wall = msg["kind"], msg["data"], msg["wall"]
         require(number(wall) and wall >= last_wall and wall * 1e9 < exit_ns, "journal_time")
         last_wall = wall
@@ -369,23 +379,21 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
         # The controller waits for READY, freezes the journal, then starts replay.
         if kind == "connected":
             require(offset <= first_boundary, "connection_outside_boundary")
-        # At Unix epoch scale two adjacent 100 ns ticks can share one float.
-        if offset <= first_boundary or kind == "metadata":
-            clocks = decode(line, exact_clocks=True)
-            require(clocks["wall"] >= frozen_wall, "journal_time")
-            frozen_wall = clocks["wall"]
-        if offset == first_boundary:
-            require(frozen_wall <= command_wall, "capture_after_command")
-            if native_ready_ns is not None:
-                source_build = check_native_readiness(
-                    seen, controller["arkpie_ready"], root, sk5_candidate(profile))
-                require(native_ready_ns <= first_command, "ready_after_command")
+        if native_ready_ns is not None and kind == "observer_game_init_ready":
+            require(isinstance(x, dict) and type(x.get("pid")) is int and x["pid"] == root["pid"],
+                    "wrong_ready_identity")
+        # Preserve decimal seconds through both command boundaries and each
+        # first read. Adjacent 100 ns ticks can share the same float.
+        if pending_commands or not active:
+            preserve_clock_fields(line, msg)
+            require(msg["wall"] >= exact_wall, "journal_time")
+            exact_wall = msg["wall"]
         if kind == "metadata":
             # capture_cli takes started_at before stamping the first journal row.
             require(start == 0, "journal_metadata_order")
-            started, summarized = clocks["data"].get("started_at"), summary.get("started_at")
+            started, summarized = x.get("started_at"), summary.get("started_at")
             require(clock_number(started) and clock_number(summarized)
-                    and Decimal(str(started)) == Decimal(str(summarized)) and started <= clocks["wall"],
+                    and Decimal(str(started)) == Decimal(str(summarized)) and started <= exact_wall,
                     "capture_start_mismatch")
         if kind == "lifecycle_observation":
             require(x["sequence"] == last_lifecycle + 1, "lifecycle_gap")
@@ -396,6 +404,10 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                 continue
             n = len(report)
             require(n < 2 and archived is None and x["generation"] == n + 1, "drain_generation")
+            if not active:
+                hit = hits[n]
+                require(start >= hit["boundary"]["offset"]
+                        and exact_wall >= Decimal(hit["started_ns"]) / 1_000_000_000, "stale_first_read")
             dr = x["events"]["drain"]
             if native_ready_ns is not None:
                 require(source_build is not None and dr.get("source_build") == source_build, "wrong_source_build")
@@ -522,6 +534,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                     "publication_watermark")
             if new_generation:
                 require(x["frame"] < 487, "missing_pre_deploy_baseline")
+                # publication_identity binds session and battle_id to the same scope.
+                published_scopes.append(x["session"])
                 revision = 0
                 new_generation = False
             else:
@@ -539,6 +553,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
                     require(first_pub == hit["publication"] and hit["frame"] == x["frame"]
                             and hit["event_watermark"] == mark and wall * 1e9 < leave["issued_ns"],
                             "first_hit_proof")
+                    if n == 0:
+                        require(offset <= hits[1]["boundary"]["offset"], "controller_boundary")
             else:
                 require(damage is None or numeq(damage, 0), "premature_damage")
             previous = x
@@ -589,8 +605,8 @@ def check_stream(raw, controller, root, summary, histories, timeline, exit_ns, p
             first_pub, archived, new_generation, events = None, None, True, []
         if "stopped" in seen:
             require(offset == len(raw), "trailing_journal_data")
-    require(len(report) == 2 and not active and not archived and
-            all(hit["boundary"]["offset"] in lines for hit in hits), "incomplete_rounds")
+    require(len(report) == 2 and not active and not archived, "incomplete_rounds")
+    require(not pending_commands, "controller_boundary")
     require("stopped" in seen and last_wall == summary["ended_at"] and summary["samples"] == samples
             and counts.get("retry", 0) == summary["retries"] and seen["metadata"]["head"] == sk5_candidate(profile)["head"]
             and seen["connected"]["process_instance"] == summary["process_instance"], "capture_boundary")
