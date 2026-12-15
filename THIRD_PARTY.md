@@ -48,7 +48,12 @@ Arknights / 上海鹰角网络科技有限公司，仅用于学习与交流；�
 `assets/enemy_portraits/manifest.json` 记录每个 `enemy_*` 原始 PNG 的 SHA-256、图集坐标与摘要。
 `vendor/ark-source/game_data/catalogs/enemy_names.json` 与 `enemy_handbook.json` 来自同一份
 `gamedata/excel/enemy_handbook_table.json`。素材更新入口只提取名称、图鉴编号和描述。
-统计使用的 `enemyLevel` 仍由既有敌人图鉴数据提供。
+公开版及没有记录分类版本的历史仍使用既有图鉴的 `enemyLevel`。
+私有 C8 新采集的首领筛选另用[国服敌人图鉴固定版本](https://github.com/Kengxxiao/ArknightsGameData/blob/9aeb1e8b025ba6719a299dd915161b92a989af3e/zh_CN/gamedata/excel/enemy_handbook_table.json)，
+原件 SHA-256 为 `fac8ac3c16498f599bec979ec781e556c3879972d8cb0ee53c03586f56dfe625`。
+用 `python tools/build_enemy_ranks.py INPUT --sha256 SHA256` 抽取完整的 ID 和等级映射。
+派生数据保存在 `vendor/arknights-game-data/enemy-ranks/`，文件名为内容摘要。
+后续版本保留旧快照，现有战绩和回放继续使用原分类。
 素材版权归 Arknights / 上海鹰角网络科技有限公司，仅用于学习与交流，不重新声明为本项目自有素材。
 
 干员、召唤物和装置名称可从 [Kengxxiao/ArknightsGameData 的国服角色表](https://github.com/Kengxxiao/ArknightsGameData/blob/6f63c14e27b847ef74b53b00fe51fc322b3cd7ff/zh_CN/gamedata/excel/character_table.json)按原生 ID 提取。

@@ -17,6 +17,7 @@ from threading import RLock
 
 from autochess_context import (MAX_MEMBERSHIPS, PHASE_NAMES, NATIVE_AUTOCHESS_CHARACTER_COUNTERS,
                                native_autochess_scope_id, valid_player_uid)
+from boss_catalog import valid_rank_catalog
 from event_probe import settlement_failure_samples
 from game_assets import row_unit
 from source_classification import classify_unmapped_source, DIAGNOSTIC_LABELS
@@ -209,6 +210,8 @@ def _validate_hp_evidence(lane, statistics):
 
 def _validate_statistics_hp_evidence(statistics):
     ledger_only = statistics.get('atomic_hp_settlement_version') == 8
+    if 'enemy_rank_catalog' in statistics:
+        _require(ledger_only and valid_rank_catalog(statistics['enemy_rank_catalog']), 'invalid enemy rank catalog')
     if 'unapplied_modifiers' in statistics:
         count = statistics['unapplied_modifiers']
         _require(ledger_only and type(count) is int and 0 < count < 2**53, 'invalid unapplied modifier count')

@@ -69,7 +69,8 @@ class MultiplayerBattleStatistics:
     retain observed evidence. result() includes frozen previous identity epochs.
     """
 
-    def __init__(self):
+    def __init__(self, *, enemy_rank_catalog=None):
+        self._enemy_rank_catalog = enemy_rank_catalog
         self._names = load_character_names()
         self._enabled = False
         self._base_round = None
@@ -260,6 +261,7 @@ class MultiplayerBattleStatistics:
             if self._native_mode and self._collection_mode == 'local' and key != self._local_account_uid:
                 continue
             stats = Statistics(f'{self._scope}:{key}', self._start)
+            stats.enemy_rank_catalog = self._enemy_rank_catalog
             stats.settlement_sides_known = True
             # An empty counter snapshot establishes the clock only. No source
             # receives a fabricated damage/healing counter.

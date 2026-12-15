@@ -133,6 +133,7 @@ class Statistics:
         self.boss_observed_from = None
         self.boss_target_unknown = set()
         self.boss_damage_incomplete = False
+        self.enemy_rank_catalog = None
         self.partial_damage_enabled = False
         # Legacy captures replay with the policy that produced their recorded
         # values. Current observers declare the stricter settlement policy.
@@ -561,7 +562,8 @@ class Statistics:
                 else:
                     self.settlement_unscoped = True
                     self.settlement_unscoped_hits += 1
-                if self.damage_settlement_version >= 6 and (not valid_target or classify_boss(target) is not False):
+                if self.damage_settlement_version >= 6 and (not valid_target or
+                        classify_boss(target, catalog=self.enemy_rank_catalog) is not False):
                     self.settlement_boss_unassigned += 1
                     if owner is not None:
                         self.settlement_boss_missing[owner] = self.settlement_boss_missing.get(owner, 0) + 1
@@ -609,7 +611,7 @@ class Statistics:
             meter = self.settled[owner] = DamageSettlement()
         meter.hit(*args, overkill=overkill, initial_skill_unknown=initial_unknown, source=source,
                   hp_evidence=hp_evidence, independent_effective=independent_effective, ledger_shield_total=shield_total)
-        boss = classify_boss(target)
+        boss = classify_boss(target, catalog=self.enemy_rank_catalog)
         if boss is True:
             meter = self.settled_boss.get(owner)
             if meter is None:
@@ -2211,6 +2213,8 @@ class Statistics:
             if self._ledger_only:
                 result['atomic_hp_settlement_version'] = 8
                 result['hp_settlement_basis'] = LEDGER_ONLY_BASIS
+                if self.enemy_rank_catalog is not None:
+                    result['enemy_rank_catalog'] = self.enemy_rank_catalog
                 if self.unapplied_modifiers:
                     result['unapplied_modifiers'] = self.unapplied_modifiers
             elif self.atomic_hp_settlement_version in (2, 3, 4, 5, 6, 7):

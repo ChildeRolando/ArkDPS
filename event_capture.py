@@ -7,6 +7,7 @@ from atomic_hp import atomic_hp_provenance, atomic_settlement_resolutions
 from collections import deque
 from copy import deepcopy
 
+from boss_catalog import capture_rank_catalog
 from collector import SampleUnavailable, BattleChanged, UnsupportedVersion
 from event_observer import ObserverReadRetry
 from event_probe import (NativePcBinding, NativePcProbeContract, _ROUND_START_BINDING, _ROUND_START_PREFIX_LIMIT,
@@ -523,6 +524,11 @@ class LiveEventCapture:
             self.adapter.update(sample, roster, **source_attribution_batch(
                 drained, self.adapter.event_stream.sequence if self.adapter.event_stream else sequence, sequence,
                 sample=sample, mark=after))
+            # The direct collector has no BattleFeed envelope. Store the same
+            # projection choice beside its first diagnostic drain.
+            if self.initial_drain and atomic_hp_settlement_capability(drained) == 8:
+                catalog = self.adapter.statistics.enemy_rank_catalog = capture_rank_catalog()
+                drained = dict(drained, enemy_rank_catalog=catalog)
             self.audit('drain', drained)
             result = self.ingest(sample, roster, sequence, drained, mark=after)
             acknowledge_event_batch(self.observer, sequence)

@@ -19,6 +19,7 @@ import uuid
 
 from autochess_context import (NATIVE_AUTOCHESS_CHARACTER_COUNTERS, native_autochess_scope_id,
                                native_autochess_event_identity)
+from boss_catalog import capture_rank_catalog, valid_rank_catalog
 from snapshot_adapter import BattleStatisticsAdapter, FrameMismatch, AdapterError, MappingUnavailable
 from terminal_counters import terminal_counter_resolution
 from event_capture import (LiveEventCapture, CaptureRetry, read_event_batch,
@@ -786,6 +787,10 @@ class BattleFeed:
                 # The producer handed off these freshly decoded records. Marks
                 # and the rest of the event envelope still need their own copies.
                 memo = {id(records): records}
+        # Host classification is a projection input, outside the native mark,
+        # the original event pages and their acknowledgement.
+        if kind == 'sample' and events and atomic_hp_settlement_capability(events.get('drain')) == 8:
+            events = dict(events, enemy_rank_catalog=capture_rank_catalog())
         return BattleObservation(self.id, self.sequence, self.generation,
                                  kind, deepcopy(sample), roster, reason, deepcopy(events, memo),
                                  deepcopy(self.current_lifecycle), deepcopy(round_reset), deepcopy(read_error),
@@ -1768,7 +1773,8 @@ class BattleSessions:
                 return
             if self.multiplayer is None:
                 from multiplayer_battle import MultiplayerBattleStatistics
-                self.multiplayer = MultiplayerBattleStatistics()
+                self.multiplayer = MultiplayerBattleStatistics(
+                    enemy_rank_catalog=self.adapter.statistics.enemy_rank_catalog)
             self._multiplayer_call('consume', observation.sample, observation.roster, sequence,
                                    drained, mark=mark, round_id=self.battle_id, return_result=False,
                                    terminal=observation.kind == 'terminal',
@@ -2813,6 +2819,12 @@ class BattleSessions:
                 else:
                     adapter.update(observation.sample, observation.roster,
                                    **self._source_attribution(observation))
+                # Bind once per generation, before consuming a retained opening
+                # or installing player projections. Missing on older captures.
+                if ('enemy_rank_catalog' in (observation.events or {})
+                        and atomic_hp_settlement_capability(observation.events.get('drain')) == 8):
+                    catalog = observation.events['enemy_rank_catalog']
+                    adapter.statistics.enemy_rank_catalog = catalog if valid_rank_catalog(catalog) else 'unavailable'
                 self.adapter = adapter
                 self.capture = LiveEventCapture(None)
                 self.capture.adapter = adapter
@@ -2829,7 +2841,8 @@ class BattleSessions:
                 if (previous_multiplayer is not None and observation.events
                         and isinstance(observation.events.get('drain'), dict)):
                     from multiplayer_battle import MultiplayerBattleStatistics
-                    self.multiplayer = MultiplayerBattleStatistics()
+                    self.multiplayer = MultiplayerBattleStatistics(
+                        enemy_rank_catalog=self.adapter.statistics.enemy_rank_catalog)
                     self.multiplayer.inherit_settlement_scopes(previous_multiplayer, observation.sample)
                 self.multiplayer_error = None
                 self.metadata = self._metadata(observation.sample)
