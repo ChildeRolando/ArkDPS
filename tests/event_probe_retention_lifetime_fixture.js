@@ -176,7 +176,7 @@ for(const stage of ['discard','journal','contexts']){
 const tempParent=path.resolve(os.tmpdir()),temp=fs.mkdtempSync(path.join(tempParent,'arkdps-retention-startup-'));
 assert.equal(path.dirname(temp),tempParent);
 try{
- for(const file of [adapter,'event_probe_runtime.js','event_probe_autochess.js','event_probe_store.js']){
+ for(const file of [adapter,'event_probe_runtime.js','event_probe_autochess.js','event_probe_store.js','event_probe_legacy.js']){
   let source=fs.readFileSync(path.join(root,file),'utf8');
   if(file==='event_probe_runtime.js'){
    assert.equal(source.split('function resetDamageSettlementScope(){').length,2);

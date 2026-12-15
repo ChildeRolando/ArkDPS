@@ -21,25 +21,28 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_source_composition_and_component_hashes_bind_the_same_bytes(platform, adapter, tmp_path):
     context = "event_probe_autochess.js"
     store = "event_probe_store.js"
-    for name in (store, context, adapter, "event_probe_runtime.js"):
+    legacy = "event_probe_legacy.js"
+    for name in (store, context, adapter, "event_probe_runtime.js", legacy):
         # Production checkout/package may contain CRLF. Compilation matches
         # the existing read_text boundary; file hashes still bind raw bytes.
         raw = (ROOT / name).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
         (tmp_path / name).write_bytes(raw)
     assembled = assemble_probe_source(platform, directory=tmp_path)
     manifest = assembled.audit()
-    assert manifest["assembly_version"] == 3
+    assert manifest["assembly_version"] == 4 and manifest['settlement_writer'] == 'legacy'
+    assert manifest['legacy_file'] == legacy
     assert manifest["adapter_file"] == adapter
     assert manifest["runtime_file"] == "event_probe_runtime.js"
     assert manifest["context_file"] == context
     assert manifest["store_file"] == store
-    for key, name in (("store", store), ("context", context), ("adapter", adapter), ("runtime", "event_probe_runtime.js")):
+    for key, name in (("store", store), ("context", context), ("adapter", adapter),
+                      ("runtime", "event_probe_runtime.js"), ("legacy", legacy)):
         raw = (tmp_path / name).read_bytes()
         assert manifest[key + "_sha256"] == hashlib.sha256(raw).hexdigest()
         normalized = raw.decode().replace("\r\n", "\n")
         assert manifest[key + "_source_sha256"] == hashlib.sha256(normalized.encode()).hexdigest()
     expected = "\n".join((tmp_path / name).read_text(encoding="utf-8")
-                         for name in (store, context, adapter, "event_probe_runtime.js"))
+                         for name in (store, context, adapter, "event_probe_runtime.js", legacy))
     assert assembled.source == expected
     assert manifest["assembled_sha256"] == hashlib.sha256(expected.encode()).hexdigest()
 
@@ -69,7 +72,7 @@ def test_missing_or_wrong_source_format_cannot_fall_back_to_a_different_probe(tm
 
 def test_source_reader_assembles_exact_verified_snapshot_without_disk_rereads(tmp_path):
     expected = assemble_probe_source('native_pc')
-    names = (expected.adapter_file, expected.runtime_file, expected.context_file, expected.store_file)
+    names = (expected.adapter_file, expected.runtime_file, expected.context_file, expected.store_file, expected.legacy_file)
     snapshot = {tmp_path / name: (ROOT / name).read_bytes() for name in names}
     calls = []
 
@@ -90,7 +93,7 @@ def test_source_reader_assembles_exact_verified_snapshot_without_disk_rereads(tm
 
 def test_store_is_read_once_and_hashes_the_exact_admitted_snapshot(tmp_path):
     expected = assemble_probe_source('native_pc')
-    names = (expected.adapter_file, expected.runtime_file, expected.context_file, expected.store_file)
+    names = (expected.adapter_file, expected.runtime_file, expected.context_file, expected.store_file, expected.legacy_file)
     snapshot = {name: (ROOT / name).read_bytes() for name in names}
     counts = {name: 0 for name in names}
     def read(path):
@@ -122,15 +125,46 @@ def test_missing_store_cannot_fall_back_to_the_old_three_part_assembly(tmp_path)
 
 def test_amount_skill_and_settlement_logic_has_one_shared_owner():
     common = (ROOT / "event_probe_runtime.js").read_text(encoding="utf-8")
-    for name in ("record", "settleDamage", "skillIdentity", "recordHpContext",
+    legacy = (ROOT / 'event_probe_legacy.js').read_text(encoding='utf-8')
+    assert legacy.count('function settleDamage(') == 1 and 'function settleDamage(' not in common
+    for name in ("record", "registerLedgerHit", "skillIdentity", "recordHpContext",
                  "markEvents", "readEvents", "ackEvents", "installEnemyStateHooks"):
         assert common.count("function " + name + "(") == 1
+        assert "function " + name + "(" not in legacy
         for adapter in ("event_probe_android2791.js", "event_probe_native_pc.js"):
             assert "function " + name + "(" not in (ROOT / adapter).read_text(encoding="utf-8")
     for adapter in ("event_probe_android2791.js", "event_probe_native_pc.js"):
         source = (ROOT / adapter).read_text(encoding="utf-8")
+        assert 'function settleDamage(' not in source
         for event_field in ("settlement_complete", "skill_start", "shield_absorbed", "mitigation_before"):
             assert event_field not in source
+
+
+def test_ledger_is_a_complete_four_module_program_without_the_old_writer(tmp_path):
+    full = assemble_probe_source('native_pc')
+    for name in (full.adapter_file, full.runtime_file, full.context_file, full.store_file):
+        (tmp_path / name).write_bytes((ROOT / name).read_bytes())
+    assembled = assemble_probe_source('native_pc', directory=tmp_path, ledger_only=True)
+    manifest = assembled.audit()
+    assert manifest['settlement_writer'] == 'ledger'
+    assert manifest['legacy_file'] is manifest['legacy_sha256'] is manifest['legacy_source_sha256'] is None
+    assert assembled.assembled_sha256 != full.assembled_sha256
+    assert assembled.runtime_sha256 == full.runtime_sha256
+    assert full.source == assembled.source + '\n' + (ROOT / full.legacy_file).read_text(encoding='utf-8')
+    code = """const {loadProbeSource}=require('./tests/native_pc_frida_probe_fixture.js');
+      const crypto=require('node:crypto');
+      process.stdout.write(crypto.createHash('sha256').update(loadProbeSource(process.argv[1],false,true)).digest('hex'));"""
+    assert subprocess.check_output(['node', '-e', code, str(tmp_path / full.adapter_file)],
+                                   cwd=ROOT, text=True, timeout=30) == assembled.assembled_sha256
+    with pytest.raises(FileNotFoundError, match='event_probe_legacy'):
+        assemble_probe_source('native_pc', directory=tmp_path)
+    (tmp_path / full.legacy_file).write_bytes(b'not the legacy module')
+    with pytest.raises(ValueError, match='legacy settlement writer'):
+        assemble_probe_source('native_pc', directory=tmp_path)
+    with pytest.raises(ValueError, match='ledger-only'):
+        assemble_probe_source('mumu', ledger_only=True)
+    with pytest.raises(ValueError, match='ledger-only'):
+        assemble_probe_source('native_pc', ledger_only=1)
 
 
 @pytest.mark.parametrize(("platform", "source_build"), [

@@ -38,7 +38,11 @@ def test_build_source_exact_selection_and_isolation(monkeypatch, requested):
     else:
         manifest['atomic_hit_evidence'] = requested
     monkeypatch.setattr(internal_entry, 'portable_manifest', lambda path: manifest)
-    _, source = native_hook_source._native_source(ROOT)
+    assembled, source = native_hook_source._native_source(ROOT)
+    assert assembled.audit()['settlement_writer'] == ('ledger' if requested is True else 'legacy')
+    for function in ('settleDamage', 'publishLegacyDamage', 'atomicHpWrite', 'overkillEvidence',
+                     'verifiedInterleavedParent', 'matchOutputSettlement', 'finalizeUnverifiedSettlement'):
+        assert source.count('function ' + function + '(') == int(requested is not True)
     assert source.count(PREFIX) == int(requested is True)
     assert 'globalThis.arkdpsAtomicNominalResult = true;\n' in source
     assert 'globalThis.arkdpsAtomicShieldTotal = true;\n' not in source

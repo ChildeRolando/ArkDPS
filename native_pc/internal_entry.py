@@ -71,7 +71,7 @@ def atomic_nominal_result(root):
 
 
 def atomic_hit_evidence(root):
-    """C7 is an explicit PC development package profile, with no environment override."""
+    """C8 is an explicit PC development package profile, with no environment override."""
     manifest = portable_manifest(Path(root))
     if manifest is None or ATOMIC_HIT_EVIDENCE_KEY not in manifest:
         return False

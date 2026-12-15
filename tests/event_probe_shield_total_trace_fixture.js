@@ -48,8 +48,9 @@ once('arkdpsAtomicShieldTotal:newFlag}}','arkdpsAtomicShieldTotal:newFlag,traceM
 // Exercise the real first installer and actual Interceptor registration set.
 // Only native contract preparation is a mechanical stub, avoiding a duplicate
 // cold bootstrap in this JS harness; it never supplies readiness or authority.
-once("const base=new Module(baseFile,module);",`insert("  const source = loadProbeSource(sourcePath,researchHpReference&&context.arkdpsCollectEnemyHpChanges===true);",
- \`  let source = loadProbeSource(sourcePath,researchHpReference&&context.arkdpsCollectEnemyHpChanges===true);
+once("const base=new Module(baseFile,module);",`const loaders=baseSource.match(/^  const source = loadProbeSource\\([^;]+;/gm);
+assert.equal(loaders.length,1,'Expected a unique fixture loader');
+insert(loaders[0],loaders[0].replace('const source','let source')+\`
   if(globals.traceObserverCapabilityCase!==null&&globals.traceObserverCapabilityCase!==undefined){
    const before='\\\\ninstallAtomicShieldTotalHooks();\\\\n';
    assert.equal(source.split(before).length,2,'First real total installer');

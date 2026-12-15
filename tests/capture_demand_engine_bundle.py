@@ -53,7 +53,8 @@ def damage_bundle(source_root=ROOT,options=None,*,disable_buff_leaf=False):
         raise ValueError('Buff leaf comparison requires an atomic pressure workload')
     if options.get('source_reference') and not options.get('atomic_pressure'):
         raise ValueError('Source reference requires an atomic pressure workload')
-    text=engine_bundle(count=1,source_root=source_root,light=True).split('\n__ownedSetCallbacks(setter,sourcePrefix,')[0]
+    text=engine_bundle(count=1,source_root=source_root,light=True,
+                       ledger_only=bool(options.get('hit_evidence'))).split('\n__ownedSetCallbacks(setter,sourcePrefix,')[0]
     if options.get('shared_store'):
         # The fixture evaluates the producer inside a separate Function. In
         # the PC engine both global scripts see one store class. Loading it

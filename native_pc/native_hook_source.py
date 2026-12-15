@@ -228,6 +228,7 @@ NATIVE_HOOK_REQUIRED_SOURCES = (
     'native_pc/pc_runtime_layout.py', 'native_pc/probe_native_pc.py', 'native_pc/probe_native_pc_battle.py',
     'native_pc/probe_native_pc_rows.py',
     'event_probe_native_pc.js', 'event_probe_runtime.js', 'event_probe_autochess.js', 'event_probe_store.js',
+    'event_probe_legacy.js',
 )
 _SHA256 = re.compile(r'[0-9a-f]{64}')
 
@@ -681,7 +682,11 @@ def _effective_native_environment():
 
 
 def _native_source(root, autochess_enabled=None, *, read_file=None, effective_env=None):
-    assembled = assemble_probe_source('native_pc', directory=root, read_file=read_file)
+    from native_pc.internal_entry import (atomic_ledger_wire, atomic_hp_main, atomic_nominal_result,
+                                          atomic_shield_total, atomic_diagnostics, atomic_support_batch,
+                                          atomic_hit_evidence)
+    ledger_only = atomic_hit_evidence(root)
+    assembled = assemble_probe_source('native_pc', directory=root, read_file=read_file, ledger_only=ledger_only)
     source = assembled.source
     if autochess_enabled is not None:
         source = 'globalThis.arkdpsAutoChessMode = ' + json.dumps(
@@ -696,10 +701,7 @@ def _native_source(root, autochess_enabled=None, *, read_file=None, effective_en
     # Read the shadow/main opt-ins separately so the frozen effective_env
     # tuple (HP/nested/coalesce) keeps its exact shape. Main HP is a distinct
     # capability, not an upgrade of diagnostic context into money.
-    from native_pc.internal_entry import (atomic_ledger_wire, atomic_hp_main, atomic_nominal_result,
-                                         atomic_shield_total, atomic_diagnostics, atomic_support_batch,
-                                         atomic_hit_evidence)
-    if atomic_hit_evidence(root):
+    if ledger_only:
         source = 'globalThis.arkdpsAtomicHitEvidence = true;\n' + source
     support_batch = atomic_support_batch(root)
     if support_batch is not None:

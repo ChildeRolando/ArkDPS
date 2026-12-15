@@ -20,8 +20,9 @@ HEAD = 'a' * 40
 
 
 def test_canonical_event_store_is_in_every_backend_package_inventory():
-    assert package.BACKEND.count('event_probe_store.js') == 1
-    assert (ROOT / 'event_probe_store.js').is_file()
+    for module in ('event_probe_store.js', 'event_probe_runtime.js', 'event_probe_legacy.js'):
+        assert package.BACKEND.count(module) == 1
+        assert (ROOT / module).is_file()
 
 
 def test_bounded_settlement_readers_are_both_in_the_backend_package_inventory():

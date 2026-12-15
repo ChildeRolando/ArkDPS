@@ -21,6 +21,7 @@ function run(parentFirst, owners, split, element) {
                       'beginModifierHpWriter', 'finishModifierHpWriter', 'matchOutputSettlement',
                       'overkillEvidence', 'settleSourcelessBurst', 'atomicHpWrite', 'atomicMaxHpRebase',
                       'atomicFinishedWriterMatches']) {
+    assert.equal(vm.runInContext('typeof ' + name, f.context), 'undefined', name);
     vm.runInContext(name + ' = () => { retired.push("' + name + '"); throw Error("retired"); };', f.context);
   }
   let a = 100, b = 100;

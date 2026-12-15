@@ -329,7 +329,8 @@ def test_scheduler_startup_and_preference_changes_are_control_only(setup_probe):
 def setup_probe(tmp_path, monkeypatch):
     source_root = tmp_path / 'source-root'
     source_root.mkdir()
-    for name in ('event_probe_store.js', 'event_probe_native_pc.js', 'event_probe_runtime.js', 'event_probe_autochess.js'):
+    for name in ('event_probe_store.js', 'event_probe_native_pc.js', 'event_probe_runtime.js',
+                 'event_probe_autochess.js', 'event_probe_legacy.js'):
         (source_root / name).write_bytes((ROOT / name).read_bytes())
     binary = source_root / 'source.dll'
     binary.write_bytes(b'controlled-not-an-executable')

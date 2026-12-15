@@ -8,8 +8,10 @@ import argparse,json
 from experiments.hp_research_assembly import assemble_research_runtime
 ROOT=Path(__file__).resolve().parents[1]
 
-def bundle(count, owned=False, source_root=ROOT, bridge_root=None, full_scope=False, pub_every=1000, queue=None, light=False):
+def bundle(count, owned=False, source_root=ROOT, bridge_root=None, full_scope=False, pub_every=1000, queue=None, light=False, *, ledger_only=False):
     files={name:(source_root/name).read_text(encoding='utf-8') for name in ['event_probe_store.js','event_probe_native_pc.js','event_probe_runtime.js','event_probe_autochess.js']}
+    if not ledger_only and 'function settleDamage(' not in files['event_probe_runtime.js']:
+        files['event_probe_legacy.js']=(source_root/'event_probe_legacy.js').read_text(encoding='utf-8')
     if not light:
         files['event_probe_runtime.js']=assemble_research_runtime(files['event_probe_runtime.js'])
     fixture=(ROOT/'tests/native_pc_frida_probe_fixture.js').read_text(encoding='utf-8')

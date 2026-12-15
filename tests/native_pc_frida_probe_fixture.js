@@ -8,7 +8,7 @@ const path = require('node:path');
 // effective Android layout. Production must receive its host-selected values.
 const LEGACY_ANDROID_FIXTURE_LAYOUT=Object.freeze({native:0x10,nativeOwner:0x28,logger:0xd8,
   loggerOwner:0x18,stats:0x30,level:0x158,state:0x220,levelId:0x18,characterData:0x538,enemyTile:0x360});
-function loadProbeSource(sourcePath,researchHp=false) {
+function loadProbeSource(sourcePath,researchHp=false,ledgerOnly=false) {
   const adapter = fs.readFileSync(sourcePath, 'utf8').replace(/\r\n?/g, '\n');
   if (!adapter.startsWith('// ArkDPS event probe adapter v1;')) return adapter;
   let runtime = fs.readFileSync(path.join(path.dirname(sourcePath), 'event_probe_runtime.js'), 'utf8')
@@ -18,7 +18,12 @@ function loadProbeSource(sourcePath,researchHp=false) {
     .replace(/\r\n?/g, '\n');
   const store = fs.readFileSync(path.join(path.dirname(sourcePath), 'event_probe_store.js'), 'utf8')
     .replace(/\r\n?/g, '\n');
-  return store + '\n' + autochess + '\n' + adapter + '\n' + runtime;
+  const common = store + '\n' + autochess + '\n' + adapter + '\n' + runtime;
+  // Frozen compatibility fixtures before assembly v4 ship the writer inline.
+  if (ledgerOnly || runtime.includes('function settleDamage(')) return common;
+  const legacy = fs.readFileSync(path.join(path.dirname(sourcePath), 'event_probe_legacy.js'), 'utf8')
+    .replace(/\r\n?/g, '\n');
+  return common + '\n' + legacy;
 }
 
 function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSourceCallbacks = false,
@@ -355,7 +360,8 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSo
   };
   Object.assign(context,globals);
   vm.createContext(context);
-  const source = loadProbeSource(sourcePath,researchHpReference&&context.arkdpsCollectEnemyHpChanges===true);
+  const source = loadProbeSource(sourcePath,researchHpReference&&context.arkdpsCollectEnemyHpChanges===true,
+                                 context.arkdpsAtomicHitEvidence===true);
   if (nativeSourceCallbacks) {
     // This host delivers the callbacks directly from owned memory. The DLL's
     // cold plan and hook registration are covered by the production-plan suite.
