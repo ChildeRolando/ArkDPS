@@ -20,6 +20,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 from dataclasses import asdict, dataclass, fields
 from datetime import datetime
 from pathlib import Path
@@ -424,6 +425,7 @@ class LayoutStore:
     def save(self, layout: Layout) -> None:
         if self._save_error:
             raise OSError(self._save_error)
+        start = time.perf_counter()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(layout.to_dict(), ensure_ascii=False, indent=2) + '\n'
         fd, tmp = tempfile.mkstemp(prefix='.layout-', suffix='.json',
@@ -432,8 +434,18 @@ class LayoutStore:
             with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as out:
                 out.write(payload)
                 out.flush()
+                flushed = time.perf_counter()
                 os.fsync(out.fileno())
+                synced = time.perf_counter()
             os.replace(tmp, self.path)
+            replaced = time.perf_counter()
+            if replaced - start >= 0.25:
+                try:
+                    print(f'[layout-save] prepare_ms={(flushed-start)*1000:.1f} '
+                          f'fsync_ms={(synced-flushed)*1000:.1f} replace_ms={(replaced-synced)*1000:.1f}',
+                          file=sys.stderr, flush=True)
+                except (OSError, ValueError):
+                    pass
         finally:
             try:
                 os.unlink(tmp)

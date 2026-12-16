@@ -101,6 +101,7 @@ internal sealed class BridgeClient : IAsyncDisposable
     private readonly Stream input;
     private readonly Stream output;
     private volatile bool closing;
+    private volatile bool saving;
     private volatile bool debugMode;
     private volatile BridgeTransportException? firstFault;
     private int sequence;
@@ -222,7 +223,8 @@ internal sealed class BridgeClient : IAsyncDisposable
 
     public async Task<JsonElement> RequestAsync(string op, Dictionary<string, object?>? fields = null,
                                                 TimeSpan? timeoutOverride = null,
-                                                CancellationToken cancellationToken = default)
+                                                CancellationToken cancellationToken = default,
+                                                IProgress<JsonElement>? savingProgress = null)
     {
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -232,9 +234,28 @@ internal sealed class BridgeClient : IAsyncDisposable
             if (!CanSend)
                 throw new BridgeTransportException(closing ? "采集进程正在关闭" : "Python 采集进程已退出");
             TimeSpan timeout = timeoutOverride ?? (op is "detect" or "export" ? TimeSpan.FromSeconds(90) : RequestTimeout);
-            return await ExchangeAsync(op, fields, timeout, cancellationToken).ConfigureAwait(false);
+            if (savingProgress is null || !Hello.Bool("deferred_save"))
+                return await ExchangeAsync(op, fields, timeout, cancellationToken).ConfigureAwait(false);
+
+            // Keep command ordering under the same gate. A status exchange drains
+            // collector events and delivers a live snapshot just like a normal poll.
+            var deferred = fields == null ? new Dictionary<string, object?>() : new(fields);
+            deferred["defer_save"] = true;
+            var reply = await ExchangeAsync(op, deferred, timeout, cancellationToken).ConfigureAwait(false);
+            int saveId = reply.Get("id").GetInt32();
+            while (reply.Get("result").Get("pending_save") is { ValueKind: not JsonValueKind.Undefined } pending)
+            {
+                if (pending.ValueKind != JsonValueKind.Number || !pending.TryGetInt32(out int token) || token != saveId)
+                    throw firstFault = new BridgeTransportException("配置保存编号不匹配", new IOException());
+                saving = true;
+                savingProgress.Report(reply.Get("state"));
+                await Task.Delay(200).ConfigureAwait(false);
+                if (closing) throw new BridgeCommandException("退出时配置保存尚未确认");
+                reply = await ExchangeAsync("save_status", new() { ["save_id"] = saveId }, timeout).ConfigureAwait(false);
+            }
+            return reply;
         }
-        finally { gate.Release(); }
+        finally { saving = false; gate.Release(); }
     }
     private async Task<JsonElement> ExchangeAsync(string op, Dictionary<string, object?>? fields, TimeSpan timeout,
                                                  CancellationToken cancellationToken = default)
@@ -364,7 +385,8 @@ internal sealed class BridgeClient : IAsyncDisposable
         closing = true;
         try
         {
-            if (firstFault == null && Connected && gate.Wait(0))
+            // Let a pending status loop yield the pipe so quit can flush battle history.
+            if (firstFault == null && Connected && await gate.WaitAsync(saving ? 1000 : 0).ConfigureAwait(false))
             {
                 try
                 {

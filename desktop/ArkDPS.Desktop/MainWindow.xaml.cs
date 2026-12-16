@@ -302,9 +302,20 @@ public partial class MainWindow : Window
            (closingRequested && op!="placement") || updateShutdownPreparing ||
            recoveryTask is { IsCompleted:false }) return;
         commands++;
+        bool finished=false;
         try
         {
-            var reply=await source.RequestAsync(op,fields);
+            var progress=new Progress<JsonElement>(state=>
+            {
+                if(finished || bridge!=source || workerUnavailable || closingRequested || quitting) return;
+                try
+                {
+                    ApplyState(state);
+                    Footer.Text="正在保存配置…";
+                }
+                catch(Exception ex){ReportSnapshotFailure(ex);}
+            });
+            var reply=await source.RequestAsync(op,fields,savingProgress:progress);
             if(bridge!=source || workerUnavailable || closingRequested || quitting) return;
             ApplyState(reply.Get("state"));
             if(op=="event_queue_memory") App.ClearEventQueueOverride();
@@ -332,7 +343,7 @@ public partial class MainWindow : Window
             ErrorText.Text=ex.Message;
             MarkDataStale("stale","统计更新失败 · 保留最后有效记录");
         }
-        finally{commands--;}
+        finally{finished=true;commands--;}
     }
     internal void RecordUiError(Exception ex)
     {
@@ -1785,7 +1796,8 @@ public partial class MainWindow : Window
         if(recoveryTask is {IsCompleted:false} recovery) await recovery;
         if(!forUpdate && code==0 && commands==0 && !polling && !workerUnavailable && bridge is {CanSend:true})
         {
-            try{await SavePlacement();}catch(Exception ex){code=1;WriteQuitLog("保存布局失败："+ex.Message);}
+            // Reserve time for quit and the worker's bounded history flush.
+            try{await SavePlacement().WaitAsync(TimeSpan.FromSeconds(3));}catch(Exception ex){code=1;WriteQuitLog("保存布局失败："+ex.Message);}
         }
         quitting=true;
         foreach(var hud in Huds.Values.ToArray()){hud.SuppressClose=true;hud.Close();}Huds.Clear();

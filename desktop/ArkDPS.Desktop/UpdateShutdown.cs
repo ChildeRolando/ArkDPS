@@ -9,6 +9,22 @@ public partial class MainWindow
 {
     private bool updateShutdownPreparing;
 
+    private async Task SaveUpdatePlacement(BridgeClient source, TimeSpan timeout)
+    {
+        commands++;
+        bool finished = false;
+        try
+        {
+            var progress = new Progress<System.Text.Json.JsonElement>(state =>
+            {
+                if (!finished && !updateShutdownPreparing && bridge == source && !closingRequested && !workerUnavailable)
+                    try { ApplyState(state); } catch (Exception ex) { ReportSnapshotFailure(ex); }
+            });
+            await source.RequestAsync("placement", PlacementFields(), timeout, savingProgress: progress);
+        }
+        finally { finished = true; commands--; }
+    }
+
     private async Task QuitForUpdate(Func<Task> startHelper)
     {
         if (closingRequested || quitting || updateShutdownPreparing)
@@ -38,7 +54,16 @@ public partial class MainWindow
             if (workerUnavailable || recoveryTask is { IsCompleted: false } || bridge != source || !source.CanSend)
                 throw new IOException("采集进程尚未就绪。恢复连接后可以重试更新。");
 
-            await source.RequestAsync("placement", PlacementFields(), timeout);
+            // An update must not launch its helper without durable placement.
+            // Let a slow write finish on the original channel after we give up.
+            var placement = SaveUpdatePlacement(source, timeout);
+            try { await placement.WaitAsync(timeout); }
+            catch (TimeoutException)
+            {
+                _ = placement.ContinueWith(task => { _ = task.Exception; },
+                    TaskContinuationOptions.OnlyOnFaulted);
+                throw new TimeoutException("配置仍在保存，请稍后重试更新。");
+            }
             await startHelper();
             await Quit(code: App.UpdateVerification?.Scenario == "old_exit_failure" ? 1 : 0, forUpdate: true);
         }

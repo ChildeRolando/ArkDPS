@@ -18,6 +18,7 @@ import queue
 import socket
 import sys
 import threading
+from concurrent.futures import Future, wait as wait_futures
 import time
 import traceback
 from uuid import uuid4
@@ -78,7 +79,7 @@ CONNECTION_ACTION_REQUIRED_CODES = frozenset((
     'android_build_unsupported', 'android_loaded_build_mismatch',
 ))
 BRIDGE_COMMANDS = frozenset((
-    'hello', 'snapshot', 'quit', 'detect', 'rescan', 'panel_add', 'panel_duplicate',
+    'hello', 'snapshot', 'save_status', 'quit', 'detect', 'rescan', 'panel_add', 'panel_duplicate',
     'panel_update', 'panel_delete', 'theme', 'number_units', 'hud_style', 'placement',
     'history_refresh', 'history_select', 'history_config', 'export', 'connection_apply',
     'multiplayer_enabled', 'debug_mode', 'performance_diagnostics', 'event_pause', 'event_queue_memory',
@@ -1144,6 +1145,11 @@ class CollectionPresentation:
         return tuple(result)
 
 
+def _commit_config(write, publish):
+    write()
+    publish()
+
+
 class DesktopState:
     """Single-threaded command owner; collector input is queued by its worker."""
     def __init__(self, directory=None):
@@ -2034,12 +2040,17 @@ class DesktopState:
                     history=self._history_index, history_selected=self._selected_history(),
                     history_notice=self.history_notice)
 
-    def persist(self, layout):
-        self._invalidate_presentation()
-        self.store.save(layout)
-        self.layout = layout
+    def persist(self, layout, commit=_commit_config):
+        def publish():
+            self._invalidate_presentation()
+            self.layout = layout
 
-    def command(self, cmd):
+        commit(lambda: self.store.save(layout), publish)
+
+    def command(self, cmd, *, commit=_commit_config):
+        def persist(layout):
+            self.persist(layout, commit)
+
         if type(cmd.get('version')) is not int or cmd.get('version') != PROTOCOL_VERSION:
             raise ValueError('不支持的 worker 协议版本')
         op = cmd['op']
@@ -2050,50 +2061,52 @@ class DesktopState:
             if op == 'panel_duplicate':
                 old = next(p for p in self.layout.panels if p.panel_id == cmd['panel_id'])
                 config = replace(old, panel_id=config.panel_id)
-            self.persist(replace(self.layout, panels=self.layout.panels + (config,)))
+            persist(replace(self.layout, panels=self.layout.panels + (config,)))
         elif op == 'panel_update':
             config = PanelConfig.from_dict(cmd['config'])
             if config.panel_id not in {p.panel_id for p in self.layout.panels}:
                 raise ValueError('源面板已删除')
-            self.persist(replace(self.layout, panels=tuple(config if p.panel_id == config.panel_id else p
+            persist(replace(self.layout, panels=tuple(config if p.panel_id == config.panel_id else p
                                                           for p in self.layout.panels)))
         elif op == 'panel_delete':
             panels = tuple(p for p in self.layout.panels if p.panel_id != cmd['panel_id'])
             if not panels:
                 raise ValueError('至少保留一个面板')
             panel_id = cmd['panel_id']
-            self.persist(replace(self.layout, panels=panels,
+            persist(replace(self.layout, panels=panels,
                                  huds=tuple(h for h in self.layout.huds if h.panel_id != panel_id),
                                  hud_styles=tuple((key, style) for key, style in self.layout.hud_styles
                                                   if key != panel_id)))
         elif op == 'theme':
-            self.persist(replace(self.layout, theme=cmd['theme']))
+            persist(replace(self.layout, theme=cmd['theme']))
         elif op == 'number_units':
-            self.persist(replace(self.layout, number_units=cmd['number_units']))
+            persist(replace(self.layout, number_units=cmd['number_units']))
         elif op == 'multiplayer_enabled':
             enabled = cmd.get('enabled')
             if type(enabled) is not bool:
                 raise ValueError('卫戍队友DPS开关必须是布尔值')
             if enabled != self.layout.multiplayer_enabled:
-                self.persist(replace(self.layout, multiplayer_enabled=enabled))
+                persist(replace(self.layout, multiplayer_enabled=enabled))
         elif op == 'event_queue_memory':
             value = event_queue_memory_mib(cmd.get('value'))
             config = ConnectionConfig.from_dict(dict(self.connection.to_dict(), event_queue_memory_mib=value))
-            self.connection_store.save(config)
-            self.connection = config
-            self._event_queue_memory_override = None
+            def publish():
+                self.connection = config
+                self._event_queue_memory_override = None
+
+            commit(lambda: self.connection_store.save(config), publish)
         elif op == 'performance_diagnostics':
             enabled = cmd.get('enabled')
             if type(enabled) is not bool:
                 raise ValueError('性能计时开关必须是布尔值')
             if enabled != self.layout.performance_diagnostics:
-                self.persist(replace(self.layout, performance_diagnostics=enabled))
+                persist(replace(self.layout, performance_diagnostics=enabled))
         elif op == 'debug_mode':
             enabled = cmd.get('enabled')
             if type(enabled) is not bool:
                 raise ValueError('调试模式开关必须是布尔值')
             if enabled != self.layout.debug_mode:
-                self.persist(replace(self.layout, debug_mode=enabled))
+                persist(replace(self.layout, debug_mode=enabled))
         elif op == 'event_pause':
             if type(cmd.get('paused')) is not bool:
                 raise ValueError('事件暂停开关必须是布尔值')
@@ -2106,13 +2119,13 @@ class DesktopState:
                 styles.pop(panel_id, None)
             else:
                 styles[panel_id] = HudStyle.from_dict(cmd['style'])
-            self.persist(replace(self.layout, hud_styles=tuple(styles.items())))
+            persist(replace(self.layout, hud_styles=tuple(styles.items())))
         elif op == 'placement':
             known = {p.panel_id for p in self.layout.panels}
             huds = tuple(HudPlacement.from_dict(h) for h in cmd['huds'])
             if any(h.panel_id not in known for h in huds):
                 raise ValueError('HUD 源面板已删除')
-            self.persist(replace(self.layout, gui=GuiGeometry.from_dict(cmd['gui']), huds=huds,
+            persist(replace(self.layout, gui=GuiGeometry.from_dict(cmd['gui']), huds=huds,
                                  side_mode=cmd.get('side_mode', self.layout.side_mode)))
         elif op == 'history_refresh':
             self.refresh_history()
@@ -2153,21 +2166,27 @@ class DesktopState:
                 raise ValueError('事件开关必须为布尔值')
             old_layout = self.layout
             candidate_layout = replace(old_layout, event_observation=enabled)
-            self.store.save(candidate_layout)
-            try:
-                self.connection_store.save(config)
-            except Exception as exc:
+
+            def write():
+                self.store.save(candidate_layout)
                 try:
-                    self.store.save(old_layout)
-                except Exception as rollback:
-                    raise RuntimeError(
-                        f'连接配置保存失败：{exc}；旧布局回滚失败：{rollback}') from exc
-                raise
-            self.layout = candidate_layout
-            self.connection = config
-            if config.platform != self.effective_connection.platform:
-                self._clear_live_source()
-            self.effective_connection = config
+                    self.connection_store.save(config)
+                except Exception as exc:
+                    try:
+                        self.store.save(old_layout)
+                    except Exception as rollback:
+                        raise RuntimeError(
+                            f'连接配置保存失败：{exc}；旧布局回滚失败：{rollback}') from exc
+                    raise
+
+            def publish():
+                self.layout = candidate_layout
+                self.connection = config
+                if config.platform != self.effective_connection.platform:
+                    self._clear_live_source()
+                self.effective_connection = config
+
+            commit(write, publish)
         else:
             raise ValueError('未知命令：' + str(op))
         return None
@@ -3461,9 +3480,37 @@ def _drain_worker_events(worker, state):
         state.accept(*event)
 
 
+class _ConfigSave:
+    """One immutable candidate. Only the stdio owner can publish it."""
+
+    def __init__(self, request_id, op, write, publish):
+        self.request_id = request_id
+        self.op = op
+        self.publish = publish
+        self.future = Future()
+
+        def run():
+            started = time.perf_counter()
+            try:
+                write()
+            except Exception as exc:
+                self.future.set_exception(exc)
+            else:
+                self.future.set_result(None)
+            elapsed = time.perf_counter() - started
+            error = self.future.exception()
+            if elapsed >= BRIDGE_SLOW_PHASE_SECONDS or error:
+                _write_diagnostic_event('config-save', dict(
+                    id=request_id, op=op, elapsed_ms=round(elapsed * 1000, 1),
+                    error=type(error).__name__ if error else None))
+
+        threading.Thread(target=run, name='ArkDPS config save', daemon=True).start()
+
+
 def serve(input_stream, output, state, worker=None, *, internal_capture=False):
     """Versioned UTF-8 JSON Lines: hello, snapshot/state/error, quit/bye."""
     handshake = False
+    pending = None
     timings = TimingWindow(lambda: state.layout.performance_diagnostics,
         lambda kind, data: _write_diagnostic_event(kind, data), source='worker_stdio')
     forced_trace = os.environ.get('ARKDPS_BRIDGE_TRACE') == '1'
@@ -3561,6 +3608,8 @@ def serve(input_stream, output, state, worker=None, *, internal_capture=False):
                 _drain_worker_events(worker, state)
             advance('command')
             op = cmd['op']
+            if pending and op not in ('snapshot', 'save_status', 'quit'):
+                raise ValueError('配置正在保存，请等待确认')
             if op == 'hello':
                 handshake = True
                 from importlib.metadata import version, PackageNotFoundError
@@ -3570,7 +3619,7 @@ def serve(input_stream, output, state, worker=None, *, internal_capture=False):
                     frida_version = None
                 result = dict(transport='stdio-jsonl', worker='ArkDPS Python', version=PROTOCOL_VERSION,
                               python=sys.version.split()[0], executable=sys.executable, frida=frida_version,
-                              request_replay=True, game_assets=game_assets().desktop_atlases())
+                              request_replay=True, deferred_save=True, game_assets=game_assets().desktop_atlases())
                 if state.native_hook_profile is not None:
                     result['native_hook_candidate'] = state.native_hook_profile
                 kind = 'hello'
@@ -3580,6 +3629,10 @@ def serve(input_stream, output, state, worker=None, *, internal_capture=False):
                 require_history_saved = cmd.get('require_history_saved', False)
                 if type(require_history_saved) is not bool:
                     raise ValueError('require_history_saved 必须是布尔值')
+                if pending:
+                    if require_history_saved:
+                        raise ValueError('配置保存尚未确认，无法更新')
+                    _write_diagnostic_event('config-save', dict(id=pending.request_id, status='unconfirmed_exit'))
                 result = _close_collectors(state, worker, started, require_history_saved=require_history_saved)
                 kind, quit_requested = 'bye', True
             elif op == 'detect':
@@ -3612,7 +3665,32 @@ def serve(input_stream, output, state, worker=None, *, internal_capture=False):
                     state.expect_connection_request(config, revision)
                 result, kind = None, 'state'
             else:
-                result = state.command(cmd)
+                def begin_save(write, publish):
+                    nonlocal pending
+                    pending = _ConfigSave(request_id, op, write, publish)
+
+                if op == 'save_status':
+                    if (pending is None or type(cmd.get('save_id')) is not int or
+                            cmd['save_id'] != pending.request_id):
+                        raise ValueError('配置保存编号不匹配')
+                    result = None
+                elif cmd.get('defer_save') is True and request_id is not None and op != 'snapshot':
+                    result = state.command(cmd, commit=begin_save)
+                    if pending:
+                        # Allow a fast local save to complete in one exchange.
+                        wait_futures((pending.future,), timeout=0.015)
+                else:
+                    result = state.command(cmd)
+
+                if pending and op != 'snapshot':
+                    if pending.future.done():
+                        finished, pending = pending, None
+                        finished.future.result()
+                        finished.publish()
+                        op = finished.op
+                    else:
+                        result = dict(pending_save=pending.request_id)
+                        op = 'save_status'
                 if op == 'connection_apply' and worker:
                     revision = worker.request(state.connection, state.layout.event_observation)
                     state.expect_connection_request(state.connection, revision)

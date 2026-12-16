@@ -2,6 +2,10 @@
 
 这是当前桌面入口和分发契约；统计及历史格式仍由 [panel-model](panel-model.md)、[statistics-core](statistics-core.md) 与 [snapshot-adapter](snapshot-adapter.md) 拥有。技术取舍见 [ADR 0003](adr/0003-wpf-python-worker.md)。
 
+桌面配置保存支持协商能力 `deferred_save`。有整数编号的 WPF 命令可请求 `defer_save`。worker 在命令线程校验参数，后台只写候选文件，连接配置写入失败仍回滚原布局。15 毫秒内未完成就返回带原命令编号的 `pending_save` 和当前快照。客户端按 200 毫秒间隔请求 `save_status`，每次照常消费事件并刷新战斗。单次交换的超时、同编号原文重放和一次一条命令的顺序保持不变。保存期间不接收第二个写入，成功后由命令线程一次发布并通知采集器。失败返回命令错误并保留原状态。旧客户端和直接调用仍同步确认。
+
+慢写入在日志中分列准备、文件同步、替换和后台总耗时。程序更新必须先确认保存成功。普通退出时未确认的配置可能未保存，优先让采集器完成战绩收尾，日志记录 `unconfirmed_exit`。这些计时仅包含桌面文件操作。
+
 侧栏的「暂停采集／继续采集」发送临时命令 `event_pause {paused: bool}`，只由采集线程控制实际 producer。状态 `event_capture_control` 包含 `supported/requested_paused/paused/state/revision/error/reason`；`state` 为 `running/pausing/paused/resuming/error/unavailable`。UI 等待实际确认，转换中禁用按钮，失败保留最后确认状态并允许重试。请求编号递增，不改持久化的 `layout.event_observation`。旧组件或未就绪观察器显示不可用。
 
 暂停只停止事件钩子；独立原生累计快照与 FPS 继续采集，卫戍暂停时使用原有只读快照及其归属限制。临时控制保留同一个观察器、进程输入所有权与 ACK 游标。切段前须结清已接纳前缀的 ACK；有既有观察片段时，还须把暂停回复水位内的尾部经原战局屏障实际接纳、确认，再切到快照采样。不能把控制回复的最终序号当作消费证明，也不能以恢复时的空基线读取跳过该尾部。控制等待不跳过整个采样循环；尾部无法在原战局验证时保留队列并报告等待。`observation.events.capture_pause_tail` 将这段覆盖缺口交给 live/replay 相同的消费入口。暂停与继续沿用原归档队列创建明确的采样片段，原生战局身份保持不变；历史及分享标注「采样片段」。恢复建立当前帧基线，暂停期间未观察的逐次数据不补算，也不能用旧的零时刻证据声明完整覆盖。
