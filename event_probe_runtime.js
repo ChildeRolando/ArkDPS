@@ -155,17 +155,26 @@ function atomicUseSourceReference(call,modifier){
  call.atomicSourceReference=reference;call.sourceReferenceUnknown=reference.status!=='valid';
  call.nativeModifierSource=reference.candidate;call.nativeSourceInstanceUid=reference.status==='valid'?reference.fresh:null;
  call.nativeSourceNull=reference.status==='invalid';
- if(reference.reason==='source_null'&&modifier.add(0x68).readS32()===5)call.sourceReferenceUnknown=false;
+ if(reference.reason==='source_null'&&(!atomicHitEvidence||explicitNullSource(reference))&&modifier.add(0x68).readS32()===5)call.sourceReferenceUnknown=false;
  if(call.sourceReferenceUnknown){call.source=null;call.sourceCharacterUid=undefined;call.sourceReadFailed=false;}
  else if(reference.status==='valid'){call.source=entityId(reference.candidate);call.sourceCharacterUid=sourceCharacterUid(reference.candidate,call.source);}
  else{call.source=null;call.sourceCharacterUid=undefined;}
  return true;
 }
-// An Apply may see the original source again on return after a transient
-// contradiction. Compare only snapshots owned by this exact Modifier& call.
-// Never dereference an escaped callback argument from the parent.
+// A null reference observed at both ends is a specific resource owner mode.
+// An unreadable, stale or invalid actor must never inherit that mode.
+function explicitNullSource(reference){
+ return reference?.reason==='source_null'&&reference.status==='invalid'&&
+  reference.candidate?.isNull()&&reference.cached===0;
+}
+// A transient contradiction still counts even if Apply sees the original
+// source on return. Only compare snapshots owned by this exact modifier.
 function atomicCheckHpSource(owner,reference){
  const opening=owner.atomicSourceReference;
+ if(owner.settlementAnchor?.explicitNull){
+  if(!explicitNullSource(reference))owner.atomicSourceConflict=true;
+  return;
+ }
  if(opening?.status!=='valid')return;
  if(reference?.status!=='valid'||reference.fresh!==opening.fresh||
     reference.cached!==opening.cached||!opening.candidate.equals(reference.candidate)||
@@ -183,7 +192,7 @@ function atomicBindHpSource(call,owner){
 }
 function atomicCloseHpSource(call){
  const owner=call.tracksModifier?call:call.atomicSourceOwner;
- if(!owner||owner.atomicSourceReference?.status!=='valid')return;
+ if(!owner||owner.atomicSourceReference?.status!=='valid'&&!owner.settlementAnchor?.explicitNull)return;
  try{
   const hitEdge=atomicHitEvidence&&(call.name==='Entity.ApplyModifier'||call.name==='Unit.OnTakeDamage');
   const closing=atomicReadSourceReference(call.mod,hitEdge);
@@ -191,6 +200,7 @@ function atomicCloseHpSource(call){
   atomicCheckHpSource(owner,closing);
   // OnTakeDamage owns only the reference on leave. Apply and output
   // also own the entity ID and roster UID, distinct from the instance UID.
+  if(owner.settlementAnchor?.explicitNull)return;
   if(!owner.atomicSourceConflict&&!call.name.endsWith('.OnTakeDamage')&&
      (entityId(closing.candidate)!==owner.source||
       sourceCharacterUid(closing.candidate,owner.source)!==owner.sourceCharacterUid))
@@ -2957,12 +2967,15 @@ function settlementScopeQualification(scope,when,target=scope.target){
  return 'unknown';
 }
 function captureSettlementAnchor(scope,type){
- if(!enemyDamageReady||!([1,2,3].includes(type)||atomicHitEvidence&&type===5)||!scope.source||!own(scope.source)||
+ const explicitNull=atomicHitEvidence&&type===5&&scope.source===null&&explicitNullSource(scope.atomicSourceReference);
+ if(!enemyDamageReady||!([1,2,3].includes(type)||atomicHitEvidence&&type===5)||
+    !explicitNull&&(!scope.source||!own(scope.source))||
     scope.mod.add(0x60).readS32()!==0||settlementScopeQualification(scope,scope.when)==='outside')return;
  scope.settlementCandidate=true;
  try{
   const source=scope.nativeModifierSource,target=scope.target;
-  scope.settlementAnchor={source,sourceClass:source.readPointer(),sourceUid:source.add(0x18).readU32(),
+  scope.settlementAnchor={source,explicitNull,sourceClass:explicitNull?null:source.readPointer(),
+   sourceUid:explicitNull?null:source.add(0x18).readU32(),
    sourceId:scope.source,sourceCharacterUid:scope.sourceCharacterUid,
    target,targetClass:target.readPointer(),targetId:targetKey(target),
    targetUid:damageTargetUid(target),modifier:scope.mod,type,when:scope.when,
@@ -2973,16 +2986,23 @@ function captureSettlementAnchor(scope,type){
 function stableSettlementAnchor(scope,when,requireActor=true){
  const a=scope.settlementAnchor;
  try{return captureInvocationRead(scope,()=>{
-  const raw=a?.source&&typeof __arkdpsOwnedModifierFacts==='function'?__arkdpsOwnedModifierFacts(scope.mod,a.source,a.target):null;
-  return !!a&&scope.tracksModifier&&!scope.mitigationModifierReused&&
-   sameMitigationTime(scope.when,when)&&sameMitigationTime(a.when,when)&&
-   damageModifier(scope.tid,scope.mod)===scope&&scope.mod.equals(a.modifier)&&
-   (!requireActor||Number.isSafeInteger(a.sourceCharacterUid)&&a.sourceCharacterUid>0)&&a.sourceUid>0&&a.targetUid>0&&
-   scope.source===a.sourceId&&scope.sourceCharacterUid===a.sourceCharacterUid&&
-   scope.nativeModifierSource.equals(a.source)&&
-   (raw?raw.sourceClass===a.sourceClass.value&&raw.sourceUid===a.sourceUid:
-    scope.mod.readPointer().equals(a.source)&&a.source.readPointer().equals(a.sourceClass)&&a.source.add(0x18).readU32()===a.sourceUid)&&
-   entityId(a.source)===a.sourceId&&sourceCharacterUid(a.source,a.sourceId)===a.sourceCharacterUid&&
+  if(!a||!scope.tracksModifier||scope.mitigationModifierReused||
+     !sameMitigationTime(scope.when,when)||!sameMitigationTime(a.when,when)||
+     damageModifier(scope.tid,scope.mod)!==scope||!scope.mod.equals(a.modifier)||
+     scope.source!==a.sourceId||scope.sourceCharacterUid!==a.sourceCharacterUid||
+     !scope.nativeModifierSource.equals(a.source))return false;
+  let raw=null;
+  if(a.explicitNull){
+   if(scope.atomicSourceConflict||scope.sourceReferenceUnknown||!explicitNullSource(scope.atomicSourceReference)||
+      scope.source!==null||scope.sourceCharacterUid!==undefined||!scope.mod.readPointer().isNull())return false;
+  }else{
+   if(requireActor&&!(Number.isSafeInteger(a.sourceCharacterUid)&&a.sourceCharacterUid>0)||!(a.sourceUid>0))return false;
+   if(typeof __arkdpsOwnedModifierFacts==='function')raw=__arkdpsOwnedModifierFacts(scope.mod,a.source,a.target);
+   if(!(raw?raw.sourceClass===a.sourceClass.value&&raw.sourceUid===a.sourceUid:
+        scope.mod.readPointer().equals(a.source)&&a.source.readPointer().equals(a.sourceClass)&&a.source.add(0x18).readU32()===a.sourceUid)||
+      entityId(a.source)!==a.sourceId||sourceCharacterUid(a.source,a.sourceId)!==a.sourceCharacterUid)return false;
+  }
+  return a.targetUid>0&&
    scope.target.equals(a.target)&&(raw?raw.targetClass===a.targetClass.value:
     scope.mod.add(0x10).readPointer().equals(a.target)&&a.target.readPointer().equals(a.targetClass))&&targetKey(a.target)===a.targetId&&
    damageTargetUid(a.target,raw)===a.targetUid&&scope.settlementTargetUid===a.targetUid&&
@@ -3024,18 +3044,14 @@ function registerLedgerHit(scope,when){
   }
   const {frame,tx}=pending,type=frame.damageType;
   if(frame.atomicHpEvent){fatal='ledger frame already has an original';return;}
-  const burst=type===5&&scope.nativeSourceNull;
-  const identity=burst?scope.burstTarget:scope.settlementAnchor?.identity;
+  const {identity,explicitNull}=scope.settlementAnchor??{};
   if(!identity||identity.target_instance!==frame.targetId||identity.target_uid!==String(frame.uid)||
      identity.target!==domain?.id||frame.source!==(scope.source??null)||
      frame.sourceCharacterUid!==(scope.sourceCharacterUid??null)||
-     !(burst?scope.mod.readPointer().isNull()&&scope.mod.add(0x10).readPointer().equals(scope.target)&&
-        scope.mod.add(0x68).readS32()===type&&scope.mod.add(0x60).readS32()===0&&
-        damageTargetUid(scope.target)===frame.uid&&targetKey(scope.target)===identity.target:
-        stableSettlementAnchor(scope,when,false))){
+     !stableSettlementAnchor(scope,when,false)){
    issue('ledger original identity changed');return;
   }
-  if(burst)recordTriggeringElementalBar(scope,when);
+  if(explicitNull)recordTriggeringElementalBar(scope,when);
   const proof={method:scope.name,settlement_wire_version:2,
    atomic_hp_pending:{version:1,root_frame_id:tx.frames.values().next().value.frameId,frame_id:frame.frameId}};
   const evidence={...identity,damage_type:type};
@@ -3258,16 +3274,17 @@ function atomicShieldComponentIssue(layer,reason){
  for(const frame of layer.frames)frame.shieldComponentIssue??=reason;
 }
 function atomicShieldComponentIdentity(call,buffOpening=false){
- if(buffOpening&&!atomicShieldTotal){
+ if(buffOpening&&!atomicShieldTotal&&!call.shieldScope?.settlementAnchor?.explicitNull){
   const owned=probeAdapter.captureBuffIdentity?.(call.shieldBuffRef,call.shieldModifierRef);
   if(owned)return atomicShieldCheckIdentity(call,owned,owned.buffSource==='0x0');
  }
  const b=call.shieldBuffRef,m=call.shieldModifierRef,s=m.readPointer(),t=m.add(0x10).readPointer();
- if(!b||b.isNull()||s.isNull()||t.isNull())throw new Error('shield identity unavailable');
+ const anonymous=call.shieldScope?.settlementAnchor?.explicitNull;
+ if(!b||b.isNull()||s.isNull()&&!anonymous||t.isNull())throw new Error('shield identity unavailable');
  const value={buff:b.toString(),buffClass:b.readPointer().toString(),buffUid:b.add(0x218).readU32(),
   buffKey:str(b.add(0x208).readPointer()),buffSource:b.add(0x18).readPointer().toString(),
   blackboard:b.add(0xb8).readPointer().toString(),hasShield:b.add(0x27c).readU8(),
-  source:s.toString(),sourceClass:s.readPointer().toString(),sourceUid:s.add(0x18).readU32(),
+  source:s.toString(),sourceClass:s.isNull()?null:s.readPointer().toString(),sourceUid:s.isNull()?null:s.add(0x18).readU32(),
   target:t.toString(),targetClass:t.readPointer().toString(),targetUid:t.add(0x18).readU32(),
   targetType:m.add(0x60).readS32(),type:m.add(0x68).readS32(),cancel:m.add(0x70).readS32(),amount:fp(m.add(0x30))};
  const bs=b.add(0x18).readPointer();
@@ -3286,12 +3303,17 @@ function atomicShieldBuffFields(copy,units,validClass,uid,hasShield,missing,vali
 }
 function atomicShieldModifierFields(scope,leaf,source,sourceClass,sourceUid,target,targetClass,targetUid,targetType,type){
  const anchor=scope?.settlementAnchor,zero=leaf?0n:'0x0';
- if(!sourceUid||!targetUid||sourceClass===zero||targetClass===zero||targetType!==0||
+ // Copies carry a pointer, not an actor credential. The surrounding
+ // Apply and Unit have to certify their own cached references separately.
+ if(anchor?.explicitNull){
+  if(leaf||source!==zero||sourceClass!==null||sourceUid!==null||type!==5)return false;
+ }else if(!sourceUid||sourceClass===zero)return false;
+ if(!targetUid||targetClass===zero||targetType!==0||
     (type!==1&&type!==2&&type!==3&&type!==5)||targetUid!==scope?.settlementTargetUid||
     source!==(leaf?scope?.nativeModifierSource?.value:scope?.nativeModifierSource?.toString())||
     target!==(leaf?scope?.target?.value:scope?.target?.toString()))return false;
  return !anchor||(sourceUid===anchor.sourceUid&&targetUid===anchor.targetUid&&type===anchor.type&&
-    sourceClass===(leaf?anchor.sourceClass?.value:anchor.sourceClass?.toString())&&
+    (anchor.explicitNull||sourceClass===(leaf?anchor.sourceClass?.value:anchor.sourceClass?.toString()))&&
     targetClass===(leaf?anchor.targetClass?.value:anchor.targetClass?.toString()));
 }
 function atomicShieldIdentityValid(call,value,nullSource){
@@ -3791,6 +3813,7 @@ function atomicObserveTargetActivity(key,cause,thread=null,checkedTx=null){
  // The original writer can return while that transaction is still open.
  // An open target interval also tracks activity before its terminal witness.
  if(!atomicTransactions.size)return;
+ let firstRetry;
  for(const tx of atomicTransactions.values()){
   const componentLedger=atomicHpMain?atomicFindTarget(tx,key):null;
   if(componentLedger){
@@ -3802,7 +3825,20 @@ function atomicObserveTargetActivity(key,cause,thread=null,checkedTx=null){
    if(!componentLedger||tx===checkedTx)continue;
    // A recorded finish closes this target for the rest of this root.
    // Subsequent reads may confirm the zero, but cannot revive the balance.
-   if(componentLedger.retirement)componentLedger.hpDiscontinuity??=cause;
+   const finish=componentLedger.retirement;
+   if(finish){
+    componentLedger.hpDiscontinuity??=cause;
+    // Classify the first subsequent HP setter once per retired subject.
+    // Several outstanding hits can be rejected by this single conflict.
+    if(cause==='post_finish_hp_setter'&&!componentLedger.retry){
+     const phase=thread!==tx.thread?'foreign':!finish.writer?'returned':
+      componentLedger.retirementCheck?.pending?'notification':'writer';
+     const sample=componentLedger.retry={phase,finish_sequence:finish.sequence,
+      frame_id:thread===tx.thread?atomicTopFrameForTarget(tx,key)?.frameId??null:null,
+      before:null,after:null};
+     if(thread===tx.thread)firstRetry={sample,uid:finish.uid,cid:finish.cid};
+    }
+   }
    if(cause==='post_finish_hp_setter'||cause==='post_finish_max_hp_setter'){
     if(thread!==tx.thread)componentLedger.crossThreadDirty=true;
     if(!enemyHpWrites.has(key)){
@@ -3828,6 +3864,7 @@ function atomicObserveTargetActivity(key,cause,thread=null,checkedTx=null){
    if(cause==='post_finish_max_hp_setter')interval.maxHpWriter=true;
   }else interval.lifecycleChanged=true;
  }
+ return firstRetry;
 }
 // Group a target's nested frames under its outermost Apply. Each sibling
 // starts from the previous sibling's observed close, never a reconstructed HP.
@@ -4102,7 +4139,7 @@ function ledgerObservationBound(frame,end){
  const scope=frame.scope;
  return atomicShieldCopyMethod&&atomicSourceReferenceClasses&&scope.atomicHpReturn===end&&
   frame.atomicHpEvent?.proof?.method==='Entity.ApplyModifier'&&frame.componentCapture?.identity_verified&&
-  [1,2,3].includes(frame.damageType)&&!scope.atomicSourceConflict&&!scope.settlementDomainUncertain&&
+  mitigationDamageType(frame.damageType)&&!scope.atomicSourceConflict&&!scope.settlementDomainUncertain&&
   !scope.targetObservationCrossThreadActivity&&!scope.targetHitAmbiguous&&!scope.nestedModifierConflict;
 }
 // A formula is an offer. Prove the absence of a resource transfer with
@@ -4210,7 +4247,7 @@ function ledgerGapReasons(frame,ledger,target){
  if(!fact?.hit_accumulator){
   let cause=absent;
   if(!cause){
-   if(![1,2,3].includes(frame.damageType))cause='domain';
+   if(!mitigationDamageType(frame.damageType))cause='domain';
    else if(!atomicShieldCopyMethod)cause='observer_missing';
    else if(!ref.unitAttempts)cause='unit_absent';
    else if(ref.unitAttempts!==1||ref.units!==1)cause='unit_binding';
@@ -4248,6 +4285,7 @@ function ledgerCoverage(){
  const {hits,unapplied,gaps,orphanTargets,orphanHp,nonEnemyCalls,nonEnemySamples}=hitReferenceSamples;
  return {version:1,hits,...(unapplied?{unapplied}:{}),gaps:{...gaps},orphan_targets:orphanTargets,orphan_hp:orphanHp,
   ...(nonEnemyCalls?{non_enemy_calls:nonEnemyCalls,non_enemy_samples:nonEnemySamples}:{}),
+  ...(hitReferenceSamples.retries?{retired_writes:{...hitReferenceSamples.retries}}:{}),
   output_observer:outputObserverAvailable};
 }
 function publishHitReference(frame,ledger,bodySequence,target){
@@ -4268,7 +4306,12 @@ function publishHitReference(frame,ledger,bodySequence,target){
    report.gaps[key]=(report.gaps[key]??0)+1;
   }
  }
- if(report[lane]>=(lane==='unverified'?32:3)||lane==='unverified'&&!novel&&report[lane]>=4)return;
+ const retry=ledger.retirement?.owner===frame.frameId?ledger.retry:null;
+ if(retry){
+  const counts=report.retries??={};
+  counts[retry.phase]=(counts[retry.phase]??0)+1;
+ }
+ if(report[lane]>=(lane==='unverified'?32:3)||lane==='unverified'&&!novel&&!retry&&report[lane]>=4)return;
  report[lane]++;
  const bits=value=>typeof value==='bigint'?String(value):null;
  const amount=value=>Number.isFinite(value)?value:null;
@@ -4283,6 +4326,7 @@ function publishHitReference(frame,ledger,bodySequence,target){
   stage:ref.stage??'unverified',unit_attempts:ref.unitAttempts,
   closing_hp:amount(ledger.closingHp),
   retired_by:ledger.retirement?.owner??null,
+  ...(retry?{retired_write:{...retry}}:{}),
   ...(ledger.retirementCheck?.issue?{retirement_issue:ledger.retirementCheck.issue}:{}),
   target_identity:!!atomicSourceReferenceClasses,shield_ready:!!atomicShieldCopyMethod,
   unscoped:ref.unscoped===true,shield_unknown:!!(scope.numericShieldUnknown||scope.unmatchedShield||scope.unclockedShield),
@@ -4350,15 +4394,20 @@ function atomicCaptureComponentFacts(frame,ledger,end){
   shield_layers:frame.shieldLayers?.length??0,shield_issue:frame.shieldComponentIssue??null,
   shield_pending:frame.shieldCopyPending??0,details_status:'identity_unverified'};
  try{
+  const explicitNull=scope.settlementAnchor?.explicitNull;
   if(!stableSettlementAnchor(scope,end)||scope.nestedCrossThreadActivity||!matchesOpeningAutoChessScope(scope,end)||
-     !Number.isSafeInteger(hit.source_instance_uid)||hit.source_instance_uid<=0||
-     verifiedSourceInstance(scope)!==hit.source_instance_uid){
+     (explicitNull?hit.source!==null||hit.source_instance_uid!==undefined||hit.source_character_uid!==undefined:
+      !Number.isSafeInteger(hit.source_instance_uid)||hit.source_instance_uid<=0||
+      verifiedSourceInstance(scope)!==hit.source_instance_uid)){
    if(atomicShieldTotal)atomicShieldTotalFail(frame,'identity_changed','apply');
    return;
   }
   capture.identity_verified=true;
   const shield=atomicShieldComponentFacts(frame),type=frame.damageType;
   let accumulator=atomicHitEvidence?hitAccumulatorReceipt(frame,shield,end):null;
+  // The resource evidence never names the operator behind an elemental bar.
+  // Require Unit's own endpoints before publishing an anonymous component.
+  if(explicitNull&&!accumulator){capture.details_status='unit_unverified';return;}
   let nominal=null,mitigation=null,terminal=null;
   try{
   const amount=fp(scope.mod.add(0x30));capture.amount=Number.isFinite(amount)?amount:null;
@@ -4379,7 +4428,7 @@ function atomicCaptureComponentFacts(frame,ledger,end){
    (amount>0||atomicHitEvidence&&amount===0)&&
    (atomicHitEvidence||scope.mitigation?.after===amount)?
    atomicFormulaNominalMatch(scope,frame,hit,end,amount,accumulator):null;
-  if(atomicHitEvidence&&matched&&frame.atomicHpDebit===0&&(!accumulator||noMovement)){
+  if(atomicHitEvidence&&type!==5&&matched&&frame.atomicHpDebit===0&&(!accumulator||noMovement)){
    const unapplied=unappliedModifier(frame,ledger,end,matched,accumulator);
    if(unapplied){
     frame.componentFact={version:7,frame_id:frame.frameId,entry_sequence:frame.entrySequence,
@@ -4465,9 +4514,10 @@ function atomicCaptureComponentFacts(frame,ledger,end){
   }
   const total=atomicShieldTotalClose(frame,end);
   if(nominal||shield?.length||terminal||total||accumulator)frame.componentFact={
-   version:atomicHitEvidence?7:total?3:nominal?.method==='formula_matched_result'?2:1,frame_id:frame.frameId,
+   version:atomicHitEvidence?(type===5?8:7):total?3:nominal?.method==='formula_matched_result'?2:1,frame_id:frame.frameId,
    entry_sequence:frame.entrySequence,exit_sequence:sequence,target_cid:hit.target,
-   source_instance_uid:hit.source_instance_uid,nominal,mitigation,shield_layers:shield,terminal,
+   source_instance_uid:explicitNull?null:hit.source_instance_uid,nominal,mitigation,shield_layers:shield,terminal,
+   ...(atomicHitEvidence&&type===5?{source_mode:explicitNull?'explicit_null':'instance'}:{}),
    ...(atomicHitEvidence?{hit_accumulator:accumulator}:total?{shield_total:total}:{})};
  }catch(e){/* Missing component evidence cannot invalidate an independent HP fact. */}
 }
@@ -4583,6 +4633,7 @@ function atomicEmitHpCommit(tx,scope,end){
     }
     fact.mitigation=null;
    }
+   if(fact.source_mode==='explicit_null'&&!fact.hit_accumulator)continue;
    if(!fact.nominal&&!fact.shield_layers?.length&&!fact.terminal&&!fact.shield_total&&!fact.hit_accumulator)continue;
   }
   const next=atomicComponentBudgetAfter(fact,componentBytes+(components.length?1:0),tx.frames.size===1);
@@ -5730,18 +5781,18 @@ function captureMitigation(scope,source){
 }
 function atomicFormulaNominalMatch(scope,frame,hit,end,amount,accumulator,throughShield=false){
  const result=scope.mitigation,matched=result?.nominalMatch,raw=scope.atomicNominalEntryBits;
- if(!matched||scope.atomicHpReturn!==end||scope.mitigationModifierReused||![1,2,3].includes(frame.damageType)||
+ if(!matched||scope.atomicHpReturn!==end||scope.mitigationModifierReused||!mitigationDamageType(frame.damageType)||
     !sameMitigationTime(scope.when,end)||result.type!==frame.damageType||raw===undefined||raw<0n||
     raw===0n&&!atomicHitEvidence||
     result.raw!==raw||
-    matched.sourceUid!==hit.source_instance_uid||matched.targetUid!==frame.uid||
+    matched.sourceUid!==(scope.settlementAnchor?.explicitNull?null:hit.source_instance_uid)||matched.targetUid!==frame.uid||
     matched.sourceId!==frame.source||matched.targetId!==hit.target||
     !result.source.equals(scope.nativeModifierSource)||!result.target.equals(scope.target))return null;
  const final=fixedBits(scope.mod.add(0x30).readS64());
  if(final<0n||Number(final)/4294967296!==amount||atomicHitEvidence&&BigInt(Number(final))!==final)return null;
  const match={formula_bits:String(result.raw),entry_bits:String(raw),return_bits:String(final),
   source_instance_uid:matched.sourceUid,target_uid:String(matched.targetUid),damage_type:result.type};
- if(!throughShield&&raw===final)return match;
+ if(!throughShield&&raw===final&&frame.damageType!==5)return match;
  if(raw===0n||!throughShield&&final===0n)return null;
  // Require both Unit endpoints. Its return must precede the first debit.
  // With no debit only a fully absorbed, zero remainder can close this path.
@@ -5893,8 +5944,8 @@ function enterDamageFactory(nativeArgs,index){
  this.factory={batch,when,key,storage,result:{...formula,source,sourceUid,targetUid,originValue}};
  // Keep the factory's own identity. A matching Apply cannot retroactively
  // supply the IDs of the calculation which produced it.
- if(atomicHitEvidence&&sourceId&&[1,2,3].includes(type))
-  this.factory.result.nominalMatch={sourceUid,targetUid,sourceId,targetId};
+ if(atomicHitEvidence&&(sourceId||type===5&&source.isNull()))
+  this.factory.result.nominalMatch={sourceUid:source.isNull()?null:sourceUid,targetUid,sourceId,targetId};
 }
 function finishDamageFactory(){
  const factory=this.factory;
@@ -6364,7 +6415,19 @@ function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null)
   const existing=enemyHpWrites.get(key);
   const checked=atomicHitEvidence&&attributeChange&&existing?.atomicFinishWhen&&
    existing.thread===receiver.threadId&&openRetirementCheck(receiver,io,existing);
-  atomicObserveTargetActivity(key,cause,receiver.threadId,checked?existing.atomicTx:null);
+  const retry=atomicObserveTargetActivity(key,cause,receiver.threadId,checked?existing.atomicTx:null);
+  if(retry){
+   receiver.retry=retry;
+   // A rejected nested attempt has no transfer row. Inspect only the
+   // current callback's borrowed fields, never its parent's arguments.
+   if(existing?.atomicFinishWhen)try{
+    const entry=io??hpObservationIo('entry',enemy);
+    if(entry.identity(enemy)[1]===retry.uid&&entry.id(enemy)===retry.cid){
+     retry.sample.before=observedRetryHp(entry.hp(enemy));
+     retry.enemy=enemy;
+    }
+   }catch(_){/* A missing endpoint stays unknown. */}
+  }
   noteModifierHpWriterAttempt(enemy,receiver.threadId,attributeChange);
   if(checked)return;
   if(existing){
@@ -6430,6 +6493,7 @@ function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null)
   const rawHp=Number(io.hp(enemy))/4294967296;
   const hpBefore=Number.isFinite(rawHp)&&rawHp>=0&&rawHp<1e9?rawHp:null;
   if(hpBefore===null)throw new Error('enemy HP unreadable before setter');
+  if(retry&&uid===retry.uid&&eid===retry.cid)retry.sample.before=hpBefore;
   const maxHpBefore=attributeChange?fixedArg(args[2]):null;
   receiver.write={enemy,key,uid,when,evidence,hpBefore,maxHpBefore,enemyTarget,deferScope,thread:receiver.threadId,superseded:false};
   atomicBeginHpWriter(receiver.write);
@@ -6450,7 +6514,16 @@ function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null)
   if(enemyTarget)enemyStateUnknown=true;
  }
 }
+function observedRetryHp(bits){
+ const hp=Number(bits)/4294967296;
+ return Number.isFinite(hp)&&hp>=0&&hp<1e9?hp:null;
+}
 function applyHpLeave(receiver,io,label){
+ const retry=receiver.retry;
+ if(retry?.enemy)try{
+  const [uid,bits]=(io??hpObservationIo('leave',retry.enemy)).closing(retry.enemy);
+  if(uid===retry.uid)retry.sample.after=observedRetryHp(bits);
+ }catch(_){/* Diagnostics have no authority over the return. */}
  if(receiver.retirementEdge)return closeRetirementCheck(receiver.retirementEdge.check,receiver,io,false);
  const write=receiver.write;
  if(!write)return;
@@ -6492,6 +6565,7 @@ function applyHpLeave(receiver,io,label){
    throw new Error('enemy HP callback changed identity or crossed a frame');
   const hp=Number(closing[1])/4294967296;
   if(!Number.isFinite(hp)||hp<0||hp>=1e9)throw new Error('enemy HP unreadable after callback');
+  if(retry&&retry.sample.before!==null)retry.sample.after=hp;
   if(!atomicHitEvidence)finishModifierHpWriter(write,end,hp);
   // Book the genuine native write against the attribution stack. A MaxHP
   // attribute change moves HP without being damage and conserves separately.
@@ -6919,7 +6993,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      atomicBindHpSource(this,sourceOwner);
      try{this.amount=fp(this.mod.add(0x30));}catch(e){this.amount=null;}
      if(traceHpContext)try{this.real=fp(this.mod.add(0x48));}catch(e){this.real=null;}
-     if(this.name==='Unit.OnTakeDamage'&&this.source){
+     if(this.name==='Unit.OnTakeDamage'&&(this.source||sourceOwner?.settlementAnchor?.explicitNull)){
       const scope=atomicSourceReferenceEnabled()?sourceOwner:damageModifier(this.tid,this.mod);
       this.modifierScope=scope;
       if(scope)observeSettlementDomain(scope,readSettlementDomain(this.target,this.mod,this.when));
@@ -6968,7 +7042,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      if(this.sourceCharacterUid&&this.source==='char_002_amiya')beginAutoCharacterForm(this);
     if(enemyDamageReady&&this.sourceReadFailed)
      noteSettlementProofGap(this,this.when,'missing modifier source identity');
-    if(enemyDamageReady&&this.nativeSourceNull){
+    if(!atomicHitEvidence&&enemyDamageReady&&this.nativeSourceNull){
       try{
        if(this.mod.add(0x68).readS32()===5)this.burstTarget=enemyDamageIdentity(this.target);
       }catch(e){/* An unverified target only affects an actual settlement. */}

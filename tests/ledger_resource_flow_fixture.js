@@ -15,8 +15,6 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, p
   f.write(target.add(0x40), fixed(hp));
   const held = owned && installOwnedShield(f, [source, explicit, target], {finishWitnesses:true});
   const apply = f.callback('ApplyModifier', f.entity), take = f.callback('OnTakeDamage', f.unitClass);
-  const buffTake = f.callback('OnTakeDamage', f.buffClass);
-  const block = f.callback('Execute', f.blockDamage), assign = f.callback('_AssignDynamicVar', f.blockDamage);
   const call = () => ({threadId:1});
   const formula = () => {
     const plan = f.context.syntheticMitigationPlan, attack = f.alloc();
@@ -32,50 +30,7 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, p
   apply.onEnter.call(root, [target,mod]);
   if (fault === 'late_entry') f.write(mod.add(0x30), fixed(base+1));
   take.onEnter.call(unit, [target,mod,f.ptr(0)]);
-  let state = {damage_type:1, value:fixed(incoming), extra:0n, cancel:0};
-  function writeModifier(p, m) {
-    f.write(p,source); f.write(p.add(0x10),target); f.write(p.add(0x30),BigInt(m.value));
-    f.write(p.add(0x48),0n); f.write(p.add(0x50),BigInt(m.extra));
-    f.write(p.add(0x60),0); f.write(p.add(0x68),1); f.write(p.add(0x70),m.cancel);
-  }
-  writeModifier(mod,state);
-  const observations=[];
-  for (const [i, value] of layers.entries()) {
-    const reject = value === null, resource = reject ? 100 : value;
-    const oracle = executeBlock({modifier:state, blackboard:{dynamic:resource},
-                                 node:{filter_damage:reject,damage_mask:0}});
-    assert(oracle.final);
-    const buff=f.alloc(),bb=f.alloc(),slots=f.alloc(),node=f.alloc(),snapshot=f.alloc();
-    f.write(buff,f.buffClass); f.write(buff.add(0x18),source); f.write(buff.add(0xb8),bb);
-    f.write(buff.add(0x208),f.text('flow'+i)); f.write(buff.add(0x218),700+i); f.write(buff.add(0x27c),1);
-    f.write(bb.add(0x18),1); f.write(bb.add(0x10),slots); f.write(slots.add(0x20),f.text('dynamic'));
-    f.write(slots.add(0x28),resource);
-    f.write(node,f.blockDamage); f.write(node.add(0x18),1); f.write(node.add(0x19),0); f.write(node.add(0x1a),0);
-    f.write(snapshot.add(0x10),buff);
-    const embedded=snapshot.add(0x20);
-    writeModifier(embedded,oracle.initial);
-    const owner=call(), exec=call();
-    buffTake.onEnter.call(owner,[buff,mod]);
-    block.onEnter.call(exec,[node,bb,f.ptr(0),snapshot]);
-    if (oracle.assign_copy && fault !== 'skip_assignment') {
-      const cp=f.modifier(source,target,scalar(oracle.assign_copy.value),0,1), a=call();
-      writeModifier(cp,oracle.assign_copy);
-      assign.onEnter.call(a,[node,bb,cp,f.ptr(BigInt(oracle.resource_bits)),f.ptr(BigInt(oracle.absorbed_bits))]);
-      f.write(slots.add(0x28),oracle.blackboard_after.dynamic);
-      assign.onLeave.call(a);
-    } else f.write(slots.add(0x28),oracle.blackboard_after.dynamic);
-    writeModifier(embedded,oracle.final);
-    if (!oracle.assign_copy) {
-      if (fault === 'foreign_copy') f.write(embedded,explicit);
-      if (fault === 'mutated_extra') f.write(embedded.add(0x50),BigInt(oracle.final.extra)+1n);
-      if (fault === 'mutated_value') f.write(embedded.add(0x30),BigInt(oracle.final.value)+1n);
-    }
-    block.onLeave.call(exec);
-    state=oracle.final;
-    writeModifier(mod,state);
-    buffTake.onLeave.call(owner);
-    observations.push({entry:oracle.initial,exit:oracle.final,assignment:oracle.absorbed_bits});
-  }
+  const {state,observations}=applyBlocks(f,{source,explicit,target,mod,incoming,layers,fault});
   const loss=Math.min(hp,scalar(state.value)+(fault==='excess_debit'?1/4294967296:0));
   const raw=value=>f.write(target.add(0x40),value);
   function notify(){
@@ -109,6 +64,15 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, p
     if(mode==='cid')f.write(target.add(0x148),cid);
     raw(0n);
   }
+  function retry() {
+    const setter=f.callback('SetHpInternal',f.entity), ctx=call();
+    setter.onEnter.call(ctx,[target]);
+    if(retirement==='writer_changed')raw(fixed(7));
+    if(retirement==='writer_uid')f.write(target.add(0x18),607);
+    if(retirement!=='writer_open')setter.onLeave.call(ctx);
+    if(retirement==='writer_uid')f.write(target.add(0x18),501);
+    raw(0n);
+  }
   function debit() {
     if (loss <= 0) return;
     const setter=f.callback('SetHpInternal',f.entity), w=call();
@@ -122,7 +86,8 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, p
       finish.onEnter.call(d,[target,f.ptr(2)]);
       if(retirement==='inside')notify();
       finish.onLeave.call(d);
-      if(retirement&&!['inside','after','bare_order'].includes(retirement))notify();
+      if(retirement?.startsWith('writer_'))retry();
+      else if(retirement&&!['inside','after','bare_order','returned'].includes(retirement))notify();
       if(retirement==='twice')notify();
       if(retirement==='repeat'){
         const second=call();finish.onEnter.call(second,[target,f.ptr(2)]);finish.onLeave.call(second);
@@ -132,6 +97,7 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, p
     if(!['missing_return','bare_order'].includes(retirement))setter.onLeave.call(w);
     if(wrapper)setter.onLeave.call(wrapper);
     if(retirement==='after')notify();
+    if(retirement==='returned')retry();
     if(retirement==='return')raw(0n);
     f.write(mod.add(0x48),fixed(-loss));
   }
@@ -146,4 +112,54 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, p
   const ack=f.context.rpc.exports.ackEvents(mark.sequence);
   return {events,mark,batch,ack,replay,observations};
 }
-module.exports = {run};
+function applyBlocks(f, {source,explicit,target,mod,incoming,layers,fault,type=1}) {
+  const call = () => ({threadId:1});
+  const buffTake = f.callback('OnTakeDamage', f.buffClass);
+  const block = f.callback('Execute', f.blockDamage), assign = f.callback('_AssignDynamicVar', f.blockDamage);
+  let state = {damage_type:type, value:fixed(incoming), extra:0n, cancel:0};
+  function writeModifier(p, m) {
+    f.write(p,source); f.write(p.add(0x10),target); f.write(p.add(0x30),BigInt(m.value));
+    f.write(p.add(0x48),0n); f.write(p.add(0x50),BigInt(m.extra));
+    f.write(p.add(0x60),0); f.write(p.add(0x68),type); f.write(p.add(0x70),m.cancel);
+  }
+  writeModifier(mod,state);
+  const observations=[];
+  for (const [i, value] of layers.entries()) {
+    const reject = value === null, resource = reject ? 100 : value;
+    const oracle = executeBlock({modifier:state, blackboard:{dynamic:resource},
+                                 node:{filter_damage:reject,damage_mask:0}});
+    assert(oracle.final);
+    const buff=f.alloc(),bb=f.alloc(),slots=f.alloc(),node=f.alloc(),snapshot=f.alloc();
+    f.write(buff,f.buffClass); f.write(buff.add(0x18),source.isNull()?explicit:source); f.write(buff.add(0xb8),bb);
+    f.write(buff.add(0x208),f.text('flow'+i)); f.write(buff.add(0x218),700+i); f.write(buff.add(0x27c),1);
+    f.write(bb.add(0x18),1); f.write(bb.add(0x10),slots); f.write(slots.add(0x20),f.text('dynamic'));
+    f.write(slots.add(0x28),resource);
+    f.write(node,f.blockDamage); f.write(node.add(0x18),1); f.write(node.add(0x19),0); f.write(node.add(0x1a),0);
+    f.write(snapshot.add(0x10),buff);
+    const embedded=snapshot.add(0x20);
+    writeModifier(embedded,oracle.initial);
+    const owner=call(), exec=call();
+    buffTake.onEnter.call(owner,[buff,mod]);
+    block.onEnter.call(exec,[node,bb,f.ptr(0),snapshot]);
+    if (oracle.assign_copy && fault !== 'skip_assignment') {
+      const cp=f.modifier(source.isNull()?explicit:source,target,scalar(oracle.assign_copy.value),0,type), a=call();
+      writeModifier(cp,oracle.assign_copy);
+      assign.onEnter.call(a,[node,bb,cp,f.ptr(BigInt(oracle.resource_bits)),f.ptr(BigInt(oracle.absorbed_bits))]);
+      f.write(slots.add(0x28),oracle.blackboard_after.dynamic);
+      assign.onLeave.call(a);
+    } else f.write(slots.add(0x28),oracle.blackboard_after.dynamic);
+    writeModifier(embedded,oracle.final);
+    if (!oracle.assign_copy) {
+      if (fault === 'foreign_copy') f.write(embedded,explicit);
+      if (fault === 'mutated_extra') f.write(embedded.add(0x50),BigInt(oracle.final.extra)+1n);
+      if (fault === 'mutated_value') f.write(embedded.add(0x30),BigInt(oracle.final.value)+1n);
+    }
+    block.onLeave.call(exec);
+    state=oracle.final;
+    writeModifier(mod,state);
+    buffTake.onLeave.call(owner);
+    observations.push({entry:oracle.initial,exit:oracle.final,assignment:oracle.absorbed_bits});
+  }
+  return {state,observations};
+}
+module.exports = {run, applyBlocks};

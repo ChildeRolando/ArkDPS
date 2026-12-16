@@ -113,10 +113,16 @@ function run(drop) {
  f.write(t.add(0x40),100n<<32n);
  if (drop) vm.runInContext("recordHpContext=()=>{throw Error('diagnostic failure')}", f.context);
  let cursor=0, batches=[];
- for(let i=1;i<=81;i++){
-  const call=spawn(f.modifier(source,t,1,0,i===81?5:1),t);
+ for(let i=1;i<=82;i++){
+  const mod=f.modifier(source,t,1,0,i>=81?5:1),call=spawn(mod,t);
+  // Type 5 now shares the normal Unit proof. A duplicate Unit still
+  // generates a novel binding gap after the ordinary sample cap.
+  if(i===82)for(let k=0;k<2;k++){
+    const take=f.callback('OnTakeDamage',f.unitClass), unit={threadId:1};
+    take.onEnter.call(unit,[t,mod,f.ptr(0)]);take.onLeave.call(unit);
+  }
   writeHp(t,100-i);apply.onLeave.call(call);
-  if (![2,80,81].includes(i)) continue;
+  if (![2,80,81,82].includes(i)) continue;
   const mark=f.mark(), batch=f.context.rpc.exports.readEvents(cursor,mark.sequence);
   batches.push({...batch, sequence:mark.sequence, after:cursor, through:mark.sequence});
   cursor=f.context.rpc.exports.ackEvents(mark.sequence).acknowledged;
@@ -142,21 +148,22 @@ def test_snapshots_do_not_leak_and_missing_notes_never_affect_the_ledger(capture
     assert regular['reset'] == drop['reset'] == dict(
         version=1, hits=0, gaps={}, orphan_targets=0, orphan_hp=0, output_observer=True)
     audit, muted = LedgerAudit(), LedgerAudit()
-    for (left, right), hits in zip(zip(regular['batches'], drop['batches']), (2, 80, 81)):
+    for (left, right), hits in zip(zip(regular['batches'], drop['batches']), (2, 80, 81, 82)):
         assert left['events'] == right['events']
         assert not right['hp_context']
         assert left['ledger_coverage'] == right['ledger_coverage']
         assert left['ledger_coverage']['hits'] == hits
-        assert left['ledger_coverage']['gaps']['shield.unit_absent'] == min(hits, 80)
+        assert left['ledger_coverage']['gaps']['shield.unit_absent'] == min(hits, 81)
         audit.add(left)
         muted.add(right)
     report = audit.report()
     assert report['samples'] == 5 and muted.notes == 0
     assert report['totals'] == muted.total
-    assert report['totals']['hp'] == report['totals']['overkill_hits'] == 81
+    assert report['totals']['hp'] == report['totals']['overkill_hits'] == 82
     assert report['totals']['effective_hits'] == 0
-    assert report['diagnostic_totals']['gaps']['shield.domain'] == 1
-    assert report['gaps'] == dict(shield=81, nominal=81, mitigation=81)
+    assert report['diagnostic_totals']['gaps']['shield.unit_binding'] == 1
+    assert 'shield.domain' not in report['diagnostic_totals']['gaps']
+    assert report['gaps'] == dict(shield=82, nominal=82, mitigation=82)
     assert len(report['examples']) == 32
 
 
@@ -181,7 +188,7 @@ def test_identity_coverage_amounts_and_same_hit_intersection(captures):
 @pytest.mark.parametrize('fault', ['missing', 'axis', 'count', 'origin', 'duplicate', 'orphan', 'pending',
                                    'amount', 'version', 'start', 'rollback', 'different_scope'])
 def test_never_certify_tampered_or_mixed_inputs(captures, fault):
-    batch, second, _ = deepcopy(captures['regular']['batches'])
+    batch, second, _, _ = deepcopy(captures['regular']['batches'])
     coverage = batch['ledger_coverage']
     note = batch['hp_context'][0]
     if fault == 'missing':

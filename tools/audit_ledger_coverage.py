@@ -69,7 +69,7 @@ def components(fact, result):
     nominal = (fact.get('nominal') or {}).get('amount')
     terminal = (fact.get('terminal') or {}).get('state')
     pair = fact.get('mitigation')
-    if pair and fact['version'] in (6, 7):
+    if pair and fact['version'] in (6, 7, 8):
         before_bits, formula_bits = map(int, pair)
         match = fact['nominal'].get('match')
         require(formula_bits == (int(match['entry_bits']) if match else nominal * 2**32),
@@ -98,6 +98,7 @@ class LedgerAudit:
         self.gaps = Counter()
         self.sampled = Counter()
         self.non_enemy = []
+        self.retired_writes = []
         self.examples = []
         self.issues = Counter()
         self.zero_resource = Counter()
@@ -212,11 +213,36 @@ class LedgerAudit:
             require(note['version'] == 2 and seq in annotated
                     and annotated.pop(seq) == (note['commit_sequence'], note['frame_id'], set(sample))
                     and note['target_uid'] == originals[seq]['target_uid'], 'unbound or conflicting observation')
+            if 'retired_write' in note:
+                body = events[note['commit_sequence'] - self.cursor - 1]['proof']['atomic_hp_commit']
+                self._retired_write(note, body, hp[seq])
             self.sampled.update(k + '.' + v for k, v in sample.items())
             self.notes += 1
         self.cursor = end
         self.batches += int(bool(events))
         self._verify_coverage(batch)
+
+    def _retired_write(self, note, body, hp):
+        """Tie the diagnostic to a denied finish. Never credit either endpoint."""
+        row = note['retired_write']
+        owner = note['frame_id']
+        frames = {f['frame_id']: f for f in body['frames']}
+        require(type(row) is dict and row.keys() == {'phase', 'finish_sequence', 'frame_id', 'before', 'after'}
+                and hp is None and type(row['finish_sequence']) is int
+                and row['phase'] in ('writer', 'notification', 'foreign', 'returned')
+                and note.get('retired_by') == owner
+                and any(w[0] == owner and w[1] == 'finish' and w[4] == row['finish_sequence']
+                        for w in body['transfers']), 'unbound retired write')
+        target = frames[owner]['target_index']
+        retry = row['frame_id']
+        require(retry is None or type(retry) is int and retry in frames
+                and frames[retry]['target_index'] == target, 'wrong retry target')
+        require(all(x is None or type(x) in (float, int) and isfinite(x) and 0 <= x < 1e9
+                    for x in (row['before'], row['after']))
+                and (row['phase'] != 'foreign' or retry is row['before'] is row['after'] is None),
+                'invalid retry observation')
+        self.retired_writes.append(dict(row, event_sequence=note['event_sequence'],
+                                        target_uid=note['target_uid'], retired_by=owner))
 
     def _non_enemy_sample(self, note, end):
         """Keep bounded counter-scope observations separate from the financial records."""
@@ -251,6 +277,12 @@ class LedgerAudit:
                 and (not self.coverage or calls >= self.coverage.get('non_enemy_calls', 0)
                      and samples >= self.coverage.get('non_enemy_samples', 0)),
                 'invalid non-enemy counts')
+        retries = coverage.get('retired_writes', {})
+        require(type(retries) is dict and retries.keys() <= {'writer', 'notification', 'foreign', 'returned'}
+                and all(type(x) is int and x > 0 for x in retries.values())
+                and not Counter(r['phase'] for r in self.retired_writes) - Counter(retries)
+                and not Counter((self.coverage or {}).get('retired_writes', {})) - Counter(retries)
+                and sum(retries.values()) <= self.gaps['hp'], 'invalid retired write counts')
         if not coverage['output_observer']:
             self.issues['output_observer_unavailable'] = 1
         reasons = coverage['gaps']
@@ -283,6 +315,10 @@ class LedgerAudit:
             queued = self.coverage['non_enemy_samples']
             outside['non_enemy'] = dict(samples=self.non_enemy, undelivered=queued - len(self.non_enemy),
                                         unsampled=self.coverage['non_enemy_calls'] - queued)
+        retries = self.coverage.get('retired_writes', {})
+        if retries:
+            outside['retired_writes'] = dict(samples=self.retired_writes,
+                                             unsampled=sum(retries.values()) - len(self.retired_writes))
         if self.rank_catalog is not None:
             outside['enemy_rank_catalog'] = self.rank_catalog
         return dict(identity=self.identity, through=self.cursor, batches=self.batches, totals=self.total, **outside,
