@@ -413,7 +413,7 @@ if(OPTIONS_OBJECT.hit_evidence){
   assertion.equal(part.terminal.transfer_index,0);
   assertion.equal(ledger.targets[0].hp_before,50);assertion.equal(ledger.targets[0].hp_after,10);
   assertion.equal(part.nominal.amount,40);assertion.equal(part.hit_accumulator.apply_return_bits,'0');
-  assertion.equal(part.version,7);
+  assertion.equal(part.version,9);
   assertion.equal(JSON.stringify(part.mitigation),JSON.stringify([String(80n<<32n),String(40n<<32n)]));
  }
 }else{
