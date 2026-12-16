@@ -100,8 +100,29 @@ function run(mode, version = 'guarded') {
   if (version !== 'v7') assert.equal(mark.atomic_hp_settlement_version, ledger ? 8 : 5);
   if (guarded) assert.equal(mark.atomic_source_reference_ready, true);
   const events = JSON.parse(vm.runInContext('JSON.stringify(queue)', f.context));
-  assert(!events.some(e => e.kind === 'damage_settlement' || e.kind === 'atomic_hp_commit'), mode);
-  if (ledger) assert.equal(events.length, 0, mode);
+  assert(!events.some(e => e.kind === 'damage_settlement'), mode);
+  if (ledger && mode === 'enemy') {
+    // The enemy UID vanished after a real write. C8 retains the orphan
+    // movement but cannot bind it to an original or issue a payment.
+    assert.deepEqual(events.map(e => e.kind), ['atomic_hp_commit']);
+    const body = events[0].proof.atomic_hp_commit;
+    assert.equal(body.targets.length, 1);
+    const [balance] = body.targets;
+    assert.equal(balance.target_uid, '115');
+    assert.equal(balance.verified, false);
+    assert.equal(balance.hp_after, null);
+    assert.equal(balance.unbound_hp_debit, 1766);
+    assert.equal(balance.event_bound_hp_debit, 0);
+    assert.deepEqual(body.transfers, [[body.root_frame_id, 'hp', 1766, 0, null]]);
+    assert.deepEqual(body.frames.map(row => row.event_sequence), [null]);
+    assert.deepEqual(body.observations.map(row => row.frame_id), [body.root_frame_id]);
+    assert.deepEqual(body.components, []);
+    assert.equal(mark.ledger_coverage.orphan_targets, 1);
+    assert.equal(mark.ledger_coverage.orphan_hp, 1766);
+  } else {
+    assert(!events.some(e => e.kind === 'atomic_hp_commit'), mode);
+    if (ledger) assert.equal(events.length, 0, mode);
+  }
   if (!ledger && mode === 'retired') {
     assert.equal(outer.hpWriterCount, 1);
     assert.deepEqual(events.map(e => [e.kind, e.source_character_uid, e.target, e.amount]), [
