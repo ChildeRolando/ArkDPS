@@ -6,6 +6,7 @@ from runpy import run_path
 import pytest
 
 from atomic_hp import atomic_settlement_resolutions
+from atomic_resources import replay_resources, resource_journal
 from test_atomic_accumulator import node
 
 
@@ -50,6 +51,10 @@ def test_rejected_writer_is_not_a_receipt(writes, case, phase, before, after):
     assert (row['phase'], row['before'], row['after']) == (phase, before, after)
     assert report['totals']['hp_hits'] == report['totals']['effective_hits'] == 0
     assert report['totals']['writes'] == (2 if case == 'returned' else 1)
+    body = batch['events'][-1]['proof']['atomic_hp_commit']
+    trace = replay_resources(resource_journal(body))
+    assert trace.breaks == {0: (1, 'post_finish_hp_setter')} and trace.withheld == {0}
+    assert trace.unchanged == ({1} if case == 'returned' else set())
     assert not report['retired_writes']['unsampled']
     assert 'retired_writes' not in audit(writes['notify'])
 

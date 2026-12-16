@@ -84,3 +84,4 @@ def test_labeled_main_package_declares_both_gates_and_runs_matching_offline_chec
     assert manifest['dev_build_label']=='11' and 'update_protocol' not in manifest
     assert seen=={'expected_atomic':True,'expected_atomic_hp_main':True}
     assert (bundle/'collector/atomic_hp.py').is_file()
+    assert (bundle/'collector/atomic_resources.py').is_file()

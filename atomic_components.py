@@ -7,17 +7,9 @@ it keeps no receipts, event cache or second damage ledger.
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 import json
-import re
-from struct import pack, unpack
+from atomic_resources import ShieldLedger, _hit_accumulator, _nonnegative_fixed_bits
 
 MAX_COMPONENT_BYTES = 2 * 1024 * 1024
-
-
-def _float32(value):
-    try:
-        return unpack('<f', pack('<f', value))[0]
-    except OverflowError:
-        return None
 
 
 @dataclass(frozen=True)
@@ -40,22 +32,41 @@ class UnappliedModifier:
     formula_bits: int
 
 
-def _nonnegative_fixed_bits(value):
-    if type(value) is str and re.fullmatch(r'0|[1-9][0-9]{0,18}', value):
-        raw = int(value)
-        if raw <= (1 << 63) - 1:
-            return raw
-    return None
+def _explicit_null(fact):
+    # V9 requires the key. Only a positively observed null may be written
+    # as null. Unreadable and conflicting references have no paid component.
+    if fact['version'] == 9:
+        return fact['source_instance_uid'] is None
+    return fact.get('source_mode') == 'explicit_null'
+
+
+def _verify_reference(fact, node, hit):
+    from atomic_resources import _integer, _require
+
+    version = fact['version']
+    if version == 8:
+        _require(node['damage_type'] == 5 and fact['source_mode'] in ('explicit_null', 'instance'),
+                 'invalid historical source mode')
+    if _explicit_null(fact):
+        _require(node['source'] is None and node['source_character_uid'] is None
+                 and hit.get('source') is None and 'source_character_uid' not in hit
+                 and 'source_instance_uid' not in hit and fact['source_instance_uid'] is None
+                 and type(fact['hit_accumulator']) is dict, 'invalid explicit null component')
+    else:
+        _require(_integer(fact['source_instance_uid']) and type(hit.get('source_instance_uid')) is int
+                 and fact['source_instance_uid'] == hit['source_instance_uid']
+                 and (version < 8 or node['source'] is not None), 'component identity changed')
 
 
 def _verify_formula_identity(match, fact, node, target):
     from atomic_hp import _require
 
-    explicit_null = fact.get('source_mode') == 'explicit_null'
+    explicit_null = _explicit_null(fact)
     _require((match['source_instance_uid'] is None if explicit_null else type(match['source_instance_uid']) is int)
              and match['source_instance_uid'] == fact['source_instance_uid']
              and type(match['target_uid']) is str and match['target_uid'] == target['target_uid']
-             and type(match['damage_type']) is int and match['damage_type'] in ((5,) if fact['version'] == 8 else (1, 2, 3))
+             and type(match['damage_type']) is int
+             and (fact['version'] == 9 or match['damage_type'] in ((5,) if fact['version'] == 8 else (1, 2, 3)))
              and match['damage_type'] == node['damage_type'], 'invalid formula match component')
 
 
@@ -105,7 +116,7 @@ def _unapplied_modifier(fact, node, target, hp, motion, dependents):
                      and child['target_uid'] != node['target_uid'] and child['event_sequence'] is None,
                      'invalid stationary Unit scope')
             pending.extend(dependents.get(child['frame_id'], ()))
-        _require(_hit_accumulator(unit, None, node, None, hp) == 0 and not unit['blocks']
+        _require(_hit_accumulator(unit, None, hp) == 0 and not unit['blocks']
                  and unit['unit_input'] == unit['unit_output'] == bits / 4294967296,
                  'unapplied Unit changed its offer or consumed a resource')
     else:
@@ -148,58 +159,6 @@ def _verify_unit_transition(match, node, debit, total, through_shield):
              and total.get('unit_input') == opening / 4294967296
              and total.get('unit_output') == closing / 4294967296,
              'invalid formula transition')
-
-
-def _hit_accumulator(total, layers, node, nominal, hp, *, elemental=False):
-    """Check the same hit's two endpoints against its ordered shield assignments."""
-    from atomic_hp import MAX_FRAMES, MAX_SAFE, _number, _require
-
-    fields = {'apply_entry_bits', 'apply_return_bits', 'unit_entry_bits', 'unit_return_bits',
-              'unit_input', 'unit_output', 'blocks'}
-    endpoints = {'entry_bits', 'return_bits'}
-    assignment = endpoints | {'assign_entry_bits', 'assign_return_bits', 'absorbed_bits'}
-    _require(type(total) is dict and total.keys() == fields
-             and (node['damage_type'] == 5 if elemental else
-                  node['source'] is not None and node['damage_type'] in (1, 2, 3)), 'invalid hit accumulator')
-    raw = _nonnegative_fixed_bits(total['apply_return_bits'])
-    _require(raw is not None and raw <= MAX_SAFE
-             and total['apply_entry_bits'] == total['unit_entry_bits'] == '0'
-             and total['unit_return_bits'] == total['apply_return_bits']
-             and _number(total['unit_input']) and total['unit_input'] > 0
-             and _number(total['unit_output'], positive=True)
-             and (hp is None or hp <= total['unit_output']),
-             'hit accumulator endpoints disagree')
-    # The attack can change inside Unit before the first shield. Only observed
-    # assignments move the accumulator. A stationary block is still a receipt.
-    blocks = total['blocks']
-    _require(type(blocks) is list and len(blocks) <= MAX_FRAMES, 'invalid hit accumulator blocks')
-    ordered = sorted(layers or (), key=lambda item: item['entry_order'])
-    balance = index = 0
-    remainder = None
-    for block in blocks:
-        _require(type(block) is dict and block.keys() in (endpoints, assignment)
-                 and block['entry_bits'] == str(balance), 'invalid hit accumulator block')
-        if block.keys() == endpoints:
-            _require(block['return_bits'] == str(balance), 'stationary block changed accumulator')
-            continue
-        _require(index < len(ordered), 'missing shield layer')
-        layer = ordered[index]
-        delta = _nonnegative_fixed_bits(block['absorbed_bits'])
-        _require(delta is not None and 0 < delta <= raw
-                 and block['assign_entry_bits'] == block['assign_return_bits'] == str(balance)
-                 and block['return_bits'] == str(balance + delta)
-                 and layer['version'] == 2 and layer['absorbed'] == delta / 4294967296
-                 and (remainder is None or layer['incoming'] == remainder),
-                 'hit accumulator assignment disagrees with layer')
-        balance += delta
-        index += 1
-        remainder = layer['incoming'] - layer['absorbed']
-    _require(balance == raw and index == len(ordered)
-             and (remainder is None or remainder == total['unit_output']), 'hit accumulator does not conserve')
-    if nominal is not None:
-        amount = ordered[0]['incoming'] if ordered else total['unit_output']
-        _require(nominal['amount'] == amount, 'nominal contradicts resource observations')
-    return raw / 4294967296
 
 
 def _verify_rebase_close(body, fact, hit, target, debit, observed_events, observations):
@@ -357,17 +316,18 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
     from atomic_hp import MAX_FRAMES, _integer, _number, _require, _same_clock_scope, _verify_hit_identity
 
     facts = body['components']
+    unassigned = body.get('observations', [])
     omitted = body['component_omitted']
     _require(type(facts) is list and len(facts) <= MAX_FRAMES
-             and _integer(omitted, zero=True) and len(facts) + omitted <= len(nodes),
+             and _integer(omitted, zero=True) and len(facts) + len(unassigned) + omitted <= len(nodes),
              'invalid component bound')
     try:
-        size = len(json.dumps(facts, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8'))
+        size = len(json.dumps(facts + unassigned if unassigned else facts, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8'))
     except (ValueError, TypeError, OverflowError, UnicodeError, RecursionError) as exc:
         raise ValueError('atomic HP: invalid component serialization') from exc
     _require(size <= MAX_COMPONENT_BYTES, 'component byte budget exceeded')
     unchanged = {item['frame_id'] for item in body['intervals'] if item['version'] == 3}
-    if not facts:
+    if not facts and not unassigned:
         _require(not unchanged, 'unchanged interval lacks its component')
         return {}
 
@@ -399,15 +359,36 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
     intervals = {interval['frame_id']: interval for interval in body['intervals']}
     own_finishes = {interval['finish_sequence']: interval['frame_id'] for interval in body['intervals']
                     if interval.get('finish_sequence') is not None}
-    layers, result, owners = {}, {}, set()
-    total_layers = total_blocks = 0
+    resources, result, owners = ShieldLedger(), {}, set()
     header = {'version', 'frame_id', 'entry_sequence', 'exit_sequence', 'target_cid', 'source_instance_uid'}
     fields = header | {'nominal', 'mitigation', 'shield_layers', 'terminal'}
     dependents = None
-    allowed_versions = {5: (1, 2), 6: (1, 2, 3), 7: (1, 2, 4), 8: (5, 6, 7, 8)}.get(body['version'], (1,))
-    layer_fields = {'version', 'layer_id', 'buff_uid', 'buff_key', 'entry_order', 'exit_order',
-                    'before', 'after', 'absorbed', 'incoming'}
-    layer_v2_fields = layer_fields | {'source_mode', 'debit_mode', 'assignment_input'}
+    allowed_versions = {5: (1, 2), 6: (1, 2, 3), 7: (1, 2, 4), 8: (5, 6, 7, 8, 9)}.get(body['version'], (1,))
+    # Unassigned writes share layer identities and the root's budgets with
+    # paid components. They never enter the result map.
+    if unassigned:
+        writers = {transfer[0] for transfer in body['transfers']}
+        for item in unassigned:
+            _require(type(item) is dict and item.keys() == {
+                'frame_id', 'source_status', 'shield_layers', 'hit_accumulator'}
+                and _integer(item['frame_id']), 'invalid resource observation')
+            owner = item['frame_id']
+            node = nodes.get(owner)
+            _require(node is not None and node['event_sequence'] is None and owner not in owners,
+                     'resource observation reuses an original')
+            owners.add(owner)
+            target = body['targets'][node['target_index']]
+            _require(node['target_uid'] is not None and node['target_uid'] == target['target_uid'],
+                     'resource observation changed target')
+            status, layers, total = item['source_status'], item['shield_layers'], item['hit_accumulator']
+            _require(status in ('instance', 'explicit_null', 'unreadable', 'conflict')
+                     and (status == 'instance' or node['source'] is None and node['source_character_uid'] is None),
+                     'inconsistent observation reference')
+            _require(owner in writers or layers or total is not None, 'empty resource observation')
+            resources.observe(target, layers)
+            if total is not None:
+                _require(status in ('instance', 'explicit_null'), 'unbound accumulator')
+                resources.reconcile(total, layers, node['hp_loss'])
     for fact in facts:
         _require(type(fact) is dict, 'invalid component fields')
         fact_version = fact.get('version')
@@ -442,22 +423,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                      'component crosses an owned observation')
         _require(isinstance(fact['target_cid'], str) and 0 < len(fact['target_cid']) <= 128
                  and fact['target_cid'] == hit.get('target'), 'component identity changed')
-        # An elemental bar can attribute the hit later. It never supplies the
-        # missing instance of a modifier. Only the owned blocks prove absorption.
-        if fact_version == 8:
-            _require(node['damage_type'] == 5 and fact['source_mode'] in ('explicit_null', 'instance'),
-                     'invalid elemental source mode')
-        if fact.get('source_mode') == 'explicit_null':
-            _require(node['source'] is None and node['source_character_uid'] is None
-                     and hit.get('source') is None and 'source_character_uid' not in hit
-                     and 'source_instance_uid' not in hit and fact['source_instance_uid'] is None
-                     and type(fact['hit_accumulator']) is dict,
-                     'invalid explicit null component')
-        else:
-            _require(_integer(fact['source_instance_uid'])
-                     and type(hit.get('source_instance_uid')) is int
-                     and fact['source_instance_uid'] == hit['source_instance_uid']
-                     and (fact_version != 8 or node['source'] is not None), 'component identity changed')
+        _verify_reference(fact, node, hit)
 
         if unapplied:
             _require(body['complete'], 'unapplied modifier on incomplete transaction')
@@ -470,9 +436,9 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             continue
 
         nominal, pair, shield, terminal = fact['nominal'], fact['mitigation'], fact['shield_layers'], fact['terminal']
-        through_shield = (fact_version in (6, 7, 8) and type(nominal) is dict
+        through_shield = (fact_version in (6, 7, 8, 9) and type(nominal) is dict
                           and nominal.get('method') == 'shield_incoming' and 'match' in nominal)
-        if through_shield or fact_version == 2 or (fact_version in (3, 4, 5, 6, 7, 8) and type(nominal) is dict
+        if through_shield or fact_version == 2 or (fact_version in (3, 4, 5, 6, 7, 8, 9) and type(nominal) is dict
                                 and nominal.get('method') == 'formula_matched_result'):
             _require(type(nominal) is dict and nominal.keys() == {'method', 'amount', 'cancel_reason', 'match'}
                      and (through_shield or nominal['method'] == 'formula_matched_result')
@@ -495,28 +461,31 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                          and int(match['entry_bits']) != nominal['amount'] * 4294967296,
                          'invalid shield formula transition')
             else:
-                _require((match['entry_bits'] != match['return_bits'] or fact_version == 8) == adjusted
+                requires_unit = (match['entry_bits'] != match['return_bits'] or fact_version == 8
+                                 or _explicit_null(fact)
+                                 or fact_version == 9 and node['damage_type'] not in (1, 2, 3))
+                _require((adjusted or not requires_unit) and (fact_version == 9 or adjusted == requires_unit)
                          and float(int(match['return_bits'])) / 4294967296 == nominal['amount']
                          and (not ledger_only or int(match['return_bits']) == nominal['amount'] * 4294967296),
                          'invalid formula match component')
             _verify_formula_identity(match, fact, node, target)
-            if fact_version in (7, 8) and not through_shield:
+            if fact_version in (7, 8, 9) and not through_shield:
                 _require(target['verified'] and node['hp_loss'] > 0, 'nominal offer without HP payment')
-            elif fact_version in (6, 7, 8):
+            elif fact_version in (6, 7, 8, 9):
                 _require(fact['hit_accumulator'] is not None or target['verified'] and node['hp_loss'] > 0,
                          'nominal offer without settlement evidence')
             if adjusted:
                 _verify_unit_transition(match, node, debits.get(owner), fact['hit_accumulator'], through_shield)
         elif nominal is not None:
-            if fact_version == 8:
+            if fact_version >= 8:
                 _require(shield and type(nominal) is dict and nominal.get('method') == 'shield_incoming',
-                         'unowned elemental nominal')
+                         'unowned nominal')
             _require(type(nominal) is dict and nominal.keys() == {'method', 'amount', 'cancel_reason'}
                      and nominal['method'] in ('formula_matched_return', 'shield_incoming')
                      and _number(nominal['amount'], positive=True) and nominal['amount'] > 0
                      and type(nominal['cancel_reason']) is int and nominal['cancel_reason'] == 0,
                      'invalid nominal component')
-        if pair is not None and fact_version in (6, 7, 8):
+        if pair is not None and fact_version in (6, 7, 8, 9):
             pair = _ledger_formula_pair(pair, nominal)
         elif pair is not None:
             _require(type(pair) is dict and pair.keys() == {'before', 'after'} and nominal is not None
@@ -526,55 +495,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
         if nominal is not None and nominal['method'] == 'formula_matched_return':
             _require(not ledger_only and pair is not None, 'nominal return lacks independent formula match')
 
-        observed_shield = None
-        if shield is not None:
-            _require(type(shield) is list and len(shield) <= MAX_FRAMES, 'invalid shield component bound')
-            total_layers += len(shield)
-            _require(total_layers <= MAX_FRAMES, 'root shield layer budget exceeded')
-            observed_shield = 0.0 if shield else None
-            for layer in shield:
-                _require(type(layer) is dict and type(layer.get('version')) is int
-                         and layer['version'] in (1, 2)
-                         and layer.keys() == (layer_fields if layer['version'] == 1 else layer_v2_fields)
-                         and isinstance(layer['layer_id'], str)
-                         and re.fullmatch(r'0x[0-9a-fA-F]{1,16}', layer['layer_id'])
-                         and int(layer['layer_id'], 16) > 0
-                         and _integer(layer['buff_uid']) and isinstance(layer['buff_key'], str)
-                         and 0 < len(layer['buff_key']) <= 200
-                         and _integer(layer['entry_order']) and _integer(layer['exit_order'])
-                         and layer['entry_order'] < layer['exit_order']
-                         and all(_number(layer[key], positive=True)
-                                 for key in ('before', 'absorbed', 'incoming'))
-                         and layer['absorbed'] > 0 and layer['absorbed'] <= layer['before']
-                         and layer['absorbed'] <= layer['incoming'],
-                         'invalid shield layer receipt')
-                if layer['version'] == 1:
-                    _require(_number(layer['after'], positive=True)
-                             and layer['before'] >= layer['after']
-                             and abs(layer['before'] - layer['after'] - layer['absorbed']) <= .01,
-                             'invalid shield layer receipt')
-                else:
-                    # The dynamic assignment may debit the entire incoming
-                    # amount and become negative. Only the captured absorbed
-                    # argument supplies shield damage, never this counter delta.
-                    _require(type(layer['source_mode']) is str and layer['source_mode'] in ('dynamic', 'fixed')
-                             and type(layer['debit_mode']) is str and layer['debit_mode'] in ('absorbed', 'incoming')
-                             and layer['before'] > 0 and _float32(layer['before']) == layer['before']
-                             and _number(layer['after']) and _float32(layer['after']) == layer['after']
-                             and _number(layer['assignment_input']) and layer['assignment_input'] > 0
-                             and layer['absorbed'] <= layer['assignment_input']
-                             and (layer['debit_mode'] == 'incoming' or layer['after'] >= 0)
-                             and abs(layer['assignment_input'] - layer['before']) <= .01
-                             and layer['after'] == _float32(layer['assignment_input'] - layer[
-                                 'absorbed' if layer['debit_mode'] == 'absorbed' else 'incoming']),
-                             'invalid shield layer v2 receipt')
-                key = int(layer['layer_id'], 16)
-                identity = (layer['buff_uid'], layer['buff_key'], target['target_uid'])
-                bucket = layers.setdefault(key, (identity, []))
-                _require(bucket[0] == identity, 'shield layer identity changed')
-                bucket[1].append(layer)
-                observed_shield += layer['absorbed']
-            _require(observed_shield is None or _number(observed_shield, positive=True), 'shield sum overflow')
+        observed_shield = resources.observe(target, shield)
         if nominal is not None and nominal['method'] == 'shield_incoming':
             _require(shield is not None and len(shield) > 0
                      and nominal['amount'] == min(shield, key=lambda layer: layer['entry_order'])['incoming'],
@@ -614,10 +535,14 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             shield_complete = total is not None
             if shield_complete:
                 _require(body['complete'], 'accumulator on incomplete transaction')
-                selected_shield = _hit_accumulator(total, shield, node, nominal, resolved_hp,
-                                                   elemental=fact_version == 8)
-                total_blocks += len(total['blocks'])
-                _require(total_blocks <= MAX_FRAMES, 'root block budget exceeded')
+                if fact_version < 8:
+                    _require(node['source'] is not None and node['damage_type'] in (1, 2, 3),
+                             'invalid historical accumulator')
+                selected_shield = resources.reconcile(total, shield, resolved_hp)
+                if nominal is not None:
+                    incoming = (min(shield, key=lambda layer: layer['entry_order'])['incoming']
+                                if shield else total['unit_output'])
+                    _require(nominal['amount'] == incoming, 'nominal contradicts resource observations')
             else:
                 selected_shield = observed_shield
             # Only the observed lower bound constrains an independent nominal.
@@ -730,14 +655,5 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             pair, state, shield_complete, authority)
 
     _require(unchanged <= owners, 'unchanged interval lacks its component')
-    for _, receipts in layers.values():
-        receipts.sort(key=lambda layer: layer['entry_order'])
-        for left, right in zip(receipts, receipts[1:]):
-            # V2 dynamic reads the very same stored Float32 output. A fresh
-            # fixed input may differ; the V1 tolerance remains unchanged.
-            continuous = (abs(left['after'] - right['before']) <= .01 if right['version'] == 1 else
-                          right['source_mode'] == 'fixed' or left['after'] == right['before'])
-            _require(left['exit_order'] <= right['entry_order']
-                     and continuous,
-                     'overlapping, repeated or disconnected shield layer receipts')
+    resources.close()
     return result

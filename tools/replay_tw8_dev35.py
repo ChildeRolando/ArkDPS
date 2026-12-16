@@ -38,7 +38,7 @@ HISTORY = '17ead7306018442328940d9405b4c72f2bc96a4754ff43b6ee168f4b50543fa7'
 FPS = '9ea016084eb505ee1de2c9ce4e2ddbc07b85daa6f92f12c90bb43bdd4c873fff'
 EXTRACTION = '074186ff674bba363b50d813a86cd62600d5c92c1be408ab23b2c5c15f162dd6'
 SPLIT_LOCATIONS = '87bdce06219f66da04fc411fb22bff9d308d1c8c7a7226beebc91311d3e44760'
-SOURCES = ('atomic_hp.py', 'atomic_components.py', 'battle_lifecycle.py', 'battle_history.py',
+SOURCES = ('atomic_hp.py', 'atomic_components.py', 'atomic_resources.py', 'battle_lifecycle.py', 'battle_history.py',
            'event_probe.py', 'event_capture.py', 'event_stream.py', 'snapshot_adapter.py',
            'stats_core.py', 'damage_settlement.py', 'multiplayer_battle.py', 'terminal_counters.py',
            'desktop_audit.py', 'capture_battles.py')

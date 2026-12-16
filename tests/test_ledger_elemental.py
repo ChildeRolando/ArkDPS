@@ -117,12 +117,11 @@ def test_tampered_resource_proof_is_rejected(bursts, fault):
     if fault == 'source':
         hit['source_instance_uid'] = 10
     elif fault == 'mode':
-        fact['source_mode'] = 'instance'
+        fact['source_instance_uid'] = 10
     elif fault == 'formula_owner':
         match['source_instance_uid'] = 10
     elif fault == 'old_version':
         fact['version'] = 7
-        del fact['source_mode']
     elif fault == 'no_order':
         del match['unit_return_at']
     elif fault == 'missing_unit':

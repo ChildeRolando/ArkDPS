@@ -51,7 +51,7 @@ def component(events, *, child=False):
     assert body['version'] == 8
     owner = next(n for n in body['frames'] if bool(n['parent_frame_id']) is child)
     fact = next(f for f in body['components'] if f['frame_id'] == owner['frame_id'])
-    assert fact['version'] == 7 and 'closed_target' not in fact
+    assert fact['version'] == 9 and fact['source_instance_uid'] > 0 and 'closed_target' not in fact
     return fact, owner['event_sequence']
 
 

@@ -1,0 +1,511 @@
+"""Target balances and ordered resource writes for one bounded transaction.
+
+No roster, attack classification or damage estimate is necessary to replay a
+resource movement. A replay on its own never grants a payment to a player.
+"""
+from dataclasses import dataclass
+from math import isfinite
+import re
+from struct import pack, unpack
+
+MAX_FRAMES = 8192
+MAX_TARGETS = 2048
+MAX_SAFE = 9007199254740991
+
+
+def _require(condition, message):
+    if not condition:
+        raise ValueError('atomic HP: ' + message)
+
+
+def _integer(value, *, zero=False):
+    return type(value) is int and (0 if zero else 1) <= value <= MAX_SAFE
+
+
+def _number(value, *, positive=False):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return isfinite(value) and (not positive or value >= 0)
+    except OverflowError:
+        return False
+
+
+@dataclass
+class _OwnedDebits:
+    first: int
+    last: int
+    total: float = 0
+    lethal: int = 0
+
+
+@dataclass
+class _MovementEvidence:
+    debits: dict
+    linked: dict
+    stationary: set
+    entry_bounds: dict
+
+
+def _detached_finish(check, target, remaining):
+    _require(check.keys() == {'version', 'sequence', 'target_uid', 'target_cid', 'endpoints', 'writer_hp'}
+             and type(check['version']) is int and check['version'] == 1
+             and _integer(check['sequence']) and target['verified']
+             and check['target_uid'] == target['target_uid']
+             and isinstance(check['target_cid'], str) and 0 < len(check['target_cid']) <= 128,
+             'unbound retirement')
+    pairs = check['endpoints']
+    _require(type(pairs) is list and 0 < len(pairs) <= remaining
+             and _number(check['writer_hp']) and check['writer_hp'] == 0
+             and all(type(pair) is list and len(pair) == 2
+                     and all(_number(hp) and hp == 0 for hp in pair) for pair in pairs),
+             'invalid retirement endpoints')
+    return check['sequence'], remaining - len(pairs)
+
+
+@dataclass
+class ResourceTrace:
+    # Observed writes remain inspectable across a break. Their sum is not
+    # a payable amount. The first broken boundary ends the proven prefix.
+    writes: list
+    breaks: dict
+    absorption: dict
+    withheld: set
+    debits: dict
+    recoveries: dict
+    rebases: dict
+    unchanged: set
+    complete_shields: set
+
+    def observe(self, cursor, owner, index, kind, before, after, reference):
+        self.writes.append((owner, index, kind, before, after, reference))
+        if before == after:
+            self.unchanged.add(cursor)
+        elif kind == 'rebase':
+            self.rebases[owner] = self.rebases.get(owner, 0) + (after - before)
+        elif before > after:
+            self.debits[owner] = self.debits.get(owner, 0) + (before - after)
+        else:
+            self.recoveries[owner] = self.recoveries.get(owner, 0) + (after - before)
+
+    def interrupt(self, index, cursor, cause):
+        if index not in self.breaks or cursor < self.breaks[index][0]:
+            self.breaks[index] = (cursor, cause)
+
+
+def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=None, trace=None):
+    """Replay each actual change under the innermost owner for that target.
+
+    The frame list is in entry order. Its half-open movement spans must nest,
+    and original events must close in return order. No endpoint or parent
+    residual supplies a missing movement. Work and storage are linear.
+    """
+    flow = body['transfers']
+    _require(type(flow) is list and len(flow) <= MAX_FRAMES, 'invalid transfer bound')
+    targets = body['targets']
+    if 'interruptions' in body:
+        # A failed or concurrent write has no reliable pair of endpoints.
+        # Bind its position to a real finish. Never append a synthetic write.
+        boundaries = body['interruptions']
+        _require(type(boundaries) is list and 0 < len(boundaries) <= len(targets), 'invalid boundary count')
+        seen = set()
+        for item in boundaries:
+            _require(type(item) is list and len(item) == 4, 'invalid boundary')
+            index, origin, stop, reason = item
+            _require(_integer(index, zero=True) and index < len(targets) and index not in seen
+                     and not targets[index]['verified'] and _integer(origin, zero=True)
+                     and _integer(stop) and origin < stop <= len(flow)
+                     and reason in ('post_finish_hp_setter', 'post_finish_max_hp_setter',
+                                    'post_finish_enter', 'post_finish_recycled', 'post_finish_fake_death',
+                                    'post_finish_reborn', 'post_finish_repeated'), 'invalid lifecycle interruption')
+            finish = flow[origin]
+            _require(type(finish) is list and len(finish) == 5 and finish[1] == 'finish'
+                     and _integer(finish[0]) and finish[0] in nodes
+                     and nodes[finish[0]]['target_index'] == index and _integer(finish[4]),
+                     'interruption detached from finish')
+            seen.add(index)
+            if trace is not None:
+                trace.interrupt(index, stop, reason)
+    # Closing HP, debits, recoveries and MaxHP net adjustment.
+    balances = [[t['hp_before'], 0, 0, 0] for t in targets]
+    windows = {item['frame_id']: item for item in body['intervals']}
+    openings, active, stack = {}, {}, []
+    debits, linked, stationary, retired = {}, {}, set(), set()
+    # Sequence bounds follow the actual traversal, including nested returns
+    # and linked observations, even when a component was omitted for space.
+    order, entry_positions, bounds = [fresh_floor], {}, {}
+    last_change = [-1] * len(targets)
+    cursor, remaining = 0, MAX_FRAMES
+    instances = {}
+    for index, target in enumerate(targets):
+        uid = target['target_uid']
+        if uid is None:
+            if trace is not None:
+                trace.interrupt(index, 0, 'missing_identity')
+            continue
+        previous = instances.setdefault(uid, index)
+        if previous != index:
+            _require(not (target['verified'] or targets[previous]['verified']), 'ambiguous resource instance')
+            if trace is not None:
+                trace.interrupt(index, 0, 'ambiguous_instance')
+                trace.interrupt(previous, 0, 'ambiguous_instance')
+
+
+    def advance(stop):
+        nonlocal cursor, remaining
+        _require(cursor <= stop <= len(flow), 'overlapping transfer spans')
+        while cursor < stop:
+            item = flow[cursor]
+            _require(type(item) is list and len(item) == 5, 'invalid transfer')
+            owner, kind, before, after, reference = item
+            _require(_integer(owner) and owner in nodes and kind in ('hp', 'rebase', 'finish', 'fake_death')
+                     and _number(before, positive=True) and _number(after, positive=True)
+                     and (kind not in ('finish', 'fake_death') or before > 0 and after == 0),
+                     'invalid transfer movement')
+            node = nodes[owner]
+            index = node['target_index']
+            _require(active.get(index) and active[index][-1] == owner, 'transfer outside its owner')
+            _require(owner not in windows or windows[owner]['version'] == 4, 'observation window owns a transfer')
+            target = targets[index]
+            balance = balances[index]
+            if kind == 'finish' and type(reference) is dict:
+                if retire is not None:
+                    reference, remaining = retire(reference, target, node, remaining)
+                else:
+                    reference, remaining = _detached_finish(reference, target, remaining)
+            connected = index not in retired and balance[0] == before
+            if trace is not None:
+                if not connected:
+                    trace.interrupt(index, cursor, 'write_after_finish' if index in retired else 'opening')
+                if reference is None and (kind == 'finish' or kind == 'rebase' and before != after):
+                    trace.interrupt(index, cursor, 'missing_observation')
+                trace.observe(cursor, owner, index, kind, before, after, reference)
+            if target['verified']:
+                _require(connected, 'disconnected HP transfer')
+                if kind == 'finish':
+                    _require(reference is not None and node['event_sequence'] is not None,
+                             'unbound lethal transfer')
+                elif kind == 'rebase':
+                    _require(before == after or reference is not None, 'unwitnessed MaxHP change')
+            if kind == 'finish':
+                retired.add(index)
+            balance[0] = after
+            if before != after:
+                last_change[index] = cursor
+            if kind == 'rebase':
+                balance[3] += after - before
+            elif after > before:
+                balance[2] += after - before
+            elif after < before:
+                balance[1] += before - after
+                if target['verified']:
+                    state = debits.setdefault(owner, _OwnedDebits(cursor, cursor))
+                    state.total += before - after
+                    state.last = cursor
+                    state.lethal += int(after == 0)
+            if reference is not None:
+                _require(_integer(reference) and order[-1] < reference < stop_sequence
+                         and reference not in linked, 'invalid transfer observation order')
+                if bind is not None:
+                    bind(reference, node, kind, before, after)
+                order.append(reference)
+                linked[reference] = owner
+            cursor += 1
+
+    def close():
+        node = stack.pop()
+        owner, index = node['frame_id'], node['target_index']
+        advance(node['hp_span'][1])
+        active[index].pop()
+        if trace is not None and (node['hp_endpoints'][1] is None or node['hp_endpoints'][1] != balances[index][0]):
+            trace.interrupt(index, cursor, 'closing')
+        if targets[index]['verified']:
+            _require(node['hp_endpoints'][1] == balances[index][0], 'disconnected frame HP closing')
+            if last_change[index] < node['hp_span'][0]:
+                stationary.add(owner)
+            amount = debits[owner].total if owner in debits else 0
+            if trace is None or 'hp_loss' in node:
+                _require(node['hp_loss'] == amount, 'reported HP differs from owned writes')
+        if owner in windows:
+            window, start, end = windows[owner], openings[owner], balances[index]
+            _require(start[0] == window['hp_before'] and end[0] == window['hp_after']
+                     and [end[i] - start[i] for i in range(1, 4)] ==
+                     [window['total_hp_debit'], window['total_hp_heal'], window['total_maxhp_rebase']],
+                     'target window disagrees with transfers')
+        if node['event_sequence'] is not None:
+            _require(order[-1] < node['event_sequence'], 'disordered transfer owner')
+            order.append(node['event_sequence'])
+            k = entry_positions[owner]
+            bounds[owner] = (order[k - 1], order[k])
+        if owner in windows:
+            k = entry_positions[owner]
+            _require(k < len(order) and order[k - 1] <= window['entry_sequence'] < order[k]
+                     and window['exit_sequence'] == order[-1], 'disordered target window')
+
+    for node in nodes.values():
+        parent, key, index = node['parent_frame_id'], node['frame_id'], node['target_index']
+        span = node['hp_span']
+        _require(type(span) is list and len(span) == 2 and all(_integer(n, zero=True) for n in span)
+                 and span[0] <= span[1] <= len(flow), 'invalid transfer span')
+        while stack and stack[-1]['frame_id'] != parent:
+            close()
+        _require((stack and stack[-1]['frame_id'] == parent) or (not stack and parent == 0)
+                 and span == [0, len(flow)], 'disconnected transfer tree')
+        _require(len(stack) < 32, 'excessive transfer depth')
+        advance(span[0])
+        entry_positions[key] = len(order)
+        endpoints = node['hp_endpoints']
+        _require(type(endpoints) is list and len(endpoints) == 2
+                 and all(n is None or _number(n) for n in endpoints), 'invalid frame HP endpoints')
+        if targets[index]['verified']:
+            _require(all(_number(n, positive=True) for n in endpoints)
+                     and endpoints[0] == balances[index][0], 'disconnected frame HP opening')
+        same_instance = node['target_uid'] == targets[index]['target_uid']
+        if targets[index]['verified']:
+            _require(same_instance, 'transfer frame changed target')
+        if trace is not None:
+            if not same_instance:
+                trace.interrupt(index, cursor, 'identity')
+            if endpoints[0] is None or endpoints[0] != balances[index][0]:
+                trace.interrupt(index, cursor, 'opening')
+        active.setdefault(index, []).append(key)
+        if key in windows:
+            openings[key] = balances[index].copy()
+        stack.append(node)
+    while stack:
+        close()
+    for index, (target, balance) in enumerate(zip(targets, balances)):
+        if trace is not None and balance != [target['hp_after'], target['total_hp_debit'],
+                                             target['total_hp_heal'], target['total_maxhp_rebase']]:
+            trace.interrupt(index, cursor, 'totals')
+        if target['verified']:
+            _require(balance == [target['hp_after'], target['total_hp_debit'], target['total_hp_heal'],
+                                 target['total_maxhp_rebase']], 'target differs from its transfer journal')
+    return _MovementEvidence(debits, linked, stationary, bounds)
+
+
+def _nonnegative_fixed_bits(value):
+    if type(value) is str and re.fullmatch(r'0|[1-9][0-9]{0,18}', value):
+        raw = int(value)
+        if raw <= (1 << 63) - 1:
+            return raw
+    return None
+
+
+def _hit_accumulator(total, layers, hp):
+    """Recompute absorption from one ordered set of observed assignments."""
+    fields = {'apply_entry_bits', 'apply_return_bits', 'unit_entry_bits', 'unit_return_bits',
+              'unit_input', 'unit_output', 'blocks'}
+    endpoints = {'entry_bits', 'return_bits'}
+    assignment = endpoints | {'assign_entry_bits', 'assign_return_bits', 'absorbed_bits'}
+    _require(type(total) is dict and total.keys() == fields, 'invalid hit accumulator')
+    raw = _nonnegative_fixed_bits(total['apply_return_bits'])
+    _require(raw is not None and raw <= MAX_SAFE
+             and total['apply_entry_bits'] == total['unit_entry_bits'] == '0'
+             and total['unit_return_bits'] == total['apply_return_bits']
+             and _number(total['unit_input']) and total['unit_input'] > 0
+             and _number(total['unit_output'], positive=True)
+             and (hp is None or hp <= total['unit_output']),
+             'hit accumulator endpoints disagree')
+    # The attack can change inside Unit before the first shield. Only observed
+    # assignments move the accumulator. A stationary block is still a receipt.
+    blocks = total['blocks']
+    _require(type(blocks) is list and len(blocks) <= MAX_FRAMES, 'invalid hit accumulator blocks')
+    ordered = sorted(layers or (), key=lambda item: item['entry_order'])
+    balance = index = 0
+    remainder = None
+    for block in blocks:
+        _require(type(block) is dict and block.keys() in (endpoints, assignment)
+                 and block['entry_bits'] == str(balance), 'invalid hit accumulator block')
+        if block.keys() == endpoints:
+            _require(block['return_bits'] == str(balance), 'stationary block changed accumulator')
+            continue
+        _require(index < len(ordered), 'missing shield layer')
+        layer = ordered[index]
+        delta = _nonnegative_fixed_bits(block['absorbed_bits'])
+        _require(delta is not None and 0 < delta <= raw
+                 and block['assign_entry_bits'] == block['assign_return_bits'] == str(balance)
+                 and block['return_bits'] == str(balance + delta)
+                 and layer['version'] == 2 and layer['absorbed'] == delta / 4294967296
+                 and (remainder is None or layer['incoming'] == remainder),
+                 'hit accumulator assignment disagrees with layer')
+        balance += delta
+        index += 1
+        remainder = layer['incoming'] - layer['absorbed']
+    _require(balance == raw and index == len(ordered)
+             and (remainder is None or remainder == total['unit_output']), 'hit accumulator does not conserve')
+    return raw / 4294967296
+
+
+def _float32(value):
+    try:
+        return unpack('<f', pack('<f', value))[0]
+    except OverflowError:
+        return None
+
+
+class ShieldLedger:
+    """Each root owns one bounded set of layers, shared across all targets."""
+
+    def __init__(self):
+        self.layers = {}
+        self.total_layers = self.total_blocks = 0
+
+    def observe(self, target, shield):
+        layers = self.layers
+        layer_fields = {'version', 'layer_id', 'buff_uid', 'buff_key', 'entry_order', 'exit_order',
+                        'before', 'after', 'absorbed', 'incoming'}
+        layer_v2_fields = layer_fields | {'source_mode', 'debit_mode', 'assignment_input'}
+        observed_shield = None
+        if shield is not None:
+            _require(type(shield) is list and len(shield) <= MAX_FRAMES, 'invalid shield component bound')
+            self.total_layers += len(shield)
+            _require(self.total_layers <= MAX_FRAMES, 'root shield layer budget exceeded')
+            observed_shield = 0.0 if shield else None
+            for layer in shield:
+                _require(type(layer) is dict and type(layer.get('version')) is int
+                         and layer['version'] in (1, 2)
+                         and layer.keys() == (layer_fields if layer['version'] == 1 else layer_v2_fields)
+                         and isinstance(layer['layer_id'], str)
+                         and re.fullmatch(r'0x[0-9a-fA-F]{1,16}', layer['layer_id'])
+                         and int(layer['layer_id'], 16) > 0
+                         and _integer(layer['buff_uid']) and isinstance(layer['buff_key'], str)
+                         and 0 < len(layer['buff_key']) <= 200
+                         and _integer(layer['entry_order']) and _integer(layer['exit_order'])
+                         and layer['entry_order'] < layer['exit_order']
+                         and all(_number(layer[key], positive=True)
+                                 for key in ('before', 'absorbed', 'incoming'))
+                         and layer['absorbed'] > 0 and layer['absorbed'] <= layer['before']
+                         and layer['absorbed'] <= layer['incoming'],
+                         'invalid shield layer receipt')
+                if layer['version'] == 1:
+                    _require(_number(layer['after'], positive=True)
+                             and layer['before'] >= layer['after']
+                             and abs(layer['before'] - layer['after'] - layer['absorbed']) <= .01,
+                             'invalid shield layer receipt')
+                else:
+                    # The dynamic assignment may debit the entire incoming
+                    # amount and become negative. Only the captured absorbed
+                    # argument supplies shield damage, never this counter delta.
+                    _require(type(layer['source_mode']) is str and layer['source_mode'] in ('dynamic', 'fixed')
+                             and type(layer['debit_mode']) is str and layer['debit_mode'] in ('absorbed', 'incoming')
+                             and layer['before'] > 0 and _float32(layer['before']) == layer['before']
+                             and _number(layer['after']) and _float32(layer['after']) == layer['after']
+                             and _number(layer['assignment_input']) and layer['assignment_input'] > 0
+                             and layer['absorbed'] <= layer['assignment_input']
+                             and (layer['debit_mode'] == 'incoming' or layer['after'] >= 0)
+                             and abs(layer['assignment_input'] - layer['before']) <= .01
+                             and layer['after'] == _float32(layer['assignment_input'] - layer[
+                                 'absorbed' if layer['debit_mode'] == 'absorbed' else 'incoming']),
+                             'invalid shield layer v2 receipt')
+                key = int(layer['layer_id'], 16)
+                identity = (layer['buff_uid'], layer['buff_key'], target['target_uid'])
+                bucket = layers.setdefault(key, (identity, []))
+                _require(bucket[0] == identity, 'shield layer identity changed')
+                bucket[1].append(layer)
+                observed_shield += layer['absorbed']
+            _require(observed_shield is None or _number(observed_shield, positive=True), 'shield sum overflow')
+        return observed_shield
+
+    def reconcile(self, total, layers, hp):
+        value = _hit_accumulator(total, layers, hp)
+        self.total_blocks += len(total['blocks'])
+        _require(self.total_blocks <= MAX_FRAMES, 'root block budget exceeded')
+        return value
+
+    def close(self):
+        for _, receipts in self.layers.values():
+            receipts.sort(key=lambda layer: layer['entry_order'])
+            for left, right in zip(receipts, receipts[1:]):
+                # V2 dynamic reads the very same stored Float32 output. A fresh
+                # fixed input may differ; the V1 tolerance remains unchanged.
+                continuous = (abs(left['after'] - right['before']) <= .01 if right['version'] == 1 else
+                              right['source_mode'] == 'fixed' or left['after'] == right['before'])
+                _require(left['exit_order'] <= right['entry_order']
+                         and continuous,
+                         'overlapping, repeated or disconnected shield layer receipts')
+
+
+def resource_journal(body):
+    """Project a validated C8 receipt onto the independent resource evidence.
+
+    Deliberately omit reported per-frame losses, player identity, combat
+    classification, offers, mitigation and terminal payment decisions.
+    """
+    def select(rows, fields):
+        return [{key: row[key] for key in fields if key in row} for row in rows]
+
+    journal = {k: body[k] for k in ('root_frame_id', 'transfers', 'intervals', 'interruptions') if k in body}
+    journal['frames'] = select(body['frames'], ('frame_id', 'parent_frame_id', 'target_index',
+                                              'event_sequence', 'target_uid', 'hp_endpoints', 'hp_span'))
+    journal['targets'] = select(body['targets'], ('target_instance', 'target_uid', 'verified', 'hp_before',
+                                                  'hp_after', 'total_hp_debit', 'total_hp_heal',
+                                                  'total_maxhp_rebase'))
+    for name in ('components', 'observations'):
+        journal[name] = select(body.get(name, ()), ('frame_id', 'shield_layers', 'hit_accumulator'))
+    return journal
+
+
+def replay_resources(body):
+    """Audit a C8 journal with just target, transaction and write receipts.
+
+    This verifies local arithmetic, nesting and continuity. Event provenance
+    and permission to settle require the canonical stream preflight as well.
+    The caller may strip all unrelated fields before replay.
+    """
+    targets, frames = body['targets'], body['frames']
+    _require(type(targets) is list and 0 < len(targets) <= MAX_TARGETS
+             and type(frames) is list and 0 < len(frames) <= MAX_FRAMES
+             and _integer(body['root_frame_id']), 'invalid audit root')
+    addresses, nodes = set(), {}
+    for target in targets:
+        address, uid = target['target_instance'], target['target_uid']
+        _require(isinstance(address, str) and 0 < len(address) <= 32 and address not in addresses
+                 and type(target['verified']) is bool and (uid is None and not target['verified']
+                 or isinstance(uid, str) and re.fullmatch(r'[1-9][0-9]{0,9}', uid) and int(uid) <= 0xffffffff),
+                 'invalid resource identity')
+        addresses.add(address)
+        for name in ('hp_before', 'hp_after', 'total_hp_debit', 'total_hp_heal', 'total_maxhp_rebase'):
+            value = target[name]
+            _require(value is None and not target['verified']
+                     or _number(value, positive=name != 'total_maxhp_rebase'), 'invalid resource balance')
+    for frame in frames:
+        key, parent, index = frame['frame_id'], frame['parent_frame_id'], frame['target_index']
+        seq = frame['event_sequence']
+        _require(_integer(key) and key not in nodes and _integer(parent, zero=True)
+                 and (parent in nodes if nodes else parent == 0 and key == body['root_frame_id'])
+                 and _integer(index, zero=True) and index < len(targets) and (seq is None or _integer(seq)),
+                 'invalid audit frame')
+        nodes[key] = frame
+    windows = body['intervals']
+    _require(type(windows) is list and len(windows) <= len(nodes), 'invalid resource windows')
+    seen = set()
+    for item in windows:
+        key = item['frame_id']
+        _require(_integer(key) and key in nodes and key not in seen and item['version'] in (4, 5)
+                 and targets[nodes[key]['target_index']]['verified'], 'invalid resource window')
+        seen.add(key)
+    trace = ResourceTrace(writes=[], breaks={}, absorption={}, debits={}, recoveries={}, rebases={},
+                          unchanged=set(), complete_shields=set(),
+                          withheld={i for i, t in enumerate(targets) if not t['verified']})
+    moves = replay_transfers(body, nodes, 0, MAX_SAFE + 1, trace=trace)
+    ledger = ShieldLedger()
+    seen.clear()
+    for group in (body['components'], body.get('observations', [])):
+        _require(type(group) is list and len(group) <= len(nodes), 'invalid audit components')
+        for item in group:
+            owner = item['frame_id']
+            _require(_integer(owner) and owner in nodes and owner not in seen, 'ambiguous resource owner')
+            seen.add(owner)
+            target = targets[nodes[owner]['target_index']]
+            layers = item.get('shield_layers')
+            value = ledger.observe(target, layers)
+            total = item.get('hit_accumulator')
+            if total is not None:
+                debit = moves.debits.get(owner)
+                value = ledger.reconcile(total, layers, debit.total if debit else None)
+                trace.complete_shields.add(owner)
+            if value is not None:
+                trace.absorption[owner] = value
+    ledger.close()
+    return trace

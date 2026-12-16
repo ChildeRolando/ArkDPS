@@ -18,6 +18,7 @@ if __name__ == '__main__' and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from atomic_components import UnappliedModifier
+from atomic_resources import replay_resources, resource_journal
 from atomic_hp import atomic_settlement_resolutions
 from boss_catalog import valid_rank_catalog
 
@@ -69,7 +70,7 @@ def components(fact, result):
     nominal = (fact.get('nominal') or {}).get('amount')
     terminal = (fact.get('terminal') or {}).get('state')
     pair = fact.get('mitigation')
-    if pair and fact['version'] in (6, 7, 8):
+    if pair and fact['version'] in (6, 7, 8, 9):
         before_bits, formula_bits = map(int, pair)
         match = fact['nominal'].get('match')
         require(formula_bits == (int(match['entry_bits']) if match else nominal * 2**32),
@@ -132,6 +133,11 @@ class LedgerAudit:
             if event['kind'] != 'atomic_hp_commit':
                 continue
             body = event['proof']['atomic_hp_commit']
+            journal = replay_resources(resource_journal(body))
+            if body.get('observations'):
+                self.total['unassigned_observations'] += len(body['observations'])
+                unpaid = {item['frame_id'] for item in body['observations']}
+                self.total['unassigned_writes'] += sum(owner in unpaid for owner, *_ in journal.writes)
             self.total['roots'] += 1
             self.total['targets'] += len(body['targets'])
             self.total['omitted'] += body['component_omitted']
@@ -153,6 +159,10 @@ class LedgerAudit:
                     self.total['unchanged'] += 1
                 else:
                     self.total['recoveries'] += 1
+            require(journal.debits == debits, 'resource replay disagrees with HP writers')
+            for _, cause in journal.breaks.values():
+                if cause.startswith('post_finish_'):
+                    self.total[cause] += 1
             raw = {c['frame_id']: c for c in body['components']}
             for frame in body['frames']:
                 seq, owner = frame['event_sequence'], frame['frame_id']
@@ -187,6 +197,8 @@ class LedgerAudit:
                             counts['stationary_units'] += 1
                     continue
                 shield, complete, nominal, terminal, pair = components(fact, parts.get(seq))
+                require(journal.absorption.get(owner) == shield and complete == (owner in journal.complete_shields),
+                        'resource replay disagrees with shield')
                 if loss == 0 and complete and shield == 0:
                     self.zero_resource['counted_hits'] += 1
                     if nominal is not None:

@@ -119,7 +119,7 @@ def verify_hit(damage, commit, cycle, sequence, source_uid=301, *, capability=5)
            attributed_hp_debit=40, event_bound_hp_debit=40, unattributed_hp_debit=0, unbound_hp_debit=0)
     expect(frame, frame_id=cycle, parent_frame_id=0, target_index=0, event_sequence=sequence,
            source=damage['source'], source_character_uid=104, target_uid=target_uid, damage_type=1, hp_loss=40)
-    expect(component, version=7 if capability == 8 else 2, frame_id=cycle, entry_sequence=sequence - 1, exit_sequence=sequence,
+    expect(component, version=9 if capability == 8 else 2, frame_id=cycle, entry_sequence=sequence - 1, exit_sequence=sequence,
            target_cid=damage['target'], source_instance_uid=source_uid)
     if capability == 8:
         expect(ledger, transfers=[[cycle, 'hp', 50, 10, None]])

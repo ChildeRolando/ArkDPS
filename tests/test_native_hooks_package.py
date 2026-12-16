@@ -26,13 +26,13 @@ def test_canonical_event_store_is_in_every_backend_package_inventory():
 
 
 def test_bounded_settlement_readers_are_both_in_the_backend_package_inventory():
-    for module in ('atomic_hp.py', 'atomic_components.py'):
+    for module in ('atomic_hp.py', 'atomic_components.py', 'atomic_resources.py'):
         assert package.BACKEND.count(module) == 1
         assert (ROOT / module).is_file()
 
 
 def test_bounded_readers_import_in_an_isolated_collector_directory(tmp_path):
-    for module in ('atomic_hp.py', 'atomic_components.py'):
+    for module in ('atomic_hp.py', 'atomic_components.py', 'atomic_resources.py'):
         (tmp_path / module).write_bytes((ROOT / module).read_bytes())
     code = ('import sys; sys.path.insert(0, sys.argv[1]); '
             'from atomic_hp import atomic_settlement_resolutions; '
@@ -376,7 +376,7 @@ def test_native_hooks_build_integrates_payload_metadata_and_safe_clean_extract(t
     assert env.verifications[0][1] == dict(internal_backend=False)
     assert release['frida'] is None and release['frida_wheel_sha256'] is None and release['native_pc_gadget'] is None
     assert not any(key in release for key in ('frida_server', 'update_protocol', 'native_pc_event_backend', 'internal_event_backend'))
-    for name in ('app.py', 'desktop_launcher.py', 'release_identity.py', 'atomic_hp.py', 'atomic_components.py',
+    for name in ('app.py', 'desktop_launcher.py', 'release_identity.py', 'atomic_hp.py', 'atomic_components.py', 'atomic_resources.py',
                  'native_pc/native_hook_source.py', 'native_pc/native_hook_runtime.py', 'native_pc/internal_event_source.py'):
         assert 'collector/' + name in files
     assert all('cache-secret' not in name and 'cached.dll' not in name for name in files)
