@@ -42,6 +42,11 @@ ArkPie 回放中，持有的前后单例、类型、状态与时钟另行证明 
 
 计时保留 `started_monotonic` 供旧采样关联，另以 `started_perf_counter` 和高精度计数器计算 duration，避免 Windows GetTickCount64 将短请求量化为零。自有 PC 观察器允许对明确且尚未消费的忙帧作有限短重试，包括已绑定来源在 mark 中以正数 active 明确报告的 `CallbackBusyMark`。最多三次 read 起点，额外起点须在首次起点后 40ms 内准入，间隔为可取消的 5ms。预算只限制新的请求起点。普通 `ObserverReadRetry` 不因消息文本而获得这项准入。未知错误、真实读失败、映射失败、来源或观察器变化及已消费路径均恢复原节奏。每次重试仍经过生命周期检查，实机刷新间隔须单独验证。
 
+普通 PC 双倍速下，连续两个同源样本的实测逻辑帧率在 55 至 65 之间，且同一份未消费样本上一轮已有至少两次可验证的跨帧拒收时，调度器检查下一轮的第二次起点。如果按 60 Hz 折算后仍落在已拒收起点的 2 毫秒唤醒误差内，就在最短休息与原计划之间找离这些时刻最远的位置。没有足够间距就不动。原起点与提前唤醒的差额仍占用第三次准入预算。单轮最多三次，首次、200 毫秒退避、40 毫秒截止、读窗校验和确认规则都不变。
+
+调度只沿用上一轮已确认的拒收时刻。新样本、来源或消费序号改变、暂停、变速和未分类的失败都不能沿用这个提示。日志中的 `retry_wait.target` 是计划起点。相邻样本间隔、单次确认耗时、面板过期和游戏帧时间分别验收。
+
+
 ArkPie 原生引擎由游戏回调发布有界 owned facts，后台单一 QuickJS worker 回放并生成不可变闭合前缀；游戏回调不等待 worker 的 VM 或宿主请求。fresh/confirm/terminal 使用同一采样调度器，必须满足各自真实现场、当前 mode 和 scope 证据，未完成时只返回真实 retry。`ArkdpsEventStore` 唯一拥有规范化事件、served/ACK 和释放；publication journal 只拥有发布证书与必要快照元数据，read/terminal 为该存储的视图，ACK 不能超过实际已交付前缀。旧 `native_quiet_boundary_version` 请求字段不授予任何额外采集或确认权限；当前引擎不再返回 `native_deferred_callbacks`，也不通过阻塞新游戏入口制造静默窗口。具体所有权、水位和终局 fence 见[原生采集 worker](native-capture-worker.md)。自有进程并发测试不能代替实机更新延迟或 FPS 验收。
 
 普通采样可在后台尚未追平时保存一份真实闭合的独立观察：持有其原始字节、配置及 raw ticket 边界，回放严格停在该边界完成发布，再继续后续事实。后来新增的回调不使已保存字节失效，也不能使同请求更早的钩子发布抢先完成采样。请求、模式或暂停状态变化会取消未提交观察，不推进业务序号或 ACK；终局仍使用原有专属 fence。低频 `sampling` 摘要可携带 `kind`、`cutoff_pending`、`cutoff_ticket` 和 `cutoff_ready`，旧日志缺项不解释为零。

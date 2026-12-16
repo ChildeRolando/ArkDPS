@@ -147,6 +147,50 @@ def _ordinary_retry_target(previous, current, error):
     return _ordinary_crossing_delay(error)
 
 
+NATIVE_WAKE_MARGIN = .002
+
+
+def _avoid_repeated_phase(starts, earliest, planned):
+    """Move a colliding retry into the largest available gap of a 60 Hz tick.
+
+    No extra wait and no predicted frame is accepted as evidence. A shift
+    smaller than the existing wake margin cannot reliably separate starts.
+    """
+    if earliest >= planned:
+        return planned
+    tick = 1 / 60
+    phases = sorted((planned - start) % tick for start in starts)
+    if min(phases[0], tick - phases[-1]) > NATIVE_WAKE_MARGIN:
+        return planned
+    # Work backwards from the nominal start, for at most one tick. The
+    # endpoints of the allowed interval and gap centres contain the optimum.
+    width = min(tick, planned - earliest)
+    boundaries = [phases[-1] - tick, *phases, phases[0] + tick]
+    best, clearance = 0., min(phases[0], tick - phases[-1])
+    for left, right in zip(boundaries, boundaries[1:]):
+        if left >= width:
+            break
+        shift = min(width, (left + right) / 2)
+        room = min(shift - left, right - shift)
+        if shift > 0 and room > clearance:
+            best, clearance = shift, room
+    return planned - best if clearance > NATIVE_WAKE_MARGIN else planned
+
+
+@dataclass(frozen=True)
+class _OrdinaryMisses:
+    owner: tuple
+    sequence: int
+    point: tuple
+    burst: float
+    starts: tuple
+    original_retry: float | None = None
+
+    def matches(self, owner, sequence, point):
+        return (self.point == point and self.sequence == sequence and self.owner[0] == owner[0]
+                and all(a is b for a, b in zip(self.owner[1:], owner[1:])))
+
+
 def _ordinary_opening_progress(sample, started, error):
     """Use measured progress while waiting for the first two fast samples.
 
@@ -2910,8 +2954,9 @@ class CollectionWorker:
                             self.events.put(('warning', '事件端点：' + detail))
                         return ok, detail
 
-                    retry_plan = wait_trace = None
+                    retry_plan = wait_trace = misses = None
                     while not self.stop.is_set():
+                        prior_misses, misses = misses, None
                         held, opening_retry = opening_retry, None
                         scheduled, retry_plan, retry_timing = retry_plan, None, None
                         previous_wait, wait_trace, rejected_attempt = wait_trace, None, None
@@ -3195,22 +3240,40 @@ class CollectionWorker:
                                         and not self.stop.is_set() and current_revision == self._request_revision
                                         and _native_clock_busy(exc)):
                                     now_perf = time.perf_counter()
-                                    if (clock_burst[2] < NATIVE_BUSY_ATTEMPTS
-                                            and now_perf + NATIVE_BUSY_REST < clock_burst[1] + NATIVE_BUSY_BUDGET):
+                                    paced = (native_clock_owner is not None and lifecycle == 'playing'
+                                             and sys.platform == 'win32' and sys.version_info >= (3, 11)
+                                             and getattr(sessions, 'latest_sample', None) is anchor)
+                                    target = _ordinary_retry_target(prior_clock_point, clock_point, exc) if paced else None
+                                    burst, attempt = clock_burst[1:]
+                                    previous = prior_misses
+                                    if previous and not previous.matches(owner, consume_sequence, clock_point):
+                                        previous = None
+                                    starts = previous.starts if previous and previous.burst == burst else ()
+                                    # Starting earlier must not buy a third admission that
+                                    # the normal plan would have had no time left to start.
+                                    charge = (max(0., previous.original_retry - read_perf)
+                                              if starts and previous.original_retry is not None else 0.)
+                                    if target is not None:
+                                        misses = _OrdinaryMisses(owner, consume_sequence, clock_point, burst,
+                                                                 (*starts, read_perf))
+                                    if (attempt < NATIVE_BUSY_ATTEMPTS and
+                                            now_perf + charge + NATIVE_BUSY_REST < burst + NATIVE_BUSY_BUDGET):
                                         clock_retry_delay = NATIVE_BUSY_REST
-                                        if (native_clock_owner is not None and lifecycle == 'playing'
-                                                and sys.platform == 'win32' and sys.version_info >= (3, 11)):
-                                            target = _ordinary_retry_target(prior_clock_point, clock_point, exc)
-                                            if target is None and getattr(sessions, 'latest_sample', None) is anchor:
-                                                opening_progress = _ordinary_opening_progress(anchor, started, exc)
-                                                if opening_progress is not None:
-                                                    target = _ordinary_crossing_delay(exc)
-                                            if target is not None:
-                                                # Leave 2 ms for wake-up jitter. The existing owner and
-                                                # deadline checks after waking remain authoritative.
-                                                latest = clock_burst[1] + NATIVE_BUSY_BUDGET - .002
-                                                retry_at = min(read_perf + target, latest)
-                                                clock_retry_delay = max(NATIVE_BUSY_REST, retry_at - now_perf)
+                                        if target is None and paced:
+                                            opening_progress = _ordinary_opening_progress(anchor, started, exc)
+                                            if opening_progress is not None:
+                                                target = _ordinary_crossing_delay(exc)
+                                        if target is not None:
+                                            latest = burst + NATIVE_BUSY_BUDGET - NATIVE_WAKE_MARGIN
+                                            retry_at = min(read_perf + target, latest)
+                                            if (misses and attempt == 1 and previous and len(previous.starts) >= 2
+                                                    and burst - previous.burst <= 2 * COLLECTION_PERIOD):
+                                                original = retry_at
+                                                retry_at = _avoid_repeated_phase(
+                                                    (*previous.starts, read_perf), now_perf + NATIVE_BUSY_REST, original)
+                                                if retry_at < original:
+                                                    misses = replace(misses, original_retry=original)
+                                            clock_retry_delay = max(NATIVE_BUSY_REST, retry_at - now_perf)
                                     if (native_clock_owner is not None and lifecycle == 'playing'
                                             and isinstance(exc.__cause__, NativeClockBusy)
                                             and getattr(exc.__cause__, 'retry_opening', None) is not None):
