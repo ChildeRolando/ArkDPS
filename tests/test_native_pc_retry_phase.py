@@ -45,11 +45,30 @@ def test_old_windows_do_not_follow_another_owner_or_sample(reset):
                                ('new',) if reset == 'point' else ('point',))
 
 
-@pytest.mark.parametrize('repeated', [False, True])
-def test_sustained_rejections_keep_three_start_cap_and_reset_on_success(tmp_path, monkeypatch, repeated):
+@pytest.mark.parametrize('hz', [55, 57.5, 59, 59.94, 60, 61, 62.5, 65])
+def test_frequency_and_one_frame_uncertainty_must_fit_the_timing_margin(hz):
+    points = bridge.deque(maxlen=32)
+    previous = None
+    for i in range(32):
+        point = ('run', 'level', round(i * .2 * hz), 10 + i * .2)
+        bridge._record_ordinary_progress(points, previous, point)
+        previous = point
+        if i < 10:
+            assert not bridge._phase_is_stable(points, point, .275)
+    assert bridge._phase_is_stable(points, point, .275) == (hz in (59.94, 60))
+    assert not bridge._phase_is_stable(points, point, 1.)
+    bridge._record_ordinary_progress(points, point, None)
+    assert not points
+
+
+def track(samples):
+    return iter(dict(ordinary(), frame=i * 12, observed_at=10 + i * .2) for i in range(samples))
+
+
+@pytest.mark.parametrize('repeated,warmup', [(False, 32), (True, 32), (True, 2)])
+def test_sustained_rejections_keep_three_start_cap_and_reset_on_success(tmp_path, monkeypatch, repeated, warmup):
     monkeypatch.setattr(bridge, 'sys', SimpleNamespace(**dict(vars(bridge.sys), platform='win32', version_info=(3, 12))))
-    samples = iter((dict(ordinary(), frame=10, observed_at=10.5), ordinary(),
-                    dict(ordinary(), frame=70, observed_at=11.5)))
+    samples = track(warmup + 1)
 
     def accept(session, worker):
         sessions = session.runtime.sessions
@@ -66,16 +85,16 @@ def test_sustained_rejections_keep_three_start_cap_and_reset_on_success(tmp_path
         # Reproduce a periodic wake after the previous burst.
         if delay == .2:
             waits_seen.append(delay)
-        if repeated and delay == .2 and len(waits_seen) == 3:
+        if repeated and delay == .2 and len(waits_seen) == warmup + 1:
             clock.perf += .006
 
     _, starts, waits, _, _ = run_worker(tmp_path, monkeypatch,
-        [accept, accept, busy, busy, busy, busy, busy, accept, busy, busy, busy],
+        [accept] * warmup + [busy, busy, busy, busy, busy, accept, busy, busy, busy],
         backend='native', read_cost=.006, on_wait=align)
-    starts = [t - starts[2] for t in starts[2:]]
+    starts = [t - starts[warmup] for t in starts[warmup:]]
     assert starts[:3] == pytest.approx([0., .025, .038])
     assert starts[3] == pytest.approx(.250 if repeated else .244)
-    assert starts[4] - starts[3] == pytest.approx(.75 / 60 if repeated else .025)
+    assert starts[4] - starts[3] == pytest.approx(.75 / 60 if repeated and warmup == 32 else .025)
     assert starts[5] - starts[3] < .04
     assert starts[7] - starts[6] == pytest.approx(.025)
     assert len(starts) == 10
@@ -83,7 +102,8 @@ def test_sustained_rejections_keep_three_start_cap_and_reset_on_success(tmp_path
 
 def test_earlier_start_cannot_buy_an_extra_read(tmp_path, monkeypatch):
     monkeypatch.setattr(bridge, 'sys', SimpleNamespace(**dict(vars(bridge.sys), platform='win32', version_info=(3, 12))))
-    samples = iter((dict(ordinary(), frame=10, observed_at=10.5), ordinary()))
+    warmup = 32
+    samples = track(warmup)
 
     def accept(session, worker):
         sessions = session.runtime.sessions
@@ -99,12 +119,12 @@ def test_earlier_start_cannot_buy_an_extra_read(tmp_path, monkeypatch):
     def align(worker, sessions, clock, delay):
         if delay == .2:
             rests.append(delay)
-            if len(rests) == 3:
+            if len(rests) == warmup + 1:
                 clock.perf += .014
 
     _, starts, _, _, _ = run_worker(tmp_path, monkeypatch,
-        [accept, accept, busy, busy, busy, busy], backend='native', read_cost=.011, on_wait=align)
-    rel = [t - starts[2] for t in starts[2:]]
+        [accept] * warmup + [busy, busy, busy, busy], backend='native', read_cost=.011, on_wait=align)
+    rel = [t - starts[warmup] for t in starts[warmup:]]
     assert rel[:3] == pytest.approx([0., .025, .250])
     assert rel[3] - rel[2] == pytest.approx(1.25 / 60)
     assert rel[3] + .011 + .005 < rel[2] + .04

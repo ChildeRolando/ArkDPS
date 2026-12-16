@@ -6,6 +6,7 @@ Python alone owns collection, ADB, metrics and archives. No Tk imports.
 from __future__ import annotations
 import argparse
 import base64
+from collections import deque
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
@@ -148,6 +149,32 @@ def _ordinary_retry_target(previous, current, error):
 
 
 NATIVE_WAKE_MARGIN = .002
+
+
+def _record_ordinary_progress(points, previous, current):
+    """Keep only adjacent accepted points, never a sample or game object."""
+    if not points or points[-1] != previous or not current or not previous or previous[:2] != current[:2]:
+        points.clear()
+    else:
+        elapsed = current[3] - previous[3]
+        frames = current[2] - previous[2]
+        if not (0 < elapsed <= CAPTURE_STALE_SECONDS and frames > 0
+                and abs(frames / 60 - elapsed) <= 1 / 60 + NATIVE_WAKE_MARGIN):
+            points.clear()
+    if current:
+        points.append(current)
+
+
+def _phase_is_stable(points, current, horizon):
+    # The accepted endpoints quantize progress to whole frames. Project
+    # both measured drift and one frame of uncertainty over this retry
+    # horizon; if either could swamp the wake margin, keep normal pacing.
+    if len(points) < 2 or points[-1] != current or not 0 < horizon <= 2 * COLLECTION_PERIOD + NATIVE_BUSY_BUDGET:
+        return False
+    first = points[0]
+    elapsed = current[3] - first[3]
+    drift = abs((current[2] - first[2]) / 60 - elapsed)
+    return elapsed > 0 and (drift + 1 / 60) * horizon <= NATIVE_WAKE_MARGIN * elapsed
 
 
 def _avoid_repeated_phase(starts, earliest, planned):
@@ -2889,6 +2916,7 @@ class CollectionWorker:
                     retries = 0
                     last_retry_audit = float('-inf')
                     last_live_frame = prior_clock_point = None
+                    ordinary_progress = deque(maxlen=32)
                     last_sampling_rejection = None
                     last_autochess_scene = object()
                     clock_burst = None
@@ -3000,6 +3028,7 @@ class CollectionWorker:
                             last_retry_audit = float('-inf')
                             capture_health.reset()
                             last_live_frame = prior_clock_point = None
+                            ordinary_progress.clear()
                             last_battle_waiting = None
                             session_bootstrap_generation = None
                             self.last_connect_attempt = time.monotonic()
@@ -3196,6 +3225,8 @@ class CollectionWorker:
                                 finished = time.monotonic()
                                 if trace_attempt:
                                     remember_attempt('sample' if sample else 'no_sample', time.perf_counter())
+                                if clock_point or ordinary_progress:
+                                    _record_ordinary_progress(ordinary_progress, clock_point, _ordinary_clock_point(sample))
                                 prior_clock_point = clock_point if sample else None
                                 observed_feed, observed_sequence, observed_kind, _ = (
                                     sampling_observation or (None, None, None, None))
@@ -3267,7 +3298,8 @@ class CollectionWorker:
                                             latest = burst + NATIVE_BUSY_BUDGET - NATIVE_WAKE_MARGIN
                                             retry_at = min(read_perf + target, latest)
                                             if (misses and attempt == 1 and previous and len(previous.starts) >= 2
-                                                    and burst - previous.burst <= 2 * COLLECTION_PERIOD):
+                                                    and _phase_is_stable(ordinary_progress, clock_point,
+                                                                         retry_at - previous.burst)):
                                                 original = retry_at
                                                 retry_at = _avoid_repeated_phase(
                                                     (*previous.starts, read_perf), now_perf + NATIVE_BUSY_REST, original)
