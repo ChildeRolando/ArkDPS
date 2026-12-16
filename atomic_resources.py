@@ -63,6 +63,63 @@ def _detached_finish(check, target, remaining):
     return check['sequence'], remaining - len(pairs)
 
 
+def _replay_write_windows(body, nodes, trace):
+    """Bind post-finish calls to their writer without creating balance entries.
+
+    The cursor counts actual transfers. Even a fully closed tree of calls
+    cannot exclude a store and restore between two observed boundaries.
+    """
+    windows = body['write_windows']
+    interrupted = {t: origin for t, origin, _, _ in body.get('interruptions', ())}
+    _require(type(windows) is list and 0 < len(windows) <= len(interrupted), 'invalid writer count')
+    budget = MAX_FRAMES
+    for window in windows:
+        _require(type(window) is dict and window.keys() == {
+            'version', 'target', 'origin', 'sequence', 'owner', 'cut', 'edges'}
+            and type(window['version']) is int and window['version'] == 1
+            and type(window['cut']) is bool, 'invalid writer window')
+        target, origin, owner = window['target'], window['origin'], window['owner']
+        _require(_integer(target, zero=True) and _integer(origin, zero=True)
+                 and interrupted.pop(target, None) == origin and _integer(owner)
+                 and _integer(window['sequence']), 'detached writer window')
+        finish = body['transfers'][origin]
+        _require(finish[0] == owner and finish[4] == window['sequence'], 'wrong retirement owner')
+        edges = window['edges']
+        _require(type(edges) is list and 0 < len(edges) <= 2 * budget + 1, 'invalid writer edges')
+        stack, cursor = [], origin + 1
+        calls = peak = 0
+        closed = ambiguous = changed = False
+        for row, edge in enumerate(edges, 1):
+            _require(type(edge) is list and len(edge) == 4, 'invalid writer edge')
+            tag, position, frame, hp = edge
+            _require(type(tag) is int and _integer(position) and cursor <= position <= len(body['transfers'])
+                     and (frame is None or _integer(frame) and frame in nodes
+                          and nodes[frame]['target_index'] == target
+                          and nodes[frame]['hp_span'][0] <= position <= nodes[frame]['hp_span'][1])
+                     and (hp is None or frame == owner and _number(hp, positive=True) and hp < 1e9),
+                     'invalid writer boundary')
+            cursor = position
+            if tag > 0:
+                # MaxHP notification, normal setter or direct setter.
+                _require(tag in (1, 2, 3) and budget > 0 and len(stack) < 32, 'writer capacity')
+                budget -= 1
+                calls += 1
+                stack.append(row)
+                peak = max(peak, len(stack))
+            elif tag < 0:
+                _require(stack and stack.pop() == -tag, 'crossed writer returns')
+            else:
+                _require(not stack and row == len(edges) and calls and not window['cut'], 'invalid writer return')
+                closed = True
+            ambiguous |= hp is None
+            changed |= hp is not None and hp != 0
+        _require(calls > 0, 'empty writer window')
+        if trace is not None:
+            trace.write_windows[target] = dict(sequence=window['sequence'], owner=owner, calls=calls, depth=peak,
+                                               closed=closed, cut=window['cut'], unbound=ambiguous,
+                                               nonzero=changed, edges=edges)
+
+
 @dataclass
 class ResourceTrace:
     # Observed writes remain inspectable across a break. Their sum is not
@@ -76,6 +133,7 @@ class ResourceTrace:
     rebases: dict
     unchanged: set
     complete_shields: set
+    write_windows: dict
 
     def observe(self, cursor, owner, index, kind, before, after, reference):
         self.writes.append((owner, index, kind, before, after, reference))
@@ -281,6 +339,8 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
         if target['verified']:
             _require(balance == [target['hp_after'], target['total_hp_debit'], target['total_hp_heal'],
                                  target['total_maxhp_rebase']], 'target differs from its transfer journal')
+    if 'write_windows' in body:
+        _replay_write_windows(body, nodes, trace)
     return _MovementEvidence(debits, linked, stationary, bounds)
 
 
@@ -435,7 +495,7 @@ def resource_journal(body):
     def select(rows, fields):
         return [{key: row[key] for key in fields if key in row} for row in rows]
 
-    journal = {k: body[k] for k in ('root_frame_id', 'transfers', 'intervals', 'interruptions') if k in body}
+    journal = {k: body[k] for k in ('root_frame_id', 'transfers', 'intervals', 'interruptions', 'write_windows') if k in body}
     journal['frames'] = select(body['frames'], ('frame_id', 'parent_frame_id', 'target_index',
                                               'event_sequence', 'target_uid', 'hp_endpoints', 'hp_span'))
     journal['targets'] = select(body['targets'], ('target_instance', 'target_uid', 'verified', 'hp_before',
@@ -485,7 +545,7 @@ def replay_resources(body):
         _require(_integer(key) and key in nodes and key not in seen and item['version'] in (4, 5)
                  and targets[nodes[key]['target_index']]['verified'], 'invalid resource window')
         seen.add(key)
-    trace = ResourceTrace(writes=[], breaks={}, absorption={}, debits={}, recoveries={}, rebases={},
+    trace = ResourceTrace(write_windows={}, writes=[], breaks={}, absorption={}, debits={}, recoveries={}, rebases={},
                           unchanged=set(), complete_shields=set(),
                           withheld={i for i, t in enumerate(targets) if not t['verified']})
     moves = replay_transfers(body, nodes, 0, MAX_SAFE + 1, trace=trace)

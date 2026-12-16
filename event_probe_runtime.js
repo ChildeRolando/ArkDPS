@@ -3842,6 +3842,7 @@ function atomicObserveTargetActivity(key,cause,thread=null,checkedTx=null){
    // Subsequent reads may confirm the zero, but cannot revive the balance.
    const finish=componentLedger.retirement;
    if(finish){
+    if(cause!=='post_finish_hp_setter'&&cause!=='post_finish_max_hp_setter')finish.invalidated=true;
     componentLedger.hpDiscontinuity??=cause;
     // The boundary is the attempted activity, even when a second setter
     // never returns. It is not another debit or a zero-value receipt.
@@ -3850,7 +3851,7 @@ function atomicObserveTargetActivity(key,cause,thread=null,checkedTx=null){
     // Several outstanding hits can be rejected by this single conflict.
     if(cause==='post_finish_hp_setter'&&!componentLedger.retry){
      const phase=thread!==tx.thread?'foreign':!finish.writer?'returned':
-      componentLedger.retirementCheck?.pending?'notification':'writer';
+      componentLedger.retirementCheck?.notification?'notification':'writer';
      const sample=componentLedger.retry={phase,finish_sequence:finish.sequence,
       frame_id:thread===tx.thread?atomicTopFrameForTarget(tx,key)?.frameId??null:null,
       before:null,after:null};
@@ -4601,9 +4602,16 @@ function atomicEmitHpCommit(tx,scope,end){
    attributed_hp_debit:number(a.attributed_hp_debit),event_bound_hp_debit:number(a.event_bound_hp_debit),
    unattributed_hp_debit:number(a.unattributed_hp_debit),unbound_hp_debit:number(a.unbound_hp_debit)};
  });
- let interruptions;
+ let interruptions,writeWindows;
  if(atomicHitEvidence)for(const ledger of tx.targets.values()){
-  if(ledger.interruption)(interruptions??=[]).push(ledger.interruption);
+  if(!ledger.interruption)continue;
+  (interruptions??=[]).push(ledger.interruption);
+  const check=ledger.retirementCheck;
+  if(check?.edges.length){
+   const {finish,edges}=check;
+   (writeWindows??=[]).push({version:1,target:ledger.index,origin:finish.index,
+    sequence:finish.sequence,owner:finish.owner,cut:!!check.cut,edges});
+  }
  }
  const frames=Array.from(tx.frames.values(),frame=>({frame_id:frame.frameId,parent_frame_id:frame.parentFrameId,
   target_index:frame.targetIndex,
@@ -4691,7 +4699,8 @@ function atomicEmitHpCommit(tx,scope,end){
  const receipt=record(null,'atomic_hp_commit',0,end,{method:'atomic_hp_commit',atomic_hp_commit:{
   version:atomicCommitVersion,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals,components,
   ...(atomicHitEvidence?{transfers:tx.transfers}:{}),...(observations?{observations}:{}),
-  ...(interruptions?{interruptions}:{}),component_omitted:componentOmitted}});
+  ...(interruptions?{interruptions}:{}),...(writeWindows?{write_windows:writeWindows}:{}),
+  component_omitted:componentOmitted}});
  if(!Number.isSafeInteger(receipt?.sequence)){
   // A native retention failure already blocks publication until the worker
   // discards this entire queue generation. Other omissions remain fatal.
@@ -6416,7 +6425,7 @@ function retirementEndpoint(check,receiver,io,entry){
  const {ledger,finish}=check,write=finish.writer,{enemy,key,atomicTx:tx}=write;
  if(receiver.threadId!==tx.thread||atomicTransactions.get(atomicTxKey(null,tx.thread))!==tx||
     enemyHpWrites.get(key)!==write||ledger.retirement!==finish||ledger.crossThreadDirty||
-    ledger.hpDiscontinuity||!ledger.consistentUid||ledger.lastHpAfter!==0||
+    finish.invalidated||!ledger.consistentUid||ledger.lastHpAfter!==0||
     atomicTopFrameForTarget(tx,key)?.frameId!==finish.owner)return retirementMismatch(check,'owner');
  io??=hpObservationIo(entry?'entry':'leave',enemy);
  const values=io.clock();
@@ -6435,40 +6444,64 @@ function retirementEndpoint(check,receiver,io,entry){
   if(closing[0]!==finish.uid)return retirementMismatch(check,'uid');
   raw=closing[1];
  }
- const hp=Number(raw)/4294967296;
- return hp===0?hp:retirementMismatch(check,'hp',hp);
+ return observedRetryHp(raw);
 }
-function openRetirementCheck(receiver,io,write){
+// A post-finish call tree is evidence about ordering, never a transfer.
+// Only a notification with no competing setter can still use the existing
+// endpoint certificate. A null HP means this boundary could not be bound.
+function retirementBoundary(check,receiver,io,tag){
+ const {ledger,finish}=check,write=finish.writer,tx=write.atomicTx;
+ let hp=null;
+ try{hp=retirementEndpoint(check,receiver,io,tag>0);}
+ catch(_){retirementMismatch(check,'unavailable');}
+ if(hp!==0)retirementMismatch(check,'hp',hp);
+ // Positive tags open calls, negative tags close that 1-based row. Zero
+ // closes the original writer. Positions are cursors in the root journal.
+ if(!check.cut){
+  const owner=atomicTopFrameForTarget(tx,write.key);
+  check.edges.push([tag,tx.transfers.length,owner?.frameId??null,hp]);
+ }
+ return hp;
+}
+function openRetirementCheck(receiver,io,write,tag){
  const tx=write.atomicTx,ledger=atomicFindTarget(tx,write.key),finish=ledger?.retirement;
  if(!finish||!write.superseded||!write.atomicCompleted||finish.sequence!==write.atomicFinishSequence||
     finish.owner!==write.atomicOwnerId||finish.writer!==write)return false;
- const check=ledger.retirementCheck??={ledger,finish,endpoints:[],writerHp:null};
- if(check.finish!==finish||check.pending||check.writerHp!==null||
+ const check=ledger.retirementCheck??={ledger,finish,endpoints:[],writerHp:null,edges:[],depth:0};
+ if(check.finish!==finish||check.cut||check.writerHp!==null||check.depth>=ATOMIC_MAX_STACK||
     (tx.retirementCount??0)>=ATOMIC_MAX_FRAMES){
-  ledger.hpDiscontinuity??='retirement_order';return true;
+  check.cut=true;ledger.hpDiscontinuity??='retirement_order';return true;
  }
- try{
-  const hp=retirementEndpoint(check,receiver,io,true);
-  if(hp!==0){ledger.hpDiscontinuity??='retirement_open';return true;}
-  tx.retirementCount=(tx.retirementCount??0)+1;
-  check.pending=receiver.retirementEdge={check,hp};
- }catch(_){retirementMismatch(check,'unavailable');ledger.hpDiscontinuity??='retirement_open';}
+ tx.retirementCount=(tx.retirementCount??0)+1;
+ const hp=retirementBoundary(check,receiver,io,tag);
+ const edge=receiver.retirementEdge={check,hp,row:check.edges.length,parent:check.pending,tag};
+ if(tag===1){
+  if(check.pending)ledger.hpDiscontinuity??='retirement_order';
+  else if(hp!==0)ledger.hpDiscontinuity??='retirement_open';
+  check.notification=true;
+ }
+ check.pending=edge;check.depth++;
  return true;
 }
 function closeRetirementCheck(check,receiver,io,writer){
  const {ledger,pending}=check;
- if(writer?pending||check.writerHp!==null:!pending||pending!==receiver.retirementEdge){
-  ledger.hpDiscontinuity??='retirement_order';return;
+ if(check.cut||(writer?pending||check.writerHp!==null:!pending||pending!==receiver.retirementEdge)){
+  check.cut=true;ledger.hpDiscontinuity??='retirement_order';return;
  }
- try{
-  const hp=retirementEndpoint(check,receiver,io,false);
-  if(hp!==0){ledger.hpDiscontinuity??=writer?'retirement_return':'retirement_close';return;}
-  if(writer){if(!check.finish.writer.outerWriter)check.writerHp=hp;}
-  else{check.endpoints.push([pending.hp,hp]);check.pending=null;}
- }catch(_){
-  retirementMismatch(check,'unavailable');
-  ledger.hpDiscontinuity??=writer?'retirement_return':'retirement_close';
+ const outer=writer&&check.finish.writer.outerWriter;
+ // Each wrapper must close, even though only the outermost one ends the window.
+ const hp=outer?retirementWrapperHp(check,receiver,io):retirementBoundary(check,receiver,io,writer?0:-pending.row);
+ if(hp!==0)ledger.hpDiscontinuity??=writer?'retirement_return':'retirement_close';
+ if(writer){if(!outer)check.writerHp=hp;return;}
+ if(receiver.retry)receiver.retry.sample.after=hp;
+ if(pending.tag===1){
+  check.endpoints.push([pending.hp,hp]);check.notification=false;
  }
+ check.pending=pending.parent;check.depth--;
+}
+function retirementWrapperHp(check,receiver,io){
+ try{return retirementEndpoint(check,receiver,io,false);}
+ catch(_){return retirementMismatch(check,'unavailable');}
 }
 function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null){
  if(stopped||fatal||(attributeChange&&args[1].toInt32()!==MAX_HP_ATTRIBUTE))return;
@@ -6481,20 +6514,12 @@ function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null)
   if(enemy.isNull())return;
   const cause=attributeChange?'post_finish_max_hp_setter':'post_finish_hp_setter';
   const existing=enemyHpWrites.get(key);
-  const checked=atomicHitEvidence&&attributeChange&&existing?.atomicFinishWhen&&
-   existing.thread===receiver.threadId&&openRetirementCheck(receiver,io,existing);
-  const retry=atomicObserveTargetActivity(key,cause,receiver.threadId,checked?existing.atomicTx:null);
+  const checked=atomicHitEvidence&&existing?.atomicFinishWhen&&existing.thread===receiver.threadId&&
+   openRetirementCheck(receiver,io,existing,attributeChange?1:label==='Entity.SetHpInternalDirectly'?3:2);
+  const retry=atomicObserveTargetActivity(key,cause,receiver.threadId,checked&&attributeChange?existing.atomicTx:null);
   if(retry){
    receiver.retry=retry;
-   // A rejected nested attempt has no transfer row. Inspect only the
-   // current callback's borrowed fields, never its parent's arguments.
-   if(existing?.atomicFinishWhen)try{
-    const entry=io??hpObservationIo('entry',enemy);
-    if(entry.identity(enemy)[1]===retry.uid&&entry.id(enemy)===retry.cid){
-     retry.sample.before=observedRetryHp(entry.hp(enemy));
-     retry.enemy=enemy;
-    }
-   }catch(_){/* A missing endpoint stays unknown. */}
+   if(receiver.retirementEdge)retry.sample.before=receiver.retirementEdge.hp;
   }
   noteModifierHpWriterAttempt(enemy,receiver.threadId,attributeChange);
   if(checked)return;
@@ -6588,10 +6613,6 @@ function observedRetryHp(bits){
 }
 function applyHpLeave(receiver,io,label){
  const retry=receiver.retry;
- if(retry?.enemy)try{
-  const [uid,bits]=(io??hpObservationIo('leave',retry.enemy)).closing(retry.enemy);
-  if(uid===retry.uid)retry.sample.after=observedRetryHp(bits);
- }catch(_){/* Diagnostics have no authority over the return. */}
  if(receiver.retirementEdge)return closeRetirementCheck(receiver.retirementEdge.check,receiver,io,false);
  const write=receiver.write;
  if(!write)return;

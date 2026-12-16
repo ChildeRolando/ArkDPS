@@ -48,6 +48,27 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, p
     if(mode==='nested'){
       const inner=call();dirty.onEnter.call(inner,args);dirty.onLeave.call(inner);
     }
+    if(['tree','tree_change','tree_cross','tree_lost','tree_limit','tree_recycle'].includes(mode)){
+      const setter=f.callback('SetHpInternal',f.entity);
+      const direct=f.callback('SetHpInternalDirectly',f.entity);
+      const a=call(), b=call();
+      setter.onEnter.call(a,[target]);
+      if(mode==='tree_change')raw(fixed(4));
+      direct.onEnter.call(b,[target]);
+      if(mode==='tree_recycle'){
+        const recycle=f.callback('OnRecycle',f.bObject), child=call();
+        recycle.onEnter.call(child,[target]);recycle.onLeave.call(child);
+      }
+      if(mode==='tree_change')raw(0n);
+      if(mode==='tree_limit'){
+        const nested=Array.from({length:33},()=>call());
+        for(const c of nested)setter.onEnter.call(c,[target]);
+        for(const c of nested.reverse())setter.onLeave.call(c);
+      }
+      if(mode==='tree_cross')setter.onLeave.call(a);
+      if(mode!=='tree_lost')direct.onLeave.call(b);
+      if(mode!=='tree_cross')setter.onLeave.call(a);
+    }
     if(['rewrite','rewrite_restore','concurrent'].includes(mode)){
       const setter=f.callback('SetHpInternal',f.entity), w={threadId:mode==='concurrent'?2:1};
       setter.onEnter.call(w,[target]);

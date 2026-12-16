@@ -450,6 +450,8 @@ def _commit(record, pending, resolutions, components, version, observed_events, 
         fields.add('transfers')
         if isinstance(body, dict) and 'interruptions' in body:
             fields.add('interruptions')
+            if 'write_windows' in body:
+                fields.add('write_windows')
         if isinstance(body, dict) and 'observations' in body:
             fields.add('observations')
             _require(type(body['observations']) is list and 0 < len(body['observations']) <= MAX_FRAMES,

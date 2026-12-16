@@ -100,6 +100,7 @@ class LedgerAudit:
         self.sampled = Counter()
         self.non_enemy = []
         self.retired_writes = []
+        self.write_windows = []
         self.examples = []
         self.issues = Counter()
         self.zero_resource = Counter()
@@ -134,6 +135,9 @@ class LedgerAudit:
                 continue
             body = event['proof']['atomic_hp_commit']
             journal = replay_resources(resource_journal(body))
+            for index, window in journal.write_windows.items():
+                self.write_windows.append(dict(window, commit=event['sequence'], target=index,
+                                               target_uid=body['targets'][index]['target_uid']))
             if body.get('observations'):
                 self.total['unassigned_observations'] += len(body['observations'])
                 unpaid = {item['frame_id'] for item in body['observations']}
@@ -327,6 +331,8 @@ class LedgerAudit:
             queued = self.coverage['non_enemy_samples']
             outside['non_enemy'] = dict(samples=self.non_enemy, undelivered=queued - len(self.non_enemy),
                                         unsampled=self.coverage['non_enemy_calls'] - queued)
+        if self.write_windows:
+            outside['write_windows'] = self.write_windows
         retries = self.coverage.get('retired_writes', {})
         if retries:
             outside['retired_writes'] = dict(samples=self.retired_writes,
