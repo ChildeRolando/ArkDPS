@@ -325,16 +325,23 @@ def _verify_target_windows(record, body, nodes, hits, fresh_floor):
               'hp_before', 'hp_after', *amounts}
     owners, groups = {}, {}
     for window in windows:
-        _require(type(window) is dict and window.keys() == fields and type(window['version']) is int
-                 and window['version'] == 4 and _integer(window['frame_id']), 'invalid target window')
+        envelope = type(window) is dict and window.get('version') == 5
+        expected = fields | {'closing_frame_id'} if envelope else fields
+        _require(type(window) is dict and window.keys() == expected and type(window['version']) is int
+                 and window['version'] in (4, 5) and _integer(window['frame_id']), 'invalid target window')
         owner = window['frame_id']
         node = nodes.get(owner)
         _require(node is not None and owner not in owners, 'invalid target window owner')
         index = node['target_index']
         entered, exited = window['entry_sequence'], window['exit_sequence']
-        _require(index != primary and targets[index]['verified'] and node['event_sequence'] is not None
+        if envelope:
+            _require(node['event_sequence'] is None and node['damage_type'] == 0 and node['hp_loss'] == 0
+                     and _integer(window['closing_frame_id']), 'invalid observation-only window')
+        else:
+            _require(node['event_sequence'] == exited, 'target window lacks its original hit')
+        _require(index != primary and targets[index]['verified']
                  and _integer(entered, zero=True) and _integer(exited)
-                 and fresh_floor <= entered < node['event_sequence'] <= exited < record['sequence']
+                 and fresh_floor <= entered < exited < record['sequence']
                  and isinstance(window['target_cid'], str) and 0 < len(window['target_cid']) <= 128,
                  'target window has no bound owner')
         _require(all(_number(window[k], positive=True) for k in ('hp_before', 'hp_after', *amounts[:2]))
@@ -345,7 +352,7 @@ def _verify_target_windows(record, body, nodes, hits, fresh_floor):
         groups.setdefault(index, []).append(window)
         owners[owner] = window
 
-    children, active, owned = {}, {}, {}
+    children, active, owned, witnessed = {}, {}, {}, set()
     for key, node in nodes.items():
         children.setdefault(node['parent_frame_id'], []).append(key)
     stack = [(root, True)]
@@ -355,6 +362,7 @@ def _verify_target_windows(record, body, nodes, hits, fresh_floor):
         index = node['target_index']
         if not entering:
             if key in owners:
+                _require(key in witnessed, 'target window lacks its own closing witness')
                 del active[index]
             continue
         stack.append((key, False))
@@ -373,6 +381,8 @@ def _verify_target_windows(record, body, nodes, hits, fresh_floor):
         if number is not None:
             _require(window['entry_sequence'] < number <= window['exit_sequence']
                      and hits[number].get('target') == window['target_cid'], 'hit outside target window')
+            if key == window.get('closing_frame_id', owner) and number == window['exit_sequence']:
+                witnessed.add(owner)
         owned[owner] += node['hp_loss']
 
     for index, target in enumerate(targets):
@@ -460,6 +470,7 @@ def _verify_transfers(record, body, nodes, hits, observed_events, observations, 
             node = nodes[owner]
             index = node['target_index']
             _require(active.get(index) and active[index][-1] == owner, 'transfer outside its owner')
+            _require(owner not in windows or windows[owner]['version'] == 4, 'observation window owns a transfer')
             target = targets[index]
             balance = balances[index]
             if kind == 'finish' and type(reference) is dict:
@@ -540,9 +551,10 @@ def _verify_transfers(record, body, nodes, hits, observed_events, observations, 
             order.append(node['event_sequence'])
             k = entry_positions[owner]
             bounds[owner] = (order[k - 1], order[k])
-            if owner in windows:
-                _require(order[k - 1] <= window['entry_sequence'] < order[k]
-                         and window['exit_sequence'] == node['event_sequence'], 'disordered target window')
+        if owner in windows:
+            k = entry_positions[owner]
+            _require(k < len(order) and order[k - 1] <= window['entry_sequence'] < order[k]
+                     and window['exit_sequence'] == order[-1], 'disordered target window')
 
     for node in nodes.values():
         parent, key, index = node['parent_frame_id'], node['frame_id'], node['target_index']

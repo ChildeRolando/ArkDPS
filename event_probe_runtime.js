@@ -3760,6 +3760,7 @@ function recordHpTransfer(tx,ledger,write,hp,lifecycle){
  if(index>=ATOMIC_MAX_FRAMES){ledger.hpDiscontinuity??='transfer_capacity';return;}
  const transfer=[frame.frameId,kind,before,hp,null];
  tx.transfers.push(transfer);write.atomicTransfer=transfer;
+ if(frame.targetIntervalOpening)frame.targetIntervalOpening.hasOwnTransfer=true;
  if(delta!==0)ledger.lastTransfer=index;
  if(kind!=='rebase'&&delta<0){
   frame.firstDebit??=index;
@@ -4701,6 +4702,15 @@ function atomicObserveDirectTargetIntervalExit(frame,ledger,end){
 // now, and defer the entire target's publication until all siblings close.
 function atomicCloseTargetWindow(frame,ledger,end,opening){
  const after=atomicModifierClosingHp(frame,end,opening.cid,opening.klass);
+ const scope=frame.scope;
+ if(frame.damageType===0&&!frame.atomicHpEvent&&!scope.settlementCandidate&&
+    !scope.mitigationModifierReused&&!scope.atomicSourceConflict&&!scope.tokenRetired&&
+    !scope.sourceReferenceUnknown&&scope.settlementDomainEntry?.kind==='potential'){
+  // Verify the non-damage operation on its own return, before releasing
+  // its modifier. Only scalar window facts may survive into root close.
+  opening.observationOnly=settlementScopeQualification(scope,end)==='outside'&&
+   !scope.tokenRetired&&matchesOpeningAutoChessScope(scope,end);
+ }
  const debit=ledger.totalHpDebit-opening.debit,heal=ledger.totalHpHeal-opening.heal,
   rebase=ledger.totalMaxHpRebase-opening.rebase;
  if(!Number.isFinite(after)||after<0||after!==ledger.lastHpAfter||ledger.writerPending||
@@ -4718,7 +4728,8 @@ function atomicTargetWindowsConserve(ledger){
  if(ledger.openTargetInterval||!ledger.windows.length)return false;
  let debit=0,heal=0,rebase=0;
  for(const {receipt,assigned} of ledger.windows){
-  if(!receipt||Math.abs(assigned-receipt.total_hp_debit)>Math.max(ATOMIC_EPSILON,receipt.total_hp_debit*1e-6))return false;
+  if(!receipt||receipt.version===5&&!receipt.closing_frame_id||
+     Math.abs(assigned-receipt.total_hp_debit)>Math.max(ATOMIC_EPSILON,receipt.total_hp_debit*1e-6))return false;
   debit+=receipt.total_hp_debit;heal+=receipt.total_hp_heal;rebase+=receipt.total_maxhp_rebase;
  }
  return Math.abs(debit-ledger.totalHpDebit)<=Math.max(ATOMIC_EPSILON,ledger.totalHpDebit*1e-6)&&
@@ -4864,11 +4875,20 @@ function atomicFrameExit(scope,end){
   }
   if(ledger.windows){
    const window=frame.targetWindow,receipt=window?.receipt,hit=frame.atomicHpEvent;
-   if(!receipt||(receipt.frame_id===frame.frameId||hit)&&!frame.atomicEventBound||
+   // A non-HP envelope observes a target balance but cannot own a
+   // transfer. Require an actual same-window hit at the closing sequence.
+   // Frames are visited in entry order, so its opening precedes all children.
+   const opening=receipt?.frame_id===frame.frameId;
+   if(opening&&!hit&&window.observationOnly&&
+      !window.hasOwnTransfer&&frame.atomicHpDebit===0)receipt.version=5;
+   if(!receipt||((opening&&receipt.version===4)||hit)&&!frame.atomicEventBound||
       hit&&(hit.target!==receipt.target_cid||hit.sequence<=receipt.entry_sequence||hit.sequence>receipt.exit_sequence)||
       frame.scope.settlementDomainUncertain||frame.scope.nestedCrossThreadActivity)
     ledger.hpDiscontinuity??='unbound_target_window';
-   else window.assigned+=frame.atomicHpDebit;
+   else{
+    window.assigned+=frame.atomicHpDebit;
+    if(receipt.version===5&&hit?.sequence===receipt.exit_sequence)receipt.closing_frame_id=frame.frameId;
+   }
   }
   ledger.frameCount++;
   if(frame.scope.settlementOutsideDomain===true)ledger.outsideFrames++;

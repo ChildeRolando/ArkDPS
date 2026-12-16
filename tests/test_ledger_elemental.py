@@ -138,3 +138,96 @@ def test_tampered_resource_proof_is_rejected(bursts, fault):
         hit['frame'] += 1
     with pytest.raises(ValueError):
         atomic_settlement_resolutions(events, 8, 8)
+
+
+@pytest.fixture(scope='module')
+def wrapped():
+    return node("""
+const assert=require('node:assert/strict');
+const {run}=require('./tests/ledger_elemental_fixture');
+const reports={};
+for(const [key,options] of Object.entries({
+  lethal:{hp:13}, alive:{layers:[8,4]}, shield:{layers:[15,50]},
+  own_write:{fault:'own_write'}, changed_scope:{fault:'changed_scope'},
+  retry:{hp:20,fault:'retry'}, parent_retry:{hp:20,fault:'retry',outer:'same'}
+})){
+  const config={outer:'other',...options};
+  const held=run(config), direct=run({...config,owned:false});
+  assert.equal(held.replay.late_live_reads,0);
+  assert.equal(JSON.stringify(held.events),JSON.stringify(direct.events));
+  assert.equal(held.ack.acknowledged,held.events.length);
+  assert.equal(held.mark.error,null);
+  reports[key]=held;
+}
+console.log(JSON.stringify(reports));
+""")
+
+
+@pytest.mark.parametrize('case,loss,shield', [('lethal', 13, 0), ('alive', 28, 12), ('shield', 0, 40)])
+def test_secondary_target_wrapper_observes_but_never_spends(wrapped, case, loss, shield, tmp_path):
+    report = wrapped[case]
+    events = report['events']
+    hp, decisions = atomic_settlement_resolutions(events, 8, 8)
+    body = events[-1]['proof']['atomic_hp_commit']
+    root, bar, burst = body['frames']
+    window, = body['intervals']
+    assert bar['event_sequence'] is None and bar['hp_loss'] == 0
+    assert window['version'] == 5 and window['frame_id'] == bar['frame_id']
+    assert window['closing_frame_id'] == burst['frame_id']
+    assert window['exit_sequence'] == burst['event_sequence']
+    assert hp == {root['event_sequence']: 3, burst['event_sequence']: loss}
+    assert decisions[burst['event_sequence']].shield == shield
+    assert decisions[burst['event_sequence']].nominal == 40
+    stats = terminal_history_roundtrip(report, tmp_path, capability=8)
+    owner = stats['rows'][ROOT_CID]['settled_damage']
+    assert owner['observed_hits'] == 1 and owner['known_hp_damage'] == loss
+    assert owner['known_shield_damage'] == shield
+
+
+@pytest.mark.parametrize('case', ['own_write', 'changed_scope', 'retry', 'parent_retry'])
+def test_secondary_target_wrapper_rejects_ambiguous_ownership(wrapped, case):
+    batch = wrapped[case]['batch']
+    hp, _ = atomic_settlement_resolutions(batch['events'], 8, 8)
+    body = batch['events'][-1]['proof']['atomic_hp_commit']
+    root, _, burst = body['frames']
+    assert not body['intervals'] and hp[burst['event_sequence']] is None
+    assert hp[root['event_sequence']] == (None if case == 'parent_retry' else 3)
+    if case in ('retry', 'parent_retry'):
+        assert batch['ledger_coverage']['retired_writes'] == {'returned': 1}
+        row, = [n['retired_write'] for n in batch['hp_context'] if 'retired_write' in n]
+        assert row['frame_id'] == (root['frame_id'] if case == 'parent_retry' else None)
+
+
+@pytest.mark.parametrize('fault', ['root', 'self', 'missing', 'unknown_type', 'changed_type',
+                                   'exit', 'entry', 'transfer', 'legacy', 'another_target'])
+def test_observation_window_must_close_with_a_real_descendant(wrapped, fault):
+    events = deepcopy(wrapped['alive']['events'])
+    body = events[-1]['proof']['atomic_hp_commit']
+    root, bar, burst = body['frames']
+    window, = body['intervals']
+    if fault == 'root':
+        window['closing_frame_id'] = root['frame_id']
+    elif fault == 'self':
+        window['closing_frame_id'] = bar['frame_id']
+    elif fault == 'missing':
+        del window['closing_frame_id']
+    elif fault == 'unknown_type':
+        bar['damage_type'] = 99
+    elif fault == 'changed_type':
+        bar['damage_type'] = 1
+    elif fault == 'exit':
+        window['exit_sequence'] = root['event_sequence']
+    elif fault == 'entry':
+        window['entry_sequence'] = burst['event_sequence']
+    elif fault == 'transfer':
+        # Even a stationary setter would turn this wrapper into a writer.
+        body['transfers'].insert(1, [bar['frame_id'], 'hp', 72, 72, None])
+        root['hp_span'][1] += 1
+        bar['hp_span'][1] += 1
+    elif fault == 'legacy':
+        window['version'] = 4
+        del window['closing_frame_id']
+    elif fault == 'another_target':
+        window['target_cid'] = 'enemy_other'
+    with pytest.raises(ValueError):
+        atomic_settlement_resolutions(events, 8, 8)

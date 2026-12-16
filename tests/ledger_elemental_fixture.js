@@ -6,7 +6,7 @@ const {installOwnedShield} = require('./event_probe_atomic_shield_layers_fixture
 const {applyBlocks} = require('./ledger_resource_flow_fixture');
 const fixed = n => BigInt(Math.round(n * 4294967296));
 
-function run({base=40, incoming=base, hp=100, layers=[], pre=80, actor=false, owned=true, fault=''}={}) {
+function run({base=40, incoming=base, hp=100, layers=[], outer=null, pre=80, actor=false, owned=true, fault=''}={}) {
   const {f, source, explicit, enemy} = harness({main:true, hitEvidence:true, shieldExecute:true});
   f.installSyntheticMitigation({factories:2});
   const target=enemy('enemy_burst',501), other=enemy('enemy_burst',502);
@@ -14,6 +14,8 @@ function run({base=40, incoming=base, hp=100, layers=[], pre=80, actor=false, ow
   const held=owned && installOwnedShield(f,[source, explicit, target, other],{finishWitnesses:true});
   const apply=f.callback('ApplyModifier',f.entity), take=f.callback('OnTakeDamage',f.unitClass);
   const call=()=>({threadId:1}), nil=f.ptr(0), owner=actor?source:nil;
+  const context=call(), primary=outer==='same'?target:other;
+  if(outer)apply.onEnter.call(context,[primary,f.modifier(explicit,primary,14,0,1),nil]);
   const barTarget=fault==='other_target'?other:target;
   const bar=f.modifier(source,barTarget,8,0,0), parent=call();
   f.write(bar.add(0x60),5);
@@ -68,7 +70,20 @@ function run({base=40, incoming=base, hp=100, layers=[], pre=80, actor=false, ow
   if(fault==='apply_exit')f.write(m,source);
   if(fault==='late_extra')f.write(m.add(0x50),1n);
   apply.onLeave.call(root);
+  function write(unit,hpAfter){
+    const setter=f.callback('SetHpInternal',f.entity), ctx=call();
+    setter.onEnter.call(ctx,[unit]);
+    f.write(unit.add(0x40),fixed(hpAfter));
+    setter.onLeave.call(ctx);
+  }
+  if(fault==='own_write')write(target,hp-loss);
+  if(fault==='changed_scope')f.write(bar.add(0x60),0);
   if(fault!=='no_bar')apply.onLeave.call(parent);
+  if(fault==='retry')write(target,0);
+  if(outer){
+    if(primary===other)write(other,hp-3);
+    apply.onLeave.call(context);
+  }
   const replay=held?held.finish():null, mark=f.mark();
   const batch=f.context.rpc.exports.readEvents(0,mark.sequence),events=batch.events;
   const ack=f.context.rpc.exports.ackEvents(mark.sequence);
