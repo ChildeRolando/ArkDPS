@@ -168,6 +168,8 @@ public partial class MainWindow : Window
 
     private async Task Start()
     {
+        StartExperience();
+        if (quitting || closingRequested) return;
         try
         {
             bridge=new BridgeClient(App.Root,App.Python,App.BridgeArguments.ToArray(),App.StateDirectory,
@@ -542,7 +544,8 @@ public partial class MainWindow : Window
         var totals=state.Get("totals");
         ShowOverviewMetric(CurrentDps, analysis.Get("team_recent_dps"), analysis.Get("observed_team_recent_dps"));
         ShowOverviewMetric(AverageDps, analysis.Get("team_average_dps"), analysis.Get("observed_team_average_dps"));
-        PeakDps.Text = OverviewNumber(analysis.Get("observed_peak_dps"));
+        ShowOverviewMetric(PeakDps, analysis.Get("observed_peak_dps"), analysis.Get("partial_peak_dps"),
+            "仅显示已核实部分的峰值。取得完整团队采样后，改为显示完整团队峰值。");
         ShowOverviewMetric(TotalDamage, analysis.ValueKind == JsonValueKind.Object
             ? analysis.Get("team_total_damage") : totals.Get("damage"), analysis.Get("observed_team_total_damage"));
         UpdateLiveStatus(state.Text("status"),state.Text("status_text"));
@@ -1421,11 +1424,12 @@ public partial class MainWindow : Window
             }
         }
     }
-    private static void ShowOverviewMetric(TextBlock text,JsonElement exact,JsonElement observed)
+    private static void ShowOverviewMetric(TextBlock text,JsonElement exact,JsonElement observed,
+        string partialHint="仅汇总已核实数据 · 统计失败占比未知")
     {
         bool partial=exact.ValueKind!=JsonValueKind.Number && observed.ValueKind==JsonValueKind.Number;
         text.Text=OverviewNumber(partial ? observed : exact)+(partial ? "*" : "");
-        text.ToolTip=partial ? "仅汇总已核实数据 · 统计失败占比未知" : null;
+        text.ToolTip=partial ? partialHint : null;
     }
 
     private static string OverviewNumber(JsonElement value) =>
@@ -2038,7 +2042,13 @@ public partial class MainWindow : Window
             else code=await cleanup;
         }
         catch(Exception ex){code=1;WriteQuitLog("退出流程异常："+ex);}
-        WriteQuitLog($"event=desktop_shutdown code={code}");
+        string? deliveryError = null;
+        if (experience != null)
+        {
+            try { deliveryError = await experience.Finish(App.StateDirectory, DesktopLog.RunId, code == 0 && bridge != null, forUpdate); }
+            catch (Exception) { deliveryError = "local"; }
+        }
+        WriteQuitLog($"event=desktop_shutdown code={code}" + (deliveryError == null ? "" : $" delivery_error={deliveryError}"));
         System.Windows.Application.Current.Shutdown(code);
     }
     private async Task<int> Release(int code,bool forUpdate)

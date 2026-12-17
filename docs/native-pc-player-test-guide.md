@@ -2,6 +2,193 @@
 
 **先开记录，再按卡片打。** 把采样想成每隔一小会儿抄一次游戏里的记分牌。它能记住当时的累计分，也能看出后来多了多少。两次抄表之间发生了几次命中、哪一次打破了盾，需要游戏另留一条逐次记录。下面把现在能采到的项目和需要额外数据的项目写清楚。
 
+## ARK-43 本地客户端与服务端联跑
+
+2026-12-17 用 12 月 15 日的原件复核。CN PC 2.8.01、LocalArknights `7bb8769`、候选 `17594ba`、SK-5。三次独立启动都完成本地登录、数据同步和大厅确认，六次离场都有新的本地同步响应。本次复核启动客户端 0 次。
+
+| 运行号前缀 | 客户端 PID | 大厅就绪（秒） | 两局离场确认帧 |
+|---|---:|---:|---|
+| b25769c1 | 31012 | 32.246 | 781、798 |
+| 48f80def | 32516 | 31.129 | 784、784 |
+| de3ab1de | 29408 | 30.858 | 785、800 |
+
+[脱敏回执](../acceptance/local_runtime/evidence/ark43-local-20261217.json)按运行号、进程出生和计划摘要关联独立服务与客户端。服务自身的登录测试早于客户端出生。只取出生后按序成功的登录、数据同步、状态同步和签到，与客户端业务就绪、同轮控制器时钟相互核对。两次离场各自要求后续状态同步，不能借用前局响应。构建、服务和文件摘要随回执留存。
+
+三次主进程均正常退出 0，SDK 子进程随后异常退出 `0xC0000005`，原始 `runtime_ready=false` 保留。数据库退出 0，服务收到停止请求后退出 1，自有进程和监听已回收。该结论仅覆盖本地业务与场景运行。六局都由插件离场，无损退出、完全断网和未改写的服务端战斗结算均未证实。产品数据另行验收。
+
+在保有专用原件的 Windows 主机，从仓库根目录执行。两个参数分别指向原客户端运行目录和原服务会话目录的上一级。返回 0 表示与这批留存证据一致。缺件或不一致返回非零。无需启动游戏，也不读取数据库内容。
+
+```powershell
+python -B -m acceptance.local_runtime.ark43_evidence --runs $runs --services $services
+```
+
+## 12 月 15 日补充 · 一次命令连续三次启动的留存验收
+
+监督方在一次明确授权内，通过一条前台命令完成 `168dc1c0-fcd4-4389-be8e-16ecad63b68d`：固定 CN PC 2.8.01、候选 `17594ba`、SK-5、BetterBattle 与 web_bridge，三次独立启动、六局沙箱战斗、1,244 次发布。逐局零帧覆盖、第 488 帧部署、第 769 帧命中 153、尾部确认和六份归档回读均有原件。主进程自然退出 0，同树 SDK 分别晚退 273.0206、257.2707、254.5315 ms，保留三条限定告警。授权窗口、请求顺序、执行器停止和进程/服务回收由现场回执及串行记录共同证明。脱敏索引、摘要、复核命令和此前失败引用由现有[离线证据 owner](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json) 的 `live_series_168dc1c0` 持有，整票仍交原 Review Loop 独立复审。
+
+审计只额外识别该冻结配置的 `after-arkpie` / `native-first` 顺序，禁止混用旧控制器或停留配置。六文件清单绑定宿主、控制器、SDK 协调器、观察器、UTC 启动时钟和观察脚本；本地组件就绪回执还须绑定本轮 PID/出生、预加载及框架加载摘要与先后。预加载及框架回执落盘时间须不晚于组件 `ready_ns`，组件就绪须不晚于已核验的大厅 UTC 确认；大厅时间直接从 JSON 数字保留十进制原值并校验为有限正数，再与整数纳秒比较，保留 100 ns 边界。后续大厅顺序校验沿用同一个精确时间，不能先转浮点再恢复。大厅确认须先于采集启动，首局时间线须与本局身份、摘要、逻辑帧及命中一致并先于离场命令保存。回归由 `tests/test_sk5_native_first_audit.py` 持有。
+
+两个验收入口共用原始 JSON 时间提取逻辑。控制器副本、`READY.json`、生产 `summary.json` 及日志首条元数据的采集 `started_at` 均须精确相等；大厅确认不得晚于采集启动，元数据启动时间不得晚于该日志行的 `wall`。只保留这些时钟字段的十进制原值，其他数字维持原类型。即使两个数字转成同一浮点数，100 ns 冲突仍须拒绝且不发布 SDK 告警；等时大厅边界和数值相等的整数、十进制秒继续兼容。
+
+本次仓库集成只读复核现场原件，没有再次启动客户端。离线 `result.json` 仍为 `actual_client_executions=0`、`consecutive_three_runs_verified=false`；`retained_order.verified=true` 仅证明留存预约相邻及配置一致，无人执行须引用现场串行证据。沙箱离场不授予 `normal_terminal_pass`，无损退出、完全离线冷启动和开屏卡死根因仍未验证。复核与未来实机授权分别管理，不能复用已关闭窗口。
+
+## 12 月 15 日补充 · 本机测试台的 SDK 退出告警
+
+ARK-41 的当前离线入口独立核验每轮完整 SK-5 实录，不再要求封存前轮或紧邻重启。适用于已冻结的 CN PC 2.8.01、rc.58 或 `ark41-next-battle`、BetterBattle 和 web_bridge。仅在主进程自然退出 0、每局来源起点、逐击统计、终局 ACK 和归档均完整、同一进程树中的 `PlatformProcess.exe` 明确晚于游戏以 `0xC0000005` 退出、全部自有进程和服务监听已回收且无其他异常时，返回 `sdk_shutdown_warning` 并以警告通过。未知、强停、提前异常、身份或先后不明、残留及其他失败继续拒绝；这项例外不解释启动卡住。
+
+`result.json` 的 `warnings` 保存原生 PID、出生和退出 FILETIME、SDK 父 PID、原始退出码、100 ns 单位的退出间隔及证据指纹。`lossless_exit_verified`、`restart_verified` 和 `normal_terminal_pass` 仍为 false。原始宿主失败回执不改写。若主动提供旧封存文件，仍须核验其一致性。`tests/test_ark41_offline.py` 与 `tests/test_sdk_exit_policy.py` 固化告警条件和拒绝边界；实际离线复算由现有[离线协调验收记录](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json)持有。
+
+进程窗口中的 PID 必须为正整数且不超过 DWORD 上界 `0xFFFFFFFF`；出生和退出 FILETIME 必须为正整数且不超过 `0xFFFFFFFFFFFFFFFF`，退出严格晚于出生。主进程、SDK 和其余已登记子进程均须满足此条件。越界值返回 `unverified_process`，不能据此授予 SDK 收尾告警。
+
+判定进程退出分类前，主进程、SDK 和其余已登记子进程的出生及退出 UTC 均须与对应 FILETIME 精确到 100 ns 一致。UTC 缺失、格式无效或任一 tick 冲突均返回 `inconsistent_process_utc`，不发布 SDK 收尾告警；两种表示均相符时，SDK 仍须严格晚于主进程退出。
+
+`43cbdc46`、`ee99e718` 的完整双局实录分别在 SDK 晚退 285.4073、283.4901 ms 后带警告通过；`0a9dc7e3`、`6ed3d5c4`、`5553502f`、`ae3123c0` 继续拒绝。它们是留存记录的离线复核，不是新执行，也不构成连续三次无人验收。单进程三局靶场结果独立保留，不能计入双局或三次启动。
+
+### 12 月 13 日历史封存与重启审计
+
+以下工具和原结论保留用于历史追溯，不再作为当前 ARK-41 告警的前置条件。
+
+12 月 12 日的原始验收和无损退出结论保留。下面的独立检查只供本地测试台处理一个已知的关窗异常。它不改宿主回执，不放宽生产端采集、零起点、终局或账号登录检查。
+
+适用范围为已冻结的 CN PC 2.8.01、rc.58、普通 SK-5、BetterBattle 和 web_bridge。要求游戏通过正常关窗返回 0，只有同一进程树中的 PlatformProcess.exe 在这之后返回 0xC0000005。核对进程身份、退出时刻、完整回收、服务监听、两次部署与命中、事件和统计、尾部确认与两份历史落盘。任意强停、过早异常、其他错误或证据不全都维持失败。
+
+在独立测试机上使用现有测试脚本产生的原始运行目录。完成前一轮且服务回收后，先执行第一条命令。第二条命令只在下一次启动并结束后执行。传入同一个前轮 ID 和同一封存文件，服务目录指向各轮 session 所在的父目录。命令本身不启动游戏。
+
+~~~powershell
+python -B -m acceptance.local_runtime.sdk_exit_policy seal --runs $runs --services $services --run-id $first --record $seal
+python -B -m acceptance.local_runtime.sdk_exit_policy adjudicate --runs $runs --services $services --run-id $first --record $seal
+~~~
+
+- 封存成功返回 2，表示尚待验证。已有后继预约时禁止倒补。封存文件独占创建，须与实验记录一起保管。
+- 复核只认紧邻的下一次预约，包括没有完成的失败启动。新进程须匹配客户端、测试配置和账号，完成本地登录、就绪和两次不同的回放。复读前轮证据和摘要一致才返回 0。失败返回 1。启动器本身在预约前失败也应保留，不得自动跳过再试。
+- 当结果为 **sdk_shutdown_warning**，只能将前轮的 SDK 关窗故障记为告警。无损退出和正式终局仍未通过。后轮可证明下一次启动成功，自己的数据须独立验收。原始失败、超时和开场覆盖缺口均保留。
+
+## ARK-41 留存记录的离线协调入口
+
+`acceptance.local_runtime.coexistence` 的 `--offline-ark41` 分支串联 rc.58 文件准备、固定 SK-5 数据审计、生产事件日志校验和限定的 SDK 退出告警检查。该分支读取已保存的运行与服务目录，每次在新目录写出 `result.json`。本地账号、备份和原始日志继续留在私有目录。
+
+产品日志与快照日志中的 `archive_ready` 可能在下一局首个采样之后交付上一局的终局归档。`capture_battles.py` 按待交付归档自身的战局、代次与已归约终点，复用生产 `terminal_acknowledged` 转换还原记录的 ACK，再严格核对归档其余字段。只有身份与终点仍匹配当前局时才同步活动状态；旧局的确认成功或待重试均不能改写新局汇总。`recorded_terminal_acks` 固定注明 `source=archive_ready`、`transport_verified_by_replay=false`，仍属于离线记录复核。跨局生产轮询与归档交付顺序由 `tests/test_replay_terminal_outcome.py` 固化，实际结果由本节既有离线协调验收记录持有；它不授予现场或连续三轮通过。
+
+单文件回放入口 `replay_journal` 按输入流识别产品或快照格式。快照每行至多包含一个主记录字段：`header`、`observation`、`event_capture_segment`、`archive_ready`、`summary`；字段值为空也计入互斥检查，同一行的额外汇总不能被先匹配的记录吞掉。`connection`、`retry` 等辅助字段和独立诊断行继续接受。包内回放命令复用该校验；冲突行非零退出并保留失败回执。回归由 `tests/test_replay_single_journal.py` 持有，这项离线校验不补齐实机开场或连续三轮证据。
+
+两种日志在 JSON 解码时拒绝任意层级的重复键，包括同一行重复的 `summary`、产品汇总的 `data`、嵌套汇总字段及诊断/收尾记录。即使重复值相同，或键用 Unicode 转义书写，也不能覆盖前值后继续验收。该检查复用 `event_probe.unique_message_fields`；原始 JSON 文本负例和合法日志对照由上述回归文件持有。
+
+```powershell
+python -B -X utf8 -m acceptance.local_runtime.coexistence `
+  --offline-ark41 <复核请求.json> --inputs <rc58原件目录> --output-dir <新结果目录>
+```
+
+已有 rc.58 准备目录可用 `--prepared <准备目录>` 复用。入口会重读逐文件清单、生产载荷身份、客户端三文件、精确插件集合和空采集目录。请求格式如下，路径指向本机留存材料。`record` 可选，仅用于附加核验旧封存文件；省略它不影响完整实录的独立判定。来源覆盖未获证则整轮失败。
+
+```json
+{
+  "schema": 1,
+  "runs": "D:/ArkDPS-ARK40/CN-2.8.01/runs",
+  "services": "D:/ArkDPS-ARK40/controls/direct-20261212/service-probes",
+  "attempts": [
+    {"run_id": "<原运行UUID>"}
+  ]
+}
+```
+
+退出码0表示所选留存记录全部通过离线检查（可以包含 SDK 收尾告警），1表示存在失败。每轮分别保留原始进程退出码、输入摘要和拒绝原因，后来的通过不会覆盖前面的失败。SDK 告警只授予本轮完整且已回收的实录；不推断重启成功。根进程强停、错误身份、启动超时、缺就绪、断号、缺对象根、截断日志、缺战绩或缺尾部 ACK 均会失败。
+
+逐局 `source_start_verified` 同时检查已审计的来源前缀和 rc.58 留存的生产端开场证明。后者由现有 `verified_native_battle_start` 核验，必须来自同一日志摘要、原生会话、场景世代及首个受守卫 mark；`producer_start_evidence` 保存零起点、前缀事件数与日志摘要。原来的 `source_initial_prefix_verified`、`initial_prefix_evidence` 和物理 `first_mark` 保持原审计含义。`6ed3d5c4` 首局帧4／序号0有生产端零起点及完整空前缀，第二局帧0／序号5仍无来源起点，整轮返回1并保留两局各153；当前入口不给缺证实录发布 SDK 告警。
+
+逐击审计用现有 `baseline_barrier` 核对每次物理采样、前后 mark 和原生对象绑定，并核对 drain 的来源、帧、时间及序号；存在生产端开场前缀时继续交由 `verified_native_battle_start` 校验首读。每局从首读建立时钟下界，先以**上一已确认采样水位**约束新增事件，消费完事件后再推进到当前采样水位，空批次也推进。帧须为非负整数，时间须为有限非负数；帧和时间均不可倒退，同帧时间必须相等。新局重建下界，允许时间归零且事件序号继续累计；无新样本的 end drain 必须绑定该局最后一次物理采样。采样或绑定无效返回 `invalid_first_read`／`invalid_sample_read`；无效事件时钟、帧倒退、时间倒退或同帧冲突分别以 `invalid_event_clock`、`event_order`、`event_clock_order` 拒绝，不能授予 `data_audit_intact=true`。这项离线校验不补写缺失的来源起点。
+
+跨局 v2 起点还要求前局销毁边界与该局最后受守卫的采样、末端 mark 完全一致，包括逻辑时钟、固定时间和五个对象根；沿用生产绑定校验及 `baseline_barrier`，缺时钟、错时钟或错根以 `invalid_terminal_boundary` 拒绝。前局已确认的来源和累计水位也须携带相同的时钟与对象根，否则以 `wrong_previous_terminal` 拒绝，不能仅凭序号和 ACK 授予次局开场前缀。
+
+销毁校验还持有上一条受守卫的 mark。`terminal_tail_version=1` 复用既有 `_verify_terminal_tail`，要求已发布的终态采样、原始销毁响应、诊断锚点与精确读取范围一致，epoch 不回退、结算范围和对象根不变，drain 明示 `active=0` 且 hook 列表为空。历史格式复用终局边界及原始响应校验，缺省原始响应只兼容已有旧格式；声明新版尾段却缺少原始响应仍拒绝。终点自洽但与前一采样或原始响应矛盾时，返回 `invalid_terminal_boundary`，不能授予尾部 ACK 或下一局 v2 前缀。
+
+新版终态发布的帧、时间和序号必须匹配末次独立受守卫 mark。审计保留尾段校验结果及独立累计、来源水位，归档时复用 `_verify_terminal_archive` 精确核对两份完整水位；即使历史读回与错误归档一致，epoch、时钟、固定时间或对象根矛盾仍以 `invalid_terminal_archive` 拒绝，不能确认 ACK 或最终累计。新版终局原始响应、专用 drain 或诊断字段存在时，必须提供有效的外层 v1 声明，缺声明以 `invalid_terminal_boundary` 拒绝。普通采样仅声明 `terminal_read_version` 能力不视为终局尾段；确实符合旧格式的销毁证据继续兼容。
+
+新版归档的 `last_sample` 也必须逐项匹配末次独立物理采样的帧、逻辑时间、原生会话和原生累计行。归档与历史读回即使同时缺字段或写入相同的错误值，也以 `invalid_terminal_archive` 拒绝。物理 `terminal` 读取的 `before`、`after`、`drain` 任一出现 `terminal_read_version` 字段时，三者都须显式为整数1；缺项、布尔值、错误类型或不支持的版本以 `invalid_terminal_version` 拒绝，随后仍须取得有效的尾段及归档。`tests/test_bound_battle_audit.py` 固化这两类回归，并保留完整新版、历史销毁格式和普通采样能力声明的正例。这些检查只复核离线证据，不授予现场成功或连续三轮通过。
+
+磁盘历史读回须用现有 `_same` 对归档的每个字段作严格 JSON 比较，包括 `last_sample` 的帧、逻辑时间、原生会话与累计行；`false` 不能替代数值0，浮点帧也不能替代整数帧。历史与已核验归档的值或类型不一致时返回 `archive_readback_mismatch`，不能确认归档、尾部 ACK 或最终累计；未改动的新版及历史格式继续兼容。回归见 `tests/test_bound_battle_audit.py`。
+
+共享逐击审计还须核对 `capture.jsonl` 唯一 `metadata` 与同轮 `summary.json` 的 `started_at`：两者必须分别为有限数值且精确相等，数值相等的整数与浮点数兼容，缺失、布尔、字符串及非有限值均拒绝。它们继承同一生产元数据，不适用半毫秒容差。即使 READY、控制器副本及汇总一致，原始日志与汇总矛盾仍以 `capture_start_mismatch` 拒绝，不发布数据完整、来源开场完整或逐局 ACK 标记。该规则适用于所有受支持的 SK-5 配置，回归由 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py` 持有，留存正对照与原实录继续独立核验。
+
+采集先记启动时间，再把 `metadata` 写成日志首条记录。启动时间可以等于该行的 `wall`，晚于该行则返回 `capture_start_mismatch`。元数据行位置错误返回 `journal_metadata_order`。控制器等到采集就绪后才冻结首局日志并发出回放命令。首局冻结部分必须包含完整的 `connected` 行。
+
+`connected.data.diagnostics` 必须明确记录唯一连接就绪、版本兼容且没有错误。PID 和创建时间须为整数，并与宿主、连接外层和 READY 的进程身份一致。游戏目录按 Windows 路径比较，须与宿主映像所在目录一致。核对 CN PC 2.8.01 三个文件、实际和预期构建，以及连接后写入 READY 和汇总的环境。诊断冲突返回 `invalid_connection_diagnostics`。
+
+两个候选包的版本标签相同，脚本身份不同。复核按候选提交固定 `metadata/release.json` 摘要，从本轮留存包读取并核对四份脚本的原始字节。用 `assemble_probe_source` 重算文件、换行归一化后的源码与组装摘要，再按同一客户端构建重算 `submitted_sha256`。首次回放前的 `observer_ready.data.probe_source` 和逐局来源清单都须匹配，缺证或冲突返回 `wrong_production_payload`。两类拒绝都不发布逐局结果或 SDK 告警。复核只读文件，不能独立证明当时实际执行了这些字节。
+
+每局发令前，控制器都记录日志字节位置和此前已发布的会话、战斗 ID。审计按完整行核对两处 `boundary.offset`。首局之前不得有发布，第二局的冻结范围须包含首局命中发布，`sessions` 和 `battles` 必须与该位置前的实际发布一致。审计按 JSON 原始十进制秒检查日志的 `wall` 非递减，并与各局的整数纳秒 `started_ns` 精确比较。冻结末行等时可通过，晚 100 ns 也会返回 `capture_after_command`。
+
+两局共用一个 `lifecycle_header.feed`。审计在采用任何观察的序号、代次或事件之前核对 `data.feed`，等待和无事件记录也须匹配。缺失或重复的日志头、其他来源的观察及当前固定配置未验证的分段交接均以 `observation_feed` 拒绝。物理采样的 `session` 必须同时等于 `<feed>:<generation>` 和本局 `battle_id`，其 `native_session` 必须匹配本局原生会话。
+
+每局首读必须落在冻结范围外。即使日志写入时间 `wall` 晚于发令，物理采样的 `sample.observed_at` 早于发令仍返回 `stale_first_read`。采样时间不得倒退或晚于写入时间。每次物理采样都须与一次发布的帧和 `observed_at` 对应，包括没有新事件的终态采样。时间按原始十进制秒核对，采样与发布副本不一致返回 `sample_publication_mismatch`。发布的采样时间和写入时间都必须严格晚于发令，等时返回 `stale_publication`。任一局失证都不输出逐局结果或 SDK 收尾告警。
+
+每次 `sample` 和 `terminal` 都必须包含同一次读取的 `lifecycle` 和 `roster`，包括没有新事件的终态刷新。审计按 JSON 类型逐项核对生命周期中的战局、状态和元数据与采样的 `battle_identity`、`state` 和 `battle_metadata`。编队和采样的 `frame` 必须是相同的整数。普通采样还要求 `ready=true` 且 `transiting=false`。
+
+这份冻结的 SK-5 编队只有干员 `char_1045_svash2`。每次读取的 `roster.entries` 还包含其附属的鹰 `token_10057_svash2_eagle3`。两者的 UID 必须在本局内各自稳定且互异，鹰的 `host_key` 和 `host_uid` 必须指向干员。出生前在场列表为空，出生后只包含该干员。每局单独核对出生证明 `actor_lifecycle.data_uid`、干员编队 UID 和每次命中的 `source_character_uid`。上场实例另由出生证明的 `instance_uid` 绑定各事件的 `source_instance_uid` 和首局时间线中的 `actor_uid`。编队或在场证据矛盾按读取失败处理，出生或命中来源冲突分别返回 `deployment_identity` 或 `damage_identity`。
+
+带事件水位的 `sample` 和 `terminal` 每次都要核对本次物理读取的 `native_window_guard`。采样的进程与出生时间、战局对象、关卡、构建和时钟须与读取前后的 mark 及本次 `drain` 一致，三者的原生代次均须匹配本局。即使采样和发布同时写入同一个错误 PID，也会在首读时返回 `invalid_first_read`，在后续读取时返回 `invalid_sample_read`。
+
+审计用生产端的 `NativeHookEventProbe._validated_publication_token` 分别校验 `before`、`after` 和 `drain` 的 `native_publication`，核对各自的整数序号和 `epoch`。读取前后的发布凭证可以不同，生产端认可的非 `sampling_checkpoint` 凭证也有效。`drain` 必须完整引用 `after` 选定的发布，即使序号相同也不能换用旧凭证。独立的 `end` 和尾段继续按各自的确认规则核验。两局反例和原件复核见离线证据的 `review_sk5_physical_pair`。
+
+前后 mark 都须成功，要求重试的 mark 不能证明本次读取。两者的 `native_sample_request` 必须是无前导零的正 64 位无符号十进制字符串，沿同一采集流严格递增，允许跳号。每个 `sampling_checkpoint` 的 `sample_request` 还必须等于所属 mark 的请求号。无事件终态刷新和独立 `end` 不消费新请求号。编队和采样请求的对照结果见 `review_sk5_roster_and_requests`。
+
+同一采集流按 `before`、`after` 顺序核对两局的发布。每个采样检查点的 `sampling_serial` 必须严格递增，中间经过非采样发布也要保留上个检查点的序号。令牌冒号后的数字是独立的发布序号，每份新发布都要递增。两种序号均允许跳号。采样检查点可以沿用已闭合票号，新的非采样发布必须推进票号。活动区间、事件序号和 `epoch` 不能倒退。再次选中同一个非采样令牌时，完整凭证必须相同。`drain` 只核对 `after`，不再推进序号。
+
+每次发布必须保留同次物理采样的 `battle_identity`、`native_window_guard` 和 `battle_metadata`，包括关卡、平台和构建。审计还逐项核对所有原样复制的字段及类型，包括本次读取才有的可选字段。发布缺失身份或复制内容冲突返回 `publication_identity`。采样时间仍按原始十进制值单独核对，显示状态、行和合计按下文的转换规则核对。两局的身份反例及原件对照见离线证据的 `review_sk5_read_identity`。
+
+当 `terminal` 采样的 `events` 为 `null` 时，审计复用本局最后一个已验证的 mark，核对进程及出生、战局对象、帧和逻辑时间。缺少守卫或绑定冲突返回 `invalid_sample_read`。刷新不推进事件序号。该次采样的 `game_time`、`rows` 和累计值须分别匹配发布水位、`native_rows` 和发布的累计值，否则返回 `sample_publication_mismatch`。尾部检查和归档均使用最新物理采样。即使两次读取同帧同值，归档 `last_sample` 沿用上次的 `observed_at` 也会返回 `invalid_terminal_archive`。
+
+每局控制器的首击回执来自首次出现已观测伤害的发布。审计按记录的字节范围核对该次发布，要求回执的帧、`event_status` 和完整 `event_watermark` 与发布一致，回执、发布和水位的 `game_time` 均匹配已验证的 mark。缺失或冲突返回 `first_hit_proof`。两类回归见 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py`，实录对照见离线证据的 `review_terminal_refresh_and_first_hit`。
+
+若返回大厅时 BetterBattle 仍保留战斗快照（`battle=1`），离场的 `stage` 必须与本局首击一致。`state` 为 `3`，`playing` 和 `paused` 均为 `0`，`stage_cleared` 为真，`stage_input` 和 `replay.file` 均为空。矛盾返回 `exit_snapshot`。主战局标志与伤害记录的战局编号分开核对，原有帧序、伤害计数和回家同步检查仍然适用。
+
+每次发布的显示状态取决于 `statistics.ended`。普通采样的原生状态为 2，发布必须为 `playing`、未结束、显示 2、`recording`。终态采样的原生状态为 3，进入 `finalizing`。等待尾部确认时，包括没有新事件的刷新，仍须发布未结束、显示 2、`recording`。已结束的统计对应显示 3 和 `finished`。同一局进入收尾后不能恢复活动，刷新不能改变结束标志。冲突返回 `publication_lifecycle`。两类冲突均不签发逐局结果和 SDK 告警，实录对照见 `review_sk5_leave_and_lifecycle`。
+
+固定 SK-5 的每次发布都要从零覆盖。仅在首击前且原生行为空时，采样中显式为 `null` 的 `global_total` 可在发布中保留为 `null`，此时显示合计 `sum_damage` 为零。缺少原生总量字段、把未知值改写为零或提前出现伤害均返回 `premature_damage`。窗口的 `rows` 由 `BattleRuntime.display_damage_rows` 从同次统计生成。离线审计复用此方法核对完整行、合计与完整性标志，包含干员、伤害、秒伤、近期秒伤、占比和分类型伤害。统计行的伤害未知时不显示该行，实测为零时保留零值行。
+
+命中后按当前已收到的结算事件数核对物理采样、发布累计、干员伤害与 `settled_damage` 的实际扣血、有效伤害、命中数和完整性。每击扣血 153，第二击到达后为 306。无新事件的终态刷新也要核对。开场覆盖缺失仍返回 `archive_coverage`，命中后金额或完整性冲突返回 `published_damage`。每次发布都须核对物理采样、发布、水位及已验证 mark 的逻辑时间。`statistics.game_time` 缺失、非数值或与该时刻冲突返回 `publication_clock`，归档统计时钟偏离末次发布返回 `archive_clock`。
+
+这份固定场景的每一击均为未取消、非致死的物理伤害。名义值、实际值、减伤后值和 HP 差均为 153，吸盾为零。v2 凭证中的 `Entity.ApplyModifier` 金额须与本击名义值一致，`Unit.OnTakeDamage` 回调须已返回，来源、编队 UID、目标 UID、帧、逻辑时间和受击前 HP 均须匹配本击。凭证或扣血矛盾返回 `damage_not_reconciled`。发布和归档还要核对伤害类型、减伤累计、零过量及 `partial_damage` 复制的全部结算字段。排队离场时的第二击单独核对。反例与原件对照见 `review_sk5_settlement_and_publication_order`。
+
+每次发布和归档按当时已收到的命中与逻辑时钟，用生产 `DamageSettlement` 重算第七版结算。逐项核对 `settled_damage`、`partial_damage`、干员行的减伤前后值、减伤率、命中数、接敌与技能分项，以及干员和全队过量伤害与覆盖区间。首击前减伤值和减伤率均为未知。场景没有独立施盾事件，干员贡献 `shield_absorbed` 为零，部分统计中的施盾观察值和窗口均为未知。受击目标的吸收量由命中凭证单独核对。首击前、命中后、归档中的冲突分别返回 `premature_damage`、`published_damage`、`archive_damage`。
+
+日志首条 `metadata`、控制器留存的 `READY.json` 和 `summary.json` 须使用同一候选提交、关卡、平台、采集后端、事件开关、路径和采样配置。事件开关只接受布尔值。连接后才补写的进程、版本和 `log_header.environment` 不参与日志头比对，启动秒沿用十进制精确比较。日志头配置冲突返回 `capture_boundary`。两个入口都核对就绪文件与控制器副本，冲突返回 `ready_mismatch`。
+
+两种启动顺序的 `observer_ready` 都须确认伤害来源、敌人状态、减伤和技能相关能力已就绪，且没有报告错误，否则返回 `invalid_observer_ready`。普通采样和带事件批次的终态采样逐一按 `NATIVE_PC_CONTRACT.normalize_quality` 核对 `before`、`after` 和 `drain`。三处均须确认减伤和技能已就绪，伤害、吸盾、接敌、减伤和技能质量均无未知。任一处缺证或矛盾返回 `event_diagnostic`，后续统计不能补证。
+
+空批次和独立收尾批次也要核对质量。独立 `end` 的精简边界沿用终局校验，没有新批次的终态刷新继续使用已核实的水位。上述冲突均拒绝整轮，不发出逐局通过结果或 SDK 告警。复核命令和对照见 `review_sk5_damage_projection_and_quality` 和 `review_sk5_readiness_and_capture_configuration`。
+
+专项检查通过后，文件审计将同一份已读的 `capture.jsonl` 字节交给仓库的 `capture_battles.replay_journal`。生产归约器从原始观察重算发布统计、归档和最终摘要。回放失败返回 `journal_replay_mismatch`，不签发逐局结果或退出告警。回放消费日志中记录的 ACK 决定，不能独立证明传输成功。
+
+最后一条生命周期观察和两份战绩写入之后，`coverage_closed` 和 `stopped` 之前，必须有且仅有一条 `lifecycle_summary`。停采状态应为 `ended`、`disconnected`、`capture_stopped`。战斗 ID、事件状态与错误、全部元数据和统计须与末局已回读的归档一致，包括尾部 ACK 和两端水位。缺失或冲突返回 `lifecycle_summary`，重复返回 `duplicate_journal_marker`。
+
+按冻结摘要读取 `scenario.json` 的 `meta.seed`。每局开始和首击的装载回执必须同时匹配场景名、操作数和种子。同 PID 的 `coexistence/framework/logs/ArkFramework.log` 每次装载到离场之间须恰有一次 `locked=0` 且 `requested`、`applied` 均为冻结种子。离场后的 `locked=1` 不计入下一局。冲突返回 `replay_seed`。回执保存日志摘要，当前候选还将其计入证据指纹。rc.58 继续使用原封存字段集比对旧指纹，复核时仍检查日志内容和摘要。实录与反例见离线证据的 `review_publications_summary_and_seed`。
+
+首局的 `first-operations.json` 和 `first-timeline.json` 分别与冻结场景核对 `meta.start.squad`，包括干员、等级、精英化、潜能、信赖、技能和模组。即使两份记录一致，偏离场景仍返回 `replay_squad`。关卡或操作表不符返回 `deployment_plan`。每局开始和首击的 `replay.total` 均为 2。开始时状态帧和回放帧均须早于 487，`operations` 和 `next` 均为 0。首击时两帧均须在第 487 帧部署至第 2243 帧撤退前，两项进度均为 1。回放帧不得领先状态帧。进度矛盾返回 `replay_progress`。沙箱在撤退前离场，撤退只核对计划。实录与派生反例见离线证据的 `review_sk5_publications_and_replay`。
+
+固定的 `with-client` / `concurrent` 和 `after-arkpie` / `native-first` 配置均要求首局冻结范围内依次出现唯一的 `connected`、`observer_ready` 和 `native_pc_bootstrap`。若日志含 `observer_game_init_ready`，其 `data.pid` 必须是与本轮目标进程一致的整数。仅 `native-first` 另查 `READY.json` 写入时间是否在采集启动至首条命令之间，含两端。
+
+启动记录须就绪、有活动观察器且无错误。启动监视须早于目标进程出生，`lease.pid` 和 `lease.created` 须与连接、`READY.json` 和本轮进程一致，`source_build` 须与客户端构建及各次事件读取一致。启动状态或进程身份冲突返回 `invalid_native_bootstrap`，构建不符返回 `wrong_source_build`。
+
+同一记录的 `data.preparation` 须已准备、已移交、未关闭且无清理错误。`process_instance` 按整数 PID 和出生时间核对宿主，`source_build` 核对租约，`source_sha256` 核对候选脚本的 `submitted_sha256`，`dll_sha256` 核对候选 DLL 摘要。缺证或冲突返回 `invalid_native_preparation`。任一启动检查失败，均不发布逐局结果或 SDK 告警。回归见 `tests/test_sk5_data_audit.py` 和 `tests/test_ark41_offline.py`。
+
+120 秒留存配置的大厅回执还须绑定已核验的进程出生、同轮采集 READY 的 `started_at` 与首条 `replay start scenario.json`：大厅确认后才能启动采集，采集启动后才能发出首条命令；命令时间须与首局起始时间一致，严格位于该进程出生和退出之间。冻结的 `GameStartup` 按最近毫秒取整，大厅与采集启动、首条命令比较时最多容纳半毫秒误差；READY 的十进制秒在转换为纳秒时保留精度，缺失、布尔或非有限时间均拒绝。 READY 与同轮生产 `summary.json` 的 `started_at` 必须分别为数值且精确相等：两者直接继承同一采集元数据，因此不适用半毫秒容差。核对后使用生产汇总时间判断就绪顺序；两个入口均将该汇总绑定到证据摘要并重读防变更。启动中断且尚未生成汇总时，先保留原启动失败分类。大厅位于采集启动和首条命令之间也以 `contradictory_startup_order` 拒绝。SDK 工具启动等待须为非负整数，且不长于从进程出生累计的大厅就绪用时，因此不能超出已绑定的启动和宿主预算。矛盾记录以 `contradictory_startup_order` 或 `unverified_timed_startup` 拒绝；`check_saved_run` 与退出检查 `inspect` 共用同一校验，回归见 `tests/test_sk5_controller_identity.py`。旧计时配置继续走原规则；离线派生对照不改变原实录或严格退出要求。
+
+分类启动超时或强停之前，入口用 `birth_matches` 核对 SDK 与宿主的根进程出生，核对 SDK 声明的计划摘要及宿主声明的 SDK 摘要；可用采集回执也须匹配出生、计划和运行 ID。失配分别返回 `wrong_execution`、`evidence_binding` 或 `wrong_run_identity`。缺失、语法错误或所消费字段形态错误的可选采集回执单独记录 `missing_capture_receipt`／`invalid_capture_receipt`，不抹去已绑定的计划、宿主、SDK 摘要和原始启动失败。这些是离线复核规则，未执行新客户端，未完成真实连续三次、无损退出或正式终局验收。
+
+两端进程身份均须包含正整数 PID（Windows DWORD，最大 `4294967295`）和正数 FILETIME（无符号64位，最大 `18446744073709551615`）；出生支持整数、十进制数字字符串及控制器的 `created` 字段，空值、缺字段、零、负数、布尔值、浮点数和超出范围的值均无效。即使宿主与 SDK 同时缺失、同为零或同样越界，也返回 `wrong_execution` 并保留原始退出结果与输入摘要。可选采集回执的 `root={}`、缺 PID／出生或无效出生记为 `invalid_capture_receipt`，已绑定的启动超时或强停分类继续保留；完整且有效、但身份不同的回执仍返回 `wrong_execution`。
+
+同一进程同时提供 `birth_filetime` 和 `created` 时，每个已提供字段均须满足上述 FILETIME 校验，归一化后还须相等。任一字段无效或两值冲突都不能绑定身份；宿主或 SDK 返回 `wrong_execution`，可选采集回执记为 `invalid_capture_receipt` 并保留已核验的原始启动失败。单字段及双字段同值（包括整数与带前导零的十进制字符串）继续兼容。
+
+可选采集回执的运行 ID 须为规范的小写、含连字符 UUID，计划摘要须为64个十六进制字符。空值、错误长度、非十六进制摘要及非规范 UUID 都记为 `invalid_capture_receipt`，按已绑定的三份原件继续分类，不改变累计结果的原始失败。形态合法但与原件不匹配的 UUID 或摘要继续返回 `wrong_run_identity`／`evidence_binding`。
+
+负例可给单轮增加 `derived_directory`，指向该运行的私有文件副本。回执将其标为 `offline_derived_negative`，任何此类副本均不计作通过。本身满足完整数据门禁的对照副本返回 `negative_control_was_not_rejected`，便于识别无效的负例；未获证的来源起点仍返回相应覆盖失败。生产原件与历史失败回执只读。
+
+结果固定标明 `actual_client_executions=0`、`consecutive_three_runs_verified=false`、`normal_terminal_pass=false`、`whole_ticket_acceptance=false`。SK-5 的逐击对账沿用 `sk5_data_audit`，成功时单列 `data_audit_intact=true`；对象根、世代、时钟、事件与尾部校验复用 `compare_pc_live_probes.read_capture`。**每局的 `source_start_verified=true` 是独立通过门禁**，要求上述两种来源证明至少一种成立；物理帧0和统计 `coverage_start=0` 均不能补足这项证明。未获证时返回1、`source_initial_prefix_unverified`、`accepted=false`、`data_intact=false`，保留逐击结果、首个 mark 和起点诊断，不生成退出告警。完整实录的 `exit_assessment` 保存本轮干净退出或已验证的 SDK 告警；限定告警仍保留 `lossless_exit_verified=false`。
+
+缺失或无效的 `coexistence-result.json` 不会抹去已有启动失败。协调器先核对计划、宿主与 SDK 的运行 ID、出生及摘要绑定，保存三份文件摘要及原始退出结果，再分类启动超时或强停，同时用 `capture_receipt_error` 记录采集回执缺口。只有进入完整场景验收才强制要求该采集回执存在。
+
+2026-12-13 的初版协调器 `82c99c4` 实际核对9,049个载荷文件并复核14项请求；专项307项通过、1项因符号链接权限跳过。初版曾将封存前轮 `6ed3d5c4` 计为通过、无封存时计为待定。独立评审确认其第二局虽有物理帧0，却无经审计的来源起点，故这两个完整验收结论均已被返修撤回；两局各153的对账和 SDK 告警资格继续独立保留。真实留存的 `044b2a55`、`070920b2` 也须保留启动超时、强停和根退出码 `0x00000001`，不能因没有采集回执降为笼统缺证。原初版数据与返修复核由同一[离线协调验收记录](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json)持有，原始服务与采集日志继续留在本机。
+
 ## ARK-39 当前 SK-5 共存配置（2026-12-12）
 
 当前已证明两组的**生产采集与沙箱复位**：`BetterBattle.dll + web_bridge.dll`，以及再加 `damage_meter.dll`。两组均为独立新出生客户端，自动完成本地登录、部署、命中、退场、再开一局、两份独立归档和自有进程回收。但两组根进程均被强制结束，SDK 子进程均异常退出，无损退出验收未满足；整体共存结论为 **no-go**，`coexistence_go=false`、`go_configurations=[]`，暂不授予 ARK-41 执行能力。当前证据由 `acceptance/local_runtime/evidence/ark39-m1-coexistence-20261212.json` 持有；12 月 10 日的 no-go 和第 6 轮 BLOCKED 保留为历史。补齐无损退出证据后，仍须由原 Review Loop 独立验收，再由下游核对 Done 与适用配置。

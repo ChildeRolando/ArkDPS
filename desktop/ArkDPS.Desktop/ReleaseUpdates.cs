@@ -93,6 +93,7 @@ internal sealed record ReleaseAsset(long AssetId, long Size, string? Sha256)
 
 internal sealed record StagedUpdate(ReleaseUpdate Release, string Directory)
 {
+    internal string Preparation { get; init; } = "stage_cached";
     internal ReleaseNotesResult? Notes { get; init; }
 }
 
@@ -420,6 +421,7 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
         try
         {
             string archive = Path.Combine(staging, "download.zip");
+            string preparation = update.IsLayered ? "stage_delta" : "stage_full";
             await Download(update, archive, progress, token).ConfigureAwait(false);
             string extracted = Path.Combine(staging, "bundle");
             UpdatePackage.Extract(archive, extracted, token);
@@ -431,6 +433,7 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
                 token.ThrowIfCancellationRequested();
                 Directory.Delete(extracted, recursive: true);
                 File.Delete(archive);
+                preparation = "stage_fallback";
                 await Download(new(update.Version, full.AssetId, full.Size, full.Sha256), archive,
                     progress, token).ConfigureAwait(false);
                 UpdatePackage.Extract(archive, extracted, token);
@@ -448,7 +451,8 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
             File.WriteAllText(pendingSource, update.SourceFingerprint());
             File.Move(pendingSource, sourceReceipt, overwrite: true);
             Directory.Move(extracted, bundle);
-            return await ReadStagedNotes(update, bundle, token).ConfigureAwait(false);
+            var ready = await ReadStagedNotes(update, bundle, token).ConfigureAwait(false);
+            return ready with { Preparation = preparation };
         }
         finally
         {

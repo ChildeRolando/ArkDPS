@@ -29,19 +29,24 @@ internal static class ChartLine
 internal sealed record LiveTrendOperator(string Id, string Name, int ColorIndex);
 
 internal sealed record LiveTrendPoint(double Time, long Segment, bool StartsSegment,
-    double? Team, IReadOnlyDictionary<string, double?> Operators, IReadOnlySet<string> ObservedOperators);
+    double? Team, double? ObservedTeam, IReadOnlyDictionary<string, double?> Operators,
+    IReadOnlySet<string> ObservedOperators);
 
 internal sealed class LiveTrendModel
 {
-    private const int Duration = 600;
+    private const int OperatorDuration = 600;
     private const int MaxInterval = 5;
     private readonly List<LiveTrendPoint> points = new();
+    private readonly List<LiveTrendPoint> teamPoints = new();
+    private readonly HashSet<string> contributors = new(StringComparer.Ordinal);
     private readonly Dictionary<string, LiveTrendOperator> operators = new(StringComparer.Ordinal);
     private bool breakPending;
 
     internal string BattleId { get; private set; } = "";
     internal string Status { get; private set; } = "waiting";
     internal IReadOnlyList<LiveTrendPoint> Points => points;
+    internal IReadOnlyList<LiveTrendPoint> TeamPoints => teamPoints;
+    internal IReadOnlySet<string> Contributors => contributors;
     internal IReadOnlyCollection<LiveTrendOperator> Operators => operators.Values;
     internal event Action? Changed;
 
@@ -53,9 +58,9 @@ internal sealed class LiveTrendModel
         Changed?.Invoke();
     }
 
-    internal void Apply(JsonElement state) => Apply(state,state.Get("live_analysis"));
+    internal void Apply(JsonElement state) => Apply(state, state.Get("live_analysis"), trackTeam: true);
 
-    internal void Apply(JsonElement state,JsonElement data)
+    internal void Apply(JsonElement state, JsonElement data, bool trackTeam = false)
     {
         var battle = data.Text("battle_id");
         if (battle.Length == 0) battle = state.Text("battle_id");
@@ -64,6 +69,8 @@ internal sealed class LiveTrendModel
         {
             BattleId = battle;
             points.Clear();
+            teamPoints.Clear();
+            contributors.Clear();
             operators.Clear();
             breakPending = false;
         }
@@ -116,6 +123,7 @@ internal sealed class LiveTrendModel
         }
 
         double? team = Nonnegative(data.Get("team_recent_dps"));
+        double? observedTeam = team.HasValue ? null : Nonnegative(data.Get("observed_team_recent_dps"));
         bool replace = points.Count > 0 && Math.Floor(points[^1].Time) == Math.Floor(time);
         bool starts = breakPending || (points.Count > 0 &&
             (points[^1].Segment != segment || time - points[^1].Time > MaxInterval));
@@ -124,7 +132,11 @@ internal sealed class LiveTrendModel
             // Settlement can revise the cumulative total in the current bucket
             // while clearing rate fields. Keep that bucket's observed rates.
             var previous = points[^1];
-            team ??= previous.Team;
+            if (!team.HasValue && !observedTeam.HasValue)
+            {
+                team = previous.Team;
+                observedTeam = previous.ObservedTeam;
+            }
             foreach (var (id, rate) in previous.Operators)
                 if (!rates.TryGetValue(id, out var latest) || !latest.HasValue)
                 {
@@ -132,22 +144,38 @@ internal sealed class LiveTrendModel
                     if (previous.ObservedOperators.Contains(id)) observedOperators.Add(id);
                 }
         }
-        if (replace) starts |= points[^1].StartsSegment;
         if (replace && !operatorChanged && !statusChanged)
         {
             var last = points[^1];
-            if (last.Time == time && last.Segment == segment && last.StartsSegment == starts &&
-                last.Team == team && last.Operators.Count == rates.Count && last.ObservedOperators.SetEquals(observedOperators) &&
+            if (last.Time == time && last.Segment == segment && (!starts || last.StartsSegment) &&
+                last.Team == team && last.ObservedTeam == observedTeam &&
+                last.Operators.Count == rates.Count && last.ObservedOperators.SetEquals(observedOperators) &&
                 rates.All(pair => last.Operators.TryGetValue(pair.Key, out var value) && value == pair.Value)) return;
         }
 
-        var point = new LiveTrendPoint(time, segment, starts, team, rates, observedOperators);
-        if (replace) points[^1] = point;
-        else points.Add(point);
+        var point = new LiveTrendPoint(time, segment, starts, team, observedTeam, rates, observedOperators);
+        if (trackTeam && (teamPoints.Count > 0 || (team ?? observedTeam) > 0))
+        {
+            // Share the per-second samples with the inspector, keeping the first
+            // output pinned even if another update arrives in that same second.
+            bool pinFirst = teamPoints.Count == 1 && time > teamPoints[0].Time;
+            StoreSample(teamPoints, point, replace && teamPoints.Count > 0 && !pinFirst);
+            if (team > 0)
+                foreach (var (id, rate) in rates)
+                    if (rate > 0) contributors.Add(id);
+        }
+        StoreSample(points, point, replace);
         breakPending = false;
-        int expired = points.FindIndex(item => item.Time >= time - Duration);
+        int expired = points.FindIndex(item => item.Time >= time - OperatorDuration);
         if (expired > 0) points.RemoveRange(0, expired);
         Changed?.Invoke();
+    }
+
+    private static void StoreSample(List<LiveTrendPoint> series, LiveTrendPoint point, bool replace)
+    {
+        if (!replace) series.Add(point);
+        else series[^1] = series[^1].StartsSegment && !point.StartsSegment
+            ? point with { StartsSegment = true } : point;
     }
 
     private static double? Nonnegative(JsonElement value)
@@ -370,18 +398,12 @@ public sealed class LiveTrendView : Border
         foreach (var op in model.Operators)
         {
             if (selected.Count >= MaxSeries) break;
-            if (model.Points.Any(point => point.Team.HasValue && point.Operators.TryGetValue(op.Id, out var rate) && rate > 0))
-                selected.Add(op.Id);
+            if (model.Contributors.Contains(op.Id)) selected.Add(op.Id);
         }
     }
 
-    private LiveTrendPoint[] VisiblePoints()
-    {
-        if (model == null || model.Points.Count == 0) return Array.Empty<LiveTrendPoint>();
-        if (Kind != LiveTrendKind.Compact) return model.Points.ToArray();
-        double start = model.Points[^1].Time - 60;
-        return model.Points.Where(point => point.Time >= start).ToArray();
-    }
+    internal IReadOnlyList<LiveTrendPoint> VisiblePoints() =>
+        (IsReferenceCompact ? model?.TeamPoints : model?.Points) ?? Array.Empty<LiveTrendPoint>();
 
     private IEnumerable<LiveTrendOperator> SelectedOperators() =>
         model?.Operators.Where(op => selected.Contains(op.Id)) ?? Enumerable.Empty<LiveTrendOperator>();
@@ -390,7 +412,7 @@ public sealed class LiveTrendView : Border
     {
         if (Kind == LiveTrendKind.Operator)
             return owner != null && point.Operators.TryGetValue(owner, out var value) ? value : null;
-        return point.Team;
+        return point.Team ?? point.ObservedTeam;
     }
 
     private void UpdateReadout()
@@ -404,11 +426,12 @@ public sealed class LiveTrendView : Border
             "preparing" => " · 战斗准备中，显示上一局",
             _ => "",
         };
-        readout.Visibility = !IsReferenceCompact || points.Length == 0 || cursor.HasValue || stateNote.Length > 0
+        readout.Visibility = !IsReferenceCompact || points.Count <= 1 || points[^1].ObservedTeam.HasValue ||
+            cursor.HasValue || stateNote.Length > 0
             ? Visibility.Visible : Visibility.Collapsed;
-        if (points.Length == 0)
+        if (points.Count == 0)
         {
-            readout.Text = "等待可靠战斗采样" + (model?.Status switch
+            readout.Text = (IsReferenceCompact ? "等待首次输出" : "等待可靠战斗采样") + (model?.Status switch
             {
                 "paused" => " · 暂停",
                 "frozen" => " · 战局冻结",
@@ -419,7 +442,8 @@ public sealed class LiveTrendView : Border
             return;
         }
         var point = cursor is double time ? Nearest(points, time) : points[^1];
-        bool observed = Kind == LiveTrendKind.Operator && owner != null && point.ObservedOperators.Contains(owner);
+        bool observed = IsReferenceCompact ? point.ObservedTeam.HasValue :
+            owner != null && point.ObservedOperators.Contains(owner);
         readout.Text = TimeLabel(point.Time) + " · " + (observed ? "已观察 " : "") +
             Json.CompactAmount(Value(point)) + " DPS" + stateNote;
         if (IsReferenceCompact && cursor.HasValue && point.Team is > 0)
@@ -505,7 +529,8 @@ public sealed class LiveTrendView : Border
         if (point.Team is not > 0) return entries;
         foreach (var op in operators)
         {
-            if (!point.Operators.TryGetValue(op.Id, out var rate) || !rate.HasValue) return new();
+            if (!point.Operators.TryGetValue(op.Id, out var rate)) continue; // Joined after this sample.
+            if (!rate.HasValue) return new();
             entries.Add((op.Name, rate.Value, Palette.Series[op.ColorIndex % Palette.Series.Length]));
         }
         if (entries.Count == 0) return entries;
@@ -514,6 +539,35 @@ public sealed class LiveTrendView : Border
         if (remainder > tolerance) entries.Add(("其他", remainder, Palette.Other));
         else if (remainder < -tolerance) entries.Clear();
         return entries;
+    }
+
+    // Bound long-battle drawing work without reducing the data available
+    // to the cursor. Keep the extremes in time order and never skip a gap.
+    internal static IReadOnlyList<LiveTrendPoint> PlotSamples(IReadOnlyList<LiveTrendPoint> samples, int width)
+    {
+        if (samples.Count <= width * 2 || samples[^1].Time <= samples[0].Time) return samples;
+        var result = new List<LiveTrendPoint>(width * 2 + 2) { samples[0] };
+        double scale = width / (samples[^1].Time - samples[0].Time);
+        int Column(int i) => (int)((samples[i].Time - samples[0].Time) * scale);
+        double Rate(int i) => samples[i].Team ?? samples[i].ObservedTeam ?? 0;
+        for (int i = 1; i < samples.Count - 1;)
+        {
+            int first = i, low = i, high = i;
+            i++;
+            while (i < samples.Count - 1 && Column(i) == Column(first) && !samples[i].StartsSegment &&
+                   samples[i].Team.HasValue == samples[first].Team.HasValue &&
+                   samples[i].ObservedTeam.HasValue == samples[first].ObservedTeam.HasValue)
+            {
+                if (Rate(i) < Rate(low)) low = i;
+                if (Rate(i) > Rate(high)) high = i;
+                i++;
+            }
+            if (samples[first].StartsSegment && first != low && first != high) result.Add(samples[first]);
+            result.Add(samples[Math.Min(low, high)]);
+            if (low != high) result.Add(samples[Math.Max(low, high)]);
+        }
+        result.Add(samples[^1]);
+        return result;
     }
 
     private sealed class ChartSurface : FrameworkElement
@@ -574,12 +628,12 @@ public sealed class LiveTrendView : Border
         {
             base.OnKeyDown(e);
             var points = view.VisiblePoints();
-            if (points.Length == 0) return;
-            int index = view.cursor is double time ? NearestIndex(points, time) : points.Length - 1;
+            if (points.Count == 0) return;
+            int index = view.cursor is double time ? NearestIndex(points, time) : points.Count - 1;
             switch (e.Key)
             {
                 case Key.Left: Select(points[Math.Max(0, index - 1)].Time); break;
-                case Key.Right: Select(points[Math.Min(points.Length - 1, index + 1)].Time); break;
+                case Key.Right: Select(points[Math.Min(points.Count - 1, index + 1)].Time); break;
                 case Key.Home: Select(points[0].Time); break;
                 case Key.End: Select(points[^1].Time); break;
                 case Key.Escape: Select(null); break;
@@ -592,7 +646,7 @@ public sealed class LiveTrendView : Border
         private void Select(double? time)
         {
             var points = view.VisiblePoints();
-            double? sample = time is double value && points.Length > 0 ? Nearest(points, value).Time : null;
+            double? sample = time is double value && points.Count > 0 ? Nearest(points, value).Time : null;
             if (view.cursor == sample) return;
             view.cursor = sample;
             view.UpdateReadout();
@@ -604,7 +658,7 @@ public sealed class LiveTrendView : Border
         {
             base.OnRender(dc);
             dc.DrawRectangle(Brushes.Transparent, null, new Rect(RenderSize));
-            var points = view.VisiblePoints();
+            var samples = view.VisiblePoints();
             plot = Rect.Empty;
             if (ActualWidth < 48 || ActualHeight < 30) return;
             var signal = ChartSignal();
@@ -613,23 +667,17 @@ public sealed class LiveTrendView : Border
             if (reference) dc.DrawRectangle(ChartWell, null, new Rect(RenderSize));
             if (IsKeyboardFocused)
                 dc.DrawRectangle(null, new Pen(signal, 1), new Rect(.5, .5, ActualWidth - 1, ActualHeight - 1));
-            if (points.Length == 0) return;
+            if (samples.Count == 0) return;
+            minTime = samples[0].Time;
+            maxTime = samples[^1].Time;
+            double donutWidth = reference && ActualWidth >= 690 ? Math.Min(360, ActualWidth * .29) : 0;
+            var points = reference ? PlotSamples(samples, (int)(ActualWidth - donutWidth)) : samples;
             var selected = view.SelectedOperators().ToArray();
             bool stack = reference && selected.Length > 0;
-            var layers = selected.Reverse().ToArray();
-            var heights = stack
-                ? points.Select(point => layers.Select(op => point.Team.HasValue
-                    ? point.Operators.GetValueOrDefault(op.Id) : null).ToArray()).ToArray()
-                : Array.Empty<double?[]>();
             var values = points.Select(view.Value).ToArray();
-            double ceiling = Math.Max(4, stack
-                ? heights.Max(rates => rates.Sum(rate => rate.GetValueOrDefault())) : values.Max() ?? 0);
-            if (chronology) ceiling = Math.Max(ceiling, values.Max() ?? 0);
+            double ceiling = Math.Max(4, values.Max() ?? 0);
             int ticks = 4;
             if (reference) (ceiling, ticks) = ReferenceRange(Math.Max(5, ceiling));
-            minTime = points[0].Time;
-            maxTime = Math.Max(minTime + 1, points[^1].Time);
-            double donutWidth = reference && ActualWidth >= 690 ? Math.Min(360, ActualWidth * .29) : 0;
             var muted = reference ? AxisInk : Theme.Resource("ConsoleMuted");
             double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
             var numberFont=Theme.Typeface("DataFont",FontWeights.Normal);
@@ -639,14 +687,16 @@ public sealed class LiveTrendView : Border
             double top = reference ? 17 : 7;
             plot = new Rect(left, top, Math.Max(1, ActualWidth - left - 13 - donutWidth),
                 Math.Max(1, ActualHeight - top - 20));
-            double X(double time) => plot.Left + (time - minTime) / (maxTime - minTime) * plot.Width;
+            double X(double time) => maxTime > minTime
+                ? plot.Left + (time - minTime) / (maxTime - minTime) * plot.Width : plot.Left;
             double Y(double value) => plot.Bottom - value / ceiling * plot.Height;
             Point Map(int index, double value) => new(X(points[index].Time), Y(value));
 
             var grid = Theme.Resource("ConsoleLine").Clone();
             grid.Opacity = .45;
             var gridPen = new Pen(reference ? Palette.MajorGrid : grid, 1);
-            var trace = new Pen(signal, chronology ? 1.6 : 2);
+            var trace = new Pen(signal, chronology ? 1.6 : stack ? 1.2 : 2);
+            var observedTrace = new Pen(signal, 1.6) { DashStyle = DashStyles.Dash };
             var missingTrace = new Pen(signal, 1.3) { DashStyle = DashStyles.Dot };
             var cursorPen = new Pen(Theme.Resource("ConsoleInk"), 1) { DashStyle = DashStyles.Dash };
             int preferredTicks = plot.Width < 250 ? 2 : Math.Clamp((int)(plot.Width / 72), 4, 10);
@@ -682,6 +732,7 @@ public sealed class LiveTrendView : Border
             }
             for (int i = 0; i <= timeTicks; i++)
             {
+                if (i > 0 && Math.Floor(minTime) == Math.Floor(maxTime)) break;
                 double time = minTime + (maxTime - minTime) * i / timeTicks;
                 var label = Label(TimeLabel(time));
                 dc.DrawText(label, new Point(Math.Min(plot.Right + 10 - label.Width, X(time) - label.Width / 2), plot.Bottom + 5));
@@ -693,30 +744,32 @@ public sealed class LiveTrendView : Border
                 dc.DrawLine(axis, plot.BottomLeft, plot.BottomRight);
                 dc.DrawLine(axis, plot.BottomLeft, plot.TopLeft);
             }
-            if (stack) DrawStack(dc, layers, points, heights, X, Y);
-            if (!stack || chronology)
+            if (stack) DrawStack(dc, selected, points, X, Y);
+            // The team trace also covers observed output and operators outside
+            // the six coloured layers. Missing samples still touch the baseline.
+            for (int i = 1; i < points.Count; i++)
             {
-                for (int i = 1; i < points.Length; i++)
-                {
-                    var from = Map(i - 1, values[i - 1].GetValueOrDefault());
-                    var to = Map(i, values[i].GetValueOrDefault());
-                    if (points[i].StartsSegment) ChartLine.DrawGap(dc, missingTrace, from, to, plot.Bottom);
-                    else dc.DrawLine(values[i - 1].HasValue && values[i].HasValue ? trace : missingTrace, from, to);
-                }
-                if (chronology)
-                    DrawCheckpoints(dc, values, Map, signal, missingTrace);
-                else
-                    dc.DrawEllipse(values[^1].HasValue ? signal : null, values[^1].HasValue ? null : missingTrace,
-                        Map(points.Length - 1, values[^1].GetValueOrDefault()), 2.6, 2.6);
+                var from = Map(i - 1, values[i - 1].GetValueOrDefault());
+                var to = Map(i, values[i].GetValueOrDefault());
+                if (points[i].StartsSegment) ChartLine.DrawGap(dc, missingTrace, from, to, plot.Bottom);
+                else if (!values[i - 1].HasValue || !values[i].HasValue) dc.DrawLine(missingTrace, from, to);
+                else if (reference && (points[i - 1].ObservedTeam.HasValue || points[i].ObservedTeam.HasValue))
+                    dc.DrawLine(observedTrace, from, to);
+                else dc.DrawLine(trace, from, to);
             }
+            if (chronology)
+                DrawCheckpoints(dc, values, Map, signal, missingTrace);
+            else
+                dc.DrawEllipse(values[^1].HasValue ? signal : null, values[^1].HasValue ? null : missingTrace,
+                    Map(points.Count - 1, values[^1].GetValueOrDefault()), 3, 3);
             if (view.cursor is double active)
             {
-                double x = X(Nearest(points, active).Time);
+                double x = X(Nearest(samples, active).Time);
                 dc.DrawLine(cursorPen, new Point(x, plot.Top), new Point(x, plot.Bottom));
             }
             if (donutWidth > 0)
             {
-                var point = view.cursor is double time ? Nearest(points, time) : points[^1];
+                var point = view.cursor is double time ? Nearest(samples, time) : samples[^1];
                 var shareArea = new Rect(ActualWidth - donutWidth + 12, 4, donutWidth - 22, ActualHeight - 8);
                 if (chronology) DrawParticipationLedger(dc, shareArea, point, selected, dpi);
                 else DrawParticipation(dc, shareArea, point, selected, dpi);
@@ -744,26 +797,24 @@ public sealed class LiveTrendView : Border
         }
 
         private static void DrawStack(DrawingContext dc, LiveTrendOperator[] operators,
-            LiveTrendPoint[] points, double?[][] heights, Func<double, double> x, Func<double, double> y)
+            IReadOnlyList<LiveTrendPoint> points, Func<double, double> x, Func<double, double> y)
         {
-            var cumulative = new double[points.Length];
-            var previous = new double[points.Length];
-            var complete = Enumerable.Repeat(true, points.Length).ToArray();
-            for (int series = 0; series < operators.Length; series++)
+            var cumulative = new double[points.Count];
+            var previous = new double[points.Count];
+            for (int series = operators.Length - 1; series >= 0; series--)
             {
-                for (int i = 0; i < heights.Length; i++)
-                {
-                    cumulative[i] += heights[i][series].GetValueOrDefault();
-                    complete[i] &= heights[i][series].HasValue;
-                }
+                for (int i = 0; i < points.Count; i++)
+                    if (points[i].Team.HasValue)
+                        cumulative[i] += points[i].Operators.GetValueOrDefault(operators[series].Id).GetValueOrDefault();
                 var shape = new StreamGeometry();
                 using (var geometry = shape.Open())
                 {
                     int start = 0;
-                    while (start < heights.Length)
+                    while (start < points.Count)
                     {
                         int end = start;
-                        while (end + 1 < heights.Length && !points[end + 1].StartsSegment) end++;
+                        while (end + 1 < points.Count && !points[end + 1].StartsSegment &&
+                               points[end].Team.HasValue && points[end + 1].Team.HasValue) end++;
                         if (end > start)
                         {
                             geometry.BeginFigure(new Point(x(points[start].Time), y(cumulative[start])), true, true);
@@ -779,18 +830,14 @@ public sealed class LiveTrendView : Border
                 int colorIndex = operators[series].ColorIndex % Palette.Series.Length;
                 dc.DrawGeometry(Palette.Areas[colorIndex], null, shape);
                 var pen = new Pen(Palette.Series[colorIndex], .8);
-                var missing = new Pen(pen.Brush, 1.2) { DashStyle = DashStyles.Dot };
-                for (int i = 1; i < heights.Length; i++)
+                for (int i = 1; i < points.Count; i++)
                 {
+                    if (points[i].StartsSegment || !points[i - 1].Team.HasValue || !points[i].Team.HasValue) continue;
                     var from = new Point(x(points[i - 1].Time), y(cumulative[i - 1]));
                     var to = new Point(x(points[i].Time), y(cumulative[i]));
-                    if (points[i].StartsSegment) ChartLine.DrawGap(dc, missing, from, to, y(0));
-                    else dc.DrawLine(complete[i - 1] && complete[i] ? pen : missing, from, to);
+                    dc.DrawLine(pen, from, to);
                 }
-                if (heights.Length == 1)
-                    dc.DrawLine(pen, new Point(x(points[0].Time), y(previous[0])),
-                        new Point(x(points[0].Time), y(cumulative[0])));
-                Array.Copy(cumulative, previous, points.Length);
+                Array.Copy(cumulative, previous, points.Count);
             }
         }
 
@@ -857,7 +904,7 @@ public sealed class LiveTrendView : Border
             FormattedText Label(string value, Typeface font, double size) => new(value, CultureInfo.CurrentUICulture,
                 FlowDirection.LeftToRight, font, size, AxisInk, dpi);
             double valueSize = Math.Clamp(radius * .45, 13, 20);
-            string rounded = Json.CompactAmount(team);
+            string rounded = Json.CompactAmount(team ?? point.ObservedTeam) + (point.ObservedTeam.HasValue ? "*" : "");
             var valueLabel = Label(rounded, strongText, valueSize);
             double valueWidth = radius * 2 - thickness - 6;
             if (valueLabel.Width > valueWidth) valueLabel = Label(rounded, strongText, valueSize * valueWidth / valueLabel.Width);

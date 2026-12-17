@@ -141,6 +141,58 @@ def _read_long_round_start_prefix(observer, sequence, batch, contract):
     return dict(batch, autochess_round_start_events=records, autochess_round_start_events_complete=True)
 
 
+def _same_battle_start_cursor(observer, lifetime, start):
+    ack = getattr(observer, '_acknowledged_sequence', None)
+    cursor = getattr(observer, '_committed_sequence', None)
+    return (type(cursor) is int and cursor == start and type(ack) is int and ack == start
+            and lifetime is not None and getattr(observer, '_cursor_lifetime', None) is lifetime
+            and not getattr(observer, '_ack_error', None))
+
+
+def _read_native_battle_start_prefix(observer, sequence, batch, contract, lifetime):
+    """Read only (previous terminal, current mark], retaining the process-wide event IDs."""
+    point = native_battle_start_boundary(batch)
+    if point is None or not isinstance(contract, NativePcProbeContract):
+        return batch
+    committed = getattr(observer, '_committed_sequence', None)
+    read_range = getattr(observer, 'read_round_start_range', None)
+    start = point['sequence']
+    prior_terminal = 'previous_terminal' in point
+    if (type(committed) is not int or committed != start or not callable(read_range)
+            or type(sequence) is not int or not start <= sequence <= start + _ROUND_START_PREFIX_LIMIT
+            or (prior_terminal and not _same_battle_start_cursor(observer, lifetime, start))):
+        return batch
+    if any(key in batch and (type(batch[key]) is not int or batch[key] != sequence)
+           for key in ('after', 'through')):
+        raise StreamGap('native battle-start baseline range changed')
+    records = []
+    for after in range(start, sequence, _ROUND_START_READ_SIZE):
+        through = min(sequence, after + _ROUND_START_READ_SIZE)
+        page = read_range(after, through)
+        if not isinstance(page, dict) or page.get('error') or page.get('stopped'):
+            raise StreamGap('native battle-start prefix is unavailable')
+        if page.get('retry'):
+            raise CaptureRetry('native battle-start prefix requires retry')
+        if (any(key in page and (type(page[key]) is not int or page[key] != value)
+                for key, value in (('after', after), ('through', through)))
+                or native_battle_start_boundary(page) != point
+                or any(not NativePcBinding._same(page.get(key), batch.get(key))
+                       for key in (*_ROUND_START_BINDING, 'native_session', 'source_build', 'damage_settlement_scope'))
+                or not isinstance(page.get('events'), list)
+                or len(page['events']) != through - after):
+            raise StreamGap('native battle-start prefix binding or range changed')
+        if prior_terminal and not _same_battle_start_cursor(observer, lifetime, start):
+            raise StreamGap('native battle-start cursor changed during prefix read')
+        records.extend(page['events'])
+    if prior_terminal:
+        batch = dict(batch, native_battle_start_acknowledged_sequence=start)
+    batch = dict(batch, native_battle_start_events=records,
+                 native_battle_start_read_after=start, native_battle_start_read_through=sequence,
+                 native_battle_start_committed_sequence=committed,
+                 native_battle_start_events_complete=True)
+    return batch
+
+
 def read_event_batch(observer, sequence, *, baseline=False):
     contract = contract_for(observer)
     if (contract.bounded_reads_required
@@ -150,39 +202,17 @@ def read_event_batch(observer, sequence, *, baseline=False):
     try:
         read_baseline = getattr(observer, 'read_baseline', None) if baseline else None
         if callable(read_baseline):
+            lifetime = getattr(observer, '_cursor_lifetime', None)
             batch = read_baseline(sequence)
             if not isinstance(batch, dict):
                 raise StreamGap('invalid event baseline response')
+            if any(isinstance(field, str) and field.startswith('native_battle_start_') for field in batch):
+                raise StreamGap('producer supplied host-only native battle-start evidence')
             if not (batch.get('error') or batch.get('stopped') or batch.get('retry')):
                 if batch.get('events') != []:
                     raise StreamGap('event baseline did not return an empty window')
                 batch = _read_long_round_start_prefix(observer, sequence, batch, contract)
-                point = native_battle_start_boundary(batch)
-                if point is not None and isinstance(contract, NativePcProbeContract):
-                    committed = getattr(observer, '_committed_sequence', None)
-                    read_range = getattr(observer, 'read_round_start_range', None)
-                    start = point['sequence']
-                    if (type(committed) is int and committed == start and callable(read_range)
-                            and type(sequence) is int and start <= sequence <= start + _ROUND_START_PREFIX_LIMIT):
-                        records = []
-                        for after in range(start, sequence, _ROUND_START_READ_SIZE):
-                            through = min(sequence, after + _ROUND_START_READ_SIZE)
-                            page = read_range(after, through)
-                            if not isinstance(page, dict) or page.get('error') or page.get('stopped'):
-                                raise StreamGap('native battle-start prefix is unavailable')
-                            if page.get('retry'):
-                                raise CaptureRetry('native battle-start prefix requires retry')
-                            if (native_battle_start_boundary(page) != point
-                                    or any(not NativePcBinding._same(page.get(key), batch.get(key))
-                                           for key in (*_ROUND_START_BINDING, 'native_session', 'source_build', 'damage_settlement_scope'))
-                                    or not isinstance(page.get('events'), list)
-                                    or len(page['events']) != through - after):
-                                raise StreamGap('native battle-start prefix binding or range changed')
-                            records.extend(page['events'])
-                        batch = dict(batch, native_battle_start_events=records,
-                                     native_battle_start_read_after=start, native_battle_start_read_through=sequence,
-                                     native_battle_start_committed_sequence=start,
-                                     native_battle_start_events_complete=True)
+                batch = _read_native_battle_start_prefix(observer, sequence, batch, contract, lifetime)
         elif hasattr(observer, 'read_through'):
             batch = observer.read_through(sequence)
         else:

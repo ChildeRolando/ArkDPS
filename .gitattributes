@@ -11,6 +11,8 @@ assets/licenses/*.txt -text
 
 # The game asset manifest and its JSON inputs are hashed as shipped.
 assets/game-assets*.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+assets/catalogs/*.json -text
+assets/updated_portraits/**/manifest.json -text
 assets/portraits/manifest.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 assets/enemy_portraits/manifest.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 assets/trap_portraits/manifest.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

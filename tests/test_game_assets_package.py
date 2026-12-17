@@ -1362,7 +1362,18 @@ def test_default_full_package_reports_existing_missing_names_and_portraits(tmp_p
     bundle, output = build_owned_package(tmp_path, monkeypatch, None, ROOT)
     receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
     assert receipt['selection'] == 'bundled' and receipt['status'] == 'degraded'
-    assert receipt['version'] == '9e4ea0abcfc68e10d7a5dc0deb254ca766c68c18628487a527ef869e335d610a'
+    manifest = game_assets.MANIFESTS[0]
+    assert receipt['version'] == sha256((ROOT / manifest).read_bytes()).hexdigest()
+    library = game_assets.read_snapshot(bundle / 'collector', manifest)
+    operators = {
+        'char_002_amiya': '阿米娅', 'char_1001_amiya2': '阿米娅（近卫）',
+        'char_1037_amiya3': '阿米娅（医疗）', 'char_4152_morphs': '莫菲丝',
+        'char_4240_roland': '罗兰', 'char_4241_renatu': '初旬',
+    }
+    for native_id, name in operators.items():
+        unit = library.resolve_unit(native_id)
+        assert unit.name == name and unit.portrait_known
+    assert len({library.portrait_location(key) for key in operators}) == len(operators)
     missing = [warning for warning in receipt['warnings'] if warning['code'].startswith('missing_')]
     assert Counter(w['code'] for w in missing) == {'missing_portrait': 433, 'missing_name': 171}
     assert len({(w['code'], w['category'], w['id'], w['reason'], w['fallback']) for w in missing}) == 604

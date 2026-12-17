@@ -73,9 +73,9 @@ internal static class GameFpsSidebarTests
 
             view.SideRoot.Visibility = Visibility.Visible;
             view.ContentRoot.Visibility = Visibility.Collapsed;
-            void ArrangeSide()
+            void ArrangeSide(double width = 320)
             {
-                var area = new Size(320, 270);
+                var area = new Size(width, 270);
                 view.SideRoot.Measure(area);
                 view.SideRoot.Arrange(new Rect(area));
                 view.SideRoot.UpdateLayout();
@@ -89,6 +89,21 @@ internal static class GameFpsSidebarTests
             foreach (string theme in new[] { "lone-trail", "lone-trail-modern", "people", "babel" })
             {
                 Theme.Apply(theme);
+                view.SideFeedbackButton.Visibility = Visibility.Visible;
+                foreach (double width in new[] { 280d, 320d })
+                {
+                    ArrangeSide(width);
+                    double X(FrameworkElement control) => control.TranslatePoint(new Point(), view.SideStatusBar).X;
+                    var feedback = view.SideFeedbackButton;
+                    var status = view.SideDataStatus;
+                    var fps = view.SideGameFpsStatus;
+                    var control = view.SideEventCaptureButton;
+                    Check(feedback.ActualWidth >= 28 && X(feedback) + feedback.ActualWidth <= X(status)
+                        && status.ActualWidth >= 48 && X(status) + status.ActualWidth <= X(fps)
+                        && X(fps) + fps.ActualWidth <= X(control) && X(control) + control.ActualWidth <= width
+                        && !view.SideToolbar.IsAncestorOf(feedback),
+                        $"{theme} independent feedback fits beside status and FPS at {width}");
+                }
                 foreach (bool recording in new[] { false, true })
                 {
                     action.Invoke(view, new object[] { recording, true });

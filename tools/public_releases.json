@@ -2,6 +2,43 @@
   "schema_version": 1,
   "releases": [
     {
+      "version": "1.0.0-rc.64",
+      "tag": "v1.0.0-rc.64",
+      "head": "c8708c8074eee7debbc58fb68d34d6fcc25650b3",
+      "release_id": 483574060,
+      "status": "published",
+      "published_at": "2026-12-15T16:57:58Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.64"
+    },
+    {
+      "version": "1.0.0-rc.63",
+      "tag": "v1.0.0-rc.63",
+      "head": "20cc58f671252b9913b2cc922fa0f0c957180da3",
+      "release_id": 482314059,
+      "status": "published",
+      "published_at": "2026-12-14T21:21:55Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.63"
+    },
+    {
+      "version": "1.0.0-rc.62",
+      "tag": "v1.0.0-rc.62",
+      "head": "dd65f3cf5fcb90e08fe737f6cc50d321e18b2e07",
+      "release_id": 482201090,
+      "status": "withdrawn",
+      "withdrawal_evidence": "https://github.com/ChildeRolando/ArkDPS/blob/dd087231b54d0a050e093076c356789b2cb7734e/docs/windows-release.md#L100",
+      "published_at": "2026-12-14T19:45:26Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.62"
+    },
+    {
+      "version": "1.0.0-rc.61",
+      "tag": "v1.0.0-rc.61",
+      "head": "1d3a5fc270e5f68c764e3ec32910a26db6a70647",
+      "release_id": 481123732,
+      "status": "published",
+      "published_at": "2026-12-14T04:53:09Z",
+      "evidence": "https://github.com/ChildeRolando/ArkDPS/releases/tag/v1.0.0-rc.61"
+    },
+    {
       "version": "1.0.0-rc.60",
       "tag": "v1.0.0-rc.60",
       "head": "117afdcd2b6acb3797940c858c807168f00e2ac8",

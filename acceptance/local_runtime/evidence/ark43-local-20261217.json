@@ -1,0 +1,154 @@
+{
+  "series": "168dc1c0-fcd4-4389-be8e-16ecad63b68d",
+  "scope": "retained_local_client_service",
+  "actual_client_executions": 0,
+  "client": "CN PC 2.8.01",
+  "service_commit": "7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62",
+  "resource_sha256": "7a5a871211f06f0e5372b895d0a8780c383ff518f4b495676466c174a2a00a23",
+  "client_files_sha256": "7d69fa453efaa850b1a7c4d9fbce735e672ecac60b1743cf361ffe620427b932",
+  "scenario_sha256": "785559d549fb0a8afc3fdff427fd0bbc47c8dd97ae4bd4b627095655ed7bf3e7",
+  "candidate": "17594bacd12d8f6dc7acd282050dc0f484f42e43",
+  "evidence": [
+    {
+      "run_id": "b25769c1-d0c5-4d54-987c-354e304231fe",
+      "pid": 31012,
+      "birth": 134417589068011970,
+      "exit": 134417590177129696,
+      "receipt_sha256": {
+        "plan.json": "4059a210a9513cc9eb38a7981279df20718ad8fc50e07cc9e587bf97b20e5505",
+        "private/host-bootstrap.json": "bdd4d8ac087755ff7e88ee07387c3c66a40f013ee6c44863913d21cffd538d94",
+        "sdk-route-summary.json": "da9e49d7271e2e5721ab95501c52781b4e9c31f079d1838b3c6a792393a79c7d",
+        "coexistence-result.json": "7f7210115409a4627962ca093d464f4c6c5d1c4d82209faf0b7c2459cd0dab9f",
+        "private/coexistence-business-ready.json": "e93d560a76cdc9fa9e17508d0f2348d09422a6f7ae13408f3cf982dfb3201497"
+      },
+      "service_sha256": {
+        "frozen-test.json": "0ce80f16f4123ce3ef876d15fc35bd8e15095176d36981c731afefcd663f335c",
+        "service-receipt.json": "9b3e781e3894cd72a8b2d04053a058363bcd825a348125eaa53326980ad4791b",
+        "first-hop-access.log": "8ca803015c15d496656100d6e71446534338c7f74e2a275eac4980501ea511ca"
+      },
+      "login_chain_s": [
+        1797285330,
+        1797285330,
+        1797285335,
+        1797285336
+      ],
+      "lobby_ms": 32246,
+      "rounds": [
+        {
+          "battle_id": "15a665b6dcf544d09277f9ad4ab5a7b7:1",
+          "last_frame": 781,
+          "home_sync_s": 1797285376
+        },
+        {
+          "battle_id": "15a665b6dcf544d09277f9ad4ab5a7b7:2",
+          "last_frame": 798,
+          "home_sync_s": 1797285413
+        }
+      ],
+      "service_exit": {
+        "database": 0,
+        "service": 1
+      },
+      "listeners_released": true,
+      "root_exit": "0x00000000",
+      "sdk_exit": "0xC0000005",
+      "exit_class": "late_sdk_only",
+      "original_runtime_ready": false
+    },
+    {
+      "run_id": "48f80def-f91a-414c-94cb-1e862efac19b",
+      "pid": 32516,
+      "birth": 134417590788948464,
+      "exit": 134417591884252531,
+      "receipt_sha256": {
+        "plan.json": "3075a40c99e2ae477eb3dece7b3c4339ab53e3345bb19f5fdd00130ec55bc597",
+        "private/host-bootstrap.json": "ee959235552159f09ef4bdf8d655bdba43220a30538501f3af2ea1d36280bb4f",
+        "sdk-route-summary.json": "cce67fdb15a85e17e1e548f6600bbb9f586af4c5c3cfd389fa2ea8080bf07a67",
+        "coexistence-result.json": "ebbe6b94110cb7187f90e620986657992c4bc686aeb6afb6a8e08fc6baa65b96",
+        "private/coexistence-business-ready.json": "62eb8f00e9e96ef37411f27080ca20b1275e65e3e54c74e1b3d3a627a2b89701"
+      },
+      "service_sha256": {
+        "frozen-test.json": "e276500ada2ddebbe8968a0d351eaaa02c043360e5033e939f59b531017cbfde",
+        "service-receipt.json": "e62f7ccc6f48f733e2ba3e8023703d307ae97f48fd26d85fbc4c4cffdd9986b1",
+        "first-hop-access.log": "eab707e308e16f6f9a5efbdd4a3accdc51916bc7090ed9b7c0f503b40913ea78"
+      },
+      "login_chain_s": [
+        1797285502,
+        1797285502,
+        1797285507,
+        1797285507
+      ],
+      "lobby_ms": 31129,
+      "rounds": [
+        {
+          "battle_id": "101886c1730f457f94654c4a831b899b:1",
+          "last_frame": 784,
+          "home_sync_s": 1797285548
+        },
+        {
+          "battle_id": "101886c1730f457f94654c4a831b899b:2",
+          "last_frame": 784,
+          "home_sync_s": 1797285584
+        }
+      ],
+      "service_exit": {
+        "database": 0,
+        "service": 1
+      },
+      "listeners_released": true,
+      "root_exit": "0x00000000",
+      "sdk_exit": "0xC0000005",
+      "exit_class": "late_sdk_only",
+      "original_runtime_ready": false
+    },
+    {
+      "run_id": "de3ab1de-0708-4928-86ef-a64716efe1fa",
+      "pid": 29408,
+      "birth": 134417592471619791,
+      "exit": 134417593564604654,
+      "receipt_sha256": {
+        "plan.json": "6aa54f2078a362352cf5f67881b3f20487051eb6651795a6e42852db4f58f235",
+        "private/host-bootstrap.json": "3c5290299d243170fb7cea79727dca31f9ad8c6f0ae1bf3e61d770d2917031c5",
+        "sdk-route-summary.json": "6b397e0097f1caa04563340346967fdbffc3c8ba7843921d8996e4c5610754b3",
+        "coexistence-result.json": "5fd6f7f786363719a9f32663aaeacd37f2041dad2c8e787891816f2476f68c06",
+        "private/coexistence-business-ready.json": "2511112e3c3b02c11d8c3d356f5865fc2cff9f7e619641e1542de7b8ff7f92ac"
+      },
+      "service_sha256": {
+        "frozen-test.json": "54292b9b220178bd9936588a7ef0ccdd38ad79f25c2fb9ddf44eff2caaf2e582",
+        "service-receipt.json": "cea36c2c27d2f49d6b88d6eacac712444b5f6fc90fd3573a53732aca7dc73836",
+        "first-hop-access.log": "345f4e368e92f20e626310537637b2eb3af50cf3bdede2df6013de9d0fa38567"
+      },
+      "login_chain_s": [
+        1797285670,
+        1797285670,
+        1797285674,
+        1797285675
+      ],
+      "lobby_ms": 30858,
+      "rounds": [
+        {
+          "battle_id": "8b5d39a5c0f34125a06424ff7340b8a7:1",
+          "last_frame": 785,
+          "home_sync_s": 1797285715
+        },
+        {
+          "battle_id": "8b5d39a5c0f34125a06424ff7340b8a7:2",
+          "last_frame": 800,
+          "home_sync_s": 1797285752
+        }
+      ],
+      "service_exit": {
+        "database": 0,
+        "service": 1
+      },
+      "listeners_released": true,
+      "root_exit": "0x00000000",
+      "sdk_exit": "0xC0000005",
+      "exit_class": "late_sdk_only",
+      "original_runtime_ready": false
+    }
+  ],
+  "ending": "sandbox_leave",
+  "normal_terminal_pass": false,
+  "network_isolation": "unverified"
+}

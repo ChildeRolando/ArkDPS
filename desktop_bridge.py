@@ -47,8 +47,9 @@ from log_context import LogContext
 from metrics import observation_age, TimingWindow, timing_batch
 from native_pc.event_source import PcEventSource, PcEventSourceCleanupError
 from panel_model import (Category, EventAvailability, PanelConfig, Ranking, RateBasis, detail_rates,
-                         live_damage_rates, panel_statistics, render_panel, rows_from_statistics,
-                         settled_boss_damage_rates, team_status, format_compact)
+                         live_damage_rates, observed_live_damage_rate, observed_live_damage_total,
+                         panel_statistics, render_panel,
+                         rows_from_statistics, settled_boss_damage_rates, team_status, format_compact)
 import stage_names
 from game_assets import current as game_assets, display_enemies, display_statistics
 from snapshot_adapter import FrameMismatch
@@ -1535,12 +1536,21 @@ class DesktopState:
             for operator in operators:
                 operator['recent_dps'] = None
 
+        events_current = sample.get('event_status') in (None, 'ready', 'recording', 'finished')
+        observed, all_rates_observed = None, False
+        if not character_counters and not terminal and team_recent is None:
+            observed, all_rates_observed = observed_live_damage_rate(
+                statistics, operators, game_time, events_current=events_current)
+
         segment = previous['segment'] if same_battle else 0
         peak = previous['observed_peak_dps'] if same_battle else None
         if same_battle:
+            # A new deployment can shorten the window. A current hit ledger
+            # can also keep the trace continuous when a counter is unavailable.
+            had_rate = previous['team_recent_dps'] is not None or 'observed_team_recent_dps' in previous
             lost_coverage = (
-                previous['team_total_damage'] is not None and team_total is None
-                or previous['team_recent_dps'] is not None and team_recent is None and not terminal
+                previous['team_total_damage'] is not None and team_total is None and not all_rates_observed
+                or had_rate and team_recent is None and observed is None and not terminal
             )
             if self.analysis_interrupted or lost_coverage:
                 segment += 1
@@ -1554,25 +1564,22 @@ class DesktopState:
             observed_peak_dps=peak, team_total_damage=team_total, operators=operators)
         if scope_label:
             self.live_analysis['scope_label'] = scope_label
-        rows = statistics.get('rows') or {}
-        if not character_counters and any('partial_damage' in row for row in rows.values()):
-            known_damage = [row['damage'] for row in rows.values()
-                            if row.get('counter_snapshot_complete') and type(row.get('damage')) in (int, float)
-                            and math.isfinite(row['damage']) and row['damage'] >= 0]
-            known_rates = [row['recent_dps'] for row in operators if row['recent_dps'] is not None]
-            if team_total is None and known_damage:
-                observed_total = sum(known_damage)
+        if observed is not None:
+            self.live_analysis['observed_team_recent_dps'] = observed
+        # A partial peak is a display fallback only. Never seed the full-team
+        # maximum with a short window, even when its rate is higher.
+        if peak is None and not character_counters:
+            partial_peak = previous.get('partial_peak_dps') if same_battle else None
+            if observed is not None:
+                partial_peak = observed if partial_peak is None else max(partial_peak, observed)
+            if partial_peak is not None:
+                self.live_analysis['partial_peak_dps'] = partial_peak
+        if team_total is None and not character_counters:
+            observed_total = observed_live_damage_total(analysis_rows)
+            if observed_total is not None:
                 self.live_analysis['observed_team_total_damage'] = observed_total
-                if game_time > 0:
-                    self.live_analysis['observed_team_average_dps'] = observed_total / game_time
-            if team_recent is None and not terminal and known_rates:
-                windows = {tuple(rows[row['owner_id']].get('recent_damage_window') or
-                                 (rows[row['owner_id']].get('settled_damage') or {}).get(
-                                     'observed_recent_damage_window')) for row in operators
-                           if row['recent_dps'] is not None}
-                if len(windows) == 1:
-                    self.live_analysis['observed_team_recent_dps'] = sum(known_rates)
-        boss_coverage = sample.get('event_status') in (None, 'ready', 'recording', 'finished')
+                if game_time > 0 and math.isfinite(observed_average := observed_total / game_time):
+                    self.live_analysis['observed_team_average_dps'] = observed_average
         for effective, state_field in ((False, 'boss_live_analysis'), (True, 'boss_effective_live_analysis')):
             config = PanelConfig(boss_only=True, effective_only=effective)
             boss_statistics, boss_rows, _ = self._scope_rows(config, statistics, context=self._materialized_views)
@@ -1580,7 +1587,7 @@ class DesktopState:
             if boss_statistics['boss_damage_available'] or previous_boss is not None:
                 setattr(self, state_field, self.boss_trend_point(
                     boss_statistics, battle_id, game_time, previous_boss,
-                    terminal=terminal, covered=boss_coverage, effective=effective, prepared_rows=boss_rows))
+                    terminal=terminal, covered=events_current, effective=effective, prepared_rows=boss_rows))
         self.analysis_interrupted = False
 
     def boss_trend_point(self, statistics, battle_id, game_time, previous, *,

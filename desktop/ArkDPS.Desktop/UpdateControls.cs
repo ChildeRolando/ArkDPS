@@ -49,9 +49,12 @@ public partial class MainWindow
             SwitchUpdateButton.IsEnabled = false;
             UpdateCheckStatus.Text = "正在检查更新…";
         }
+        Task<ReleaseDiscovery>? check = null;
         try
         {
-            var discovery = await updates.Check(version);
+            check = updates.Check(version);
+            var discovery = await check;
+            experience?.UpdateCheck(check, true, discovery.Releases.Count != 0);
             if (quitting || closingRequested || startingUpdate) return;
             publicUpdateReleases = discovery.PublicReleases;
             if (availableUpdate is { } current && !discovery.Contains(current))
@@ -71,6 +74,7 @@ public partial class MainWindow
         }
         catch (Exception error) when (PortableUpdateHost.IsUpdateError(error))
         {
+            if (check != null) experience?.UpdateCheck(check, false, false);
             if (manual && !quitting) UpdateCheckStatus.Text = "暂时无法检查更新";
         }
         finally
@@ -182,6 +186,7 @@ public partial class MainWindow
             cancellation.Token.ThrowIfCancellationRequested();
             if (closingRequested || quitting || !ReferenceEquals(target, availableUpdate)) return;
             stagedUpdate = staged;
+            experience?.Stage(staged.Preparation);
             UsePackageNotes(staged.Notes);
             UpdateStatus.Text = $"v{target.Version} 已就绪";
             UpdateAction.Content = "重启并更新";
@@ -191,11 +196,13 @@ public partial class MainWindow
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
+            experience?.Stage("stage_cancelled");
             if (ReferenceEquals(target, availableUpdate) && !closingRequested && !quitting)
                 AllowUpdateRetry("已取消本次下载");
         }
         catch (UpdateAssetConflictException error)
         {
+            experience?.Stage("stage_failed");
             host.Log(error);
             if (App.UpdateVerification != null) throw;
             if (ReferenceEquals(target, availableUpdate))
@@ -206,6 +213,7 @@ public partial class MainWindow
         }
         catch (UpdateRequiresManualDownloadException error)
         {
+            experience?.Stage("stage_manual");
             host.Log(error);
             if (!ReferenceEquals(target, availableUpdate)) return;
             UpdateStatus.Text = $"v{target.Version} 需要从发布页手动更新。";
@@ -214,6 +222,7 @@ public partial class MainWindow
         }
         catch (Exception error) when (PortableUpdateHost.IsUpdateError(error))
         {
+            experience?.Stage("stage_failed");
             host.Log(error);
             if (!ReferenceEquals(target, availableUpdate)) return;
             refreshCandidate = error is System.Net.Http.HttpRequestException

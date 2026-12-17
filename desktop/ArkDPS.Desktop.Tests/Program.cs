@@ -70,6 +70,32 @@ internal static class Program
         System.Reflection.Assembly.SetEntryAssembly(null);
         System.Windows.Application.ResourceAssembly = typeof(App).Assembly;
         BindPortraitFixture();
+        if (args is ["--experience-journals", var journals])
+        {
+            ExperienceTests.Integration(journals).GetAwaiter().GetResult();
+            return;
+        }
+        if (args is ["--experience-loopback", var port, var folder])
+        {
+            ExperienceTests.Integration(folder, int.Parse(port)).GetAwaiter().GetResult();
+            return;
+        }
+        if (args is ["--experience"])
+        {
+            ExperienceTests.Run();
+            GameFpsSidebarTests.Run();
+            return;
+        }
+        if (args is ["--refresh-budget"])
+        {
+            RefreshBudgetTests.Run();
+            return;
+        }
+        if (args is ["--live-trend"])
+        {
+            LiveTrendTests.Run();
+            return;
+        }
         if (args is ["--onboarding"])
         {
             OnboardingTests.Run();
@@ -107,6 +133,18 @@ internal static class Program
         timings.Enabled=false;
         timingReads=0;
         Check("disabled timer stops reading clock again",timings.Begin()==0 && timingReads==0);
+        if (args is ["--update-staging"])
+        {
+            var scratch = Directory.CreateTempSubdirectory("ArkDPS-stage-");
+            try
+            {
+                MainWindow.VerifyUpdateStaging(scratch.FullName, new ReleaseVersion(1, 0, 0, 0))
+                    .GetAwaiter().GetResult();
+                Console.WriteLine("PASS_UPDATE_STAGING");
+            }
+            finally { scratch.Delete(true); }
+            return;
+        }
         if (args is ["--release-notes"])
         {
             ReleaseNotesTests.Run();
@@ -209,6 +247,7 @@ internal static class Program
         ConnectionDetectionTests.Run();
         HudStatusNoticeTests.Run();
         ScreenshotCategoryTests.Run();
+        LiveTrendTests.Run();
         HistorySourceLabelTests.Run();
         MetricCoverageTests.Run();
         InspectorReadingTests.Run();
@@ -222,6 +261,7 @@ internal static class Program
         GameFpsSidebarTests.Run();
         EventCapturePauseTests.Run();
         RefreshBudgetTests.Run();
+        ExperienceTests.Run();
         DesktopLogTests.Run();
         BridgeStartupTests.Run();
         ReleaseNotesTests.Run();

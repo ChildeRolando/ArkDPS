@@ -262,3 +262,24 @@ def test_later_large_global_sequence_uses_a_relative_bounded_paged_prefix(produc
         assert prefix==records
     assert observer.calls==[('baseline',start+2050),('prefix',start,start+2048),('prefix',start+2048,start+2050)]
     assert observer._committed_sequence==start
+
+
+
+def test_atomic_transition_is_not_the_sk5_previous_terminal(producer):
+    from acceptance.local_runtime import sk5_data_audit as audit
+
+    report = producer['valid']['second']
+    sample, batch, mark, _, _ = envelope(report, 2)
+    observer = Observer()
+    observer._committed_sequence = 2
+    observer.configure(batch, report['events'])
+    drain = read_event_batch(observer, mark['sequence'], baseline=True)
+    point, records = verified_native_battle_start(sample, drain, mark)
+    assert len(records) == 2 and point['acknowledged_sequence'] == 2
+    assert 'previous_terminal' not in point
+    drain.update(after=mark['sequence'], through=mark['sequence'])
+    entry = dict(kind='sample', sample=sample, events=dict(drain=drain, after=mark))
+    metadata = dict(terminal_ack_status='confirmed', terminal_pending=False)
+    with pytest.raises(audit.Refused, match='missing_previous_terminal'):
+        audit.bound_prefix(entry, sample['native_session'], 2, ({}, metadata, 'prior'), mark['sequence'])
+    assert observer._committed_sequence == 2

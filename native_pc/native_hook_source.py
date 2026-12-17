@@ -275,6 +275,13 @@ def validate_native_hook_payload(binary, *, source_dir, license_dir=None, build_
     The portable reader additionally binds every read to release.files. The
     legacy development layout may omit redistribution pins/licenses only.
     """
+    return _verify_payload_files(binary, source_dir=source_dir, license_dir=license_dir,
+        build_manifest_path=build_manifest_path, require_distribution_pins=require_distribution_pins,
+        read_file=read_file, source_names=RUNTIME_SOURCES)
+
+
+def _verify_payload_files(binary, *, source_dir, license_dir, build_manifest_path=None,
+                          require_distribution_pins=True, read_file=None, source_names):
     binary, source_dir = Path(binary), Path(source_dir)
     manifest_path = Path(build_manifest_path) if build_manifest_path else binary.with_suffix('.build.json')
 
@@ -294,10 +301,10 @@ def validate_native_hook_payload(binary, *, source_dir, license_dir=None, build_
         sources = manifest.get('sources')
         if (manifest.get('provider') != PROVIDER or type(manifest.get('protocol')) is not int
                 or manifest['protocol'] != PROTOCOL or not isinstance(sources, dict)
-                or set(sources) != set(RUNTIME_SOURCES)
+                or not source_names or set(sources) != set(source_names)
                 or any(not isinstance(sources[name], str) or _SHA256.fullmatch(sources[name]) is None
                        or sha256(read(source_dir / name)).hexdigest() != sources[name]
-                       for name in RUNTIME_SOURCES)):
+                       for name in source_names)):
             raise RuntimeError('ArkPie 实时组件源码与构建清单不一致，请重新构建。')
         if require_distribution_pins:
             if (manifest.get('dependencies') != list(NATIVE_HOOK_DEPENDENCIES)
@@ -320,6 +327,11 @@ def _portable_native_hook_binary(root, *, _read_capture=None):
     or an adversary-proof trust root. No file from a developer runtime is used.
     This gate also runs when Python is invoked without the WPF entrypoint.
     """
+    return _verify_portable_files(root, _read_capture=_read_capture, archived=None)
+
+
+def _verify_portable_files(root, *, _read_capture=None, archived):
+    """Pure inventory check. Loading always uses the current source set above."""
     root = root.resolve()
     package = root.parent
     try:
@@ -327,6 +339,12 @@ def _portable_native_hook_binary(root, *, _read_capture=None):
             raise ValueError('fixed collector directory required')
         release_bytes = _portable_bytes(package, 'metadata/release.json', limit=16 * 1024 * 1024)
         release = _portable_json(release_bytes)
+        source_names = RUNTIME_SOURCES
+        if archived is not None:
+            release_digest, build_digest, source_names = archived
+            if (_read_capture is not None or sha256(release_bytes).hexdigest() != release_digest
+                    or release.get('files', {}).get(NATIVE_HOOK_BUILD_MANIFEST_PATH) != build_digest):
+                raise ValueError('pinned archive inventory changed')
         if _read_capture is not None:
             _capture_material_bytes(_read_capture, package / 'metadata/release.json', release_bytes)
         if (type(release.get('format')) is not int or release['format'] != 2
@@ -390,7 +408,7 @@ def _portable_native_hook_binary(root, *, _read_capture=None):
             if (not isinstance(component.get(field), str) or _SHA256.fullmatch(component[field]) is None
                     or component[field] != files.get(name)):
                 raise ValueError('component hash differs from release inventory')
-        build = validate_native_hook_payload(package / NATIVE_HOOK_PACKAGE_PATH,
+        build = _verify_payload_files(package / NATIVE_HOOK_PACKAGE_PATH, source_names=source_names,
             source_dir=package / 'collector/native_pc/native_event_runtime', license_dir=package / 'licenses',
             read_file=lambda path: verified(path.relative_to(package).as_posix()))
         if build['sha256'] != component['sha256']:
@@ -1917,6 +1935,10 @@ class NativeHookEventProbe:
             verify_page(right, middle, through)
             if not NativePcBinding._same(left['native_publication'], right['native_publication']):
                 raise StreamGap('ArkPie 事件分页改变了发布凭证')
+            # A terminal read may end in a separate terminal-only envelope.
+            # Both halves of an ordinary read must describe one identical origin.
+            if kind == 'read' and not NativePcBinding._same(left.get('initial_boundary'), right.get('initial_boundary')):
+                raise StreamGap('ArkPie 事件分页改变了开场边界')
             for field in ('native_frame', 'native_fixed_time', 'native_generation',
                           'native_process_pid', 'native_identity', 'native_stage_id',
                           'native_autochess_context', 'damage_settlement_scope'):
