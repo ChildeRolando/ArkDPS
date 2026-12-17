@@ -1,0 +1,256 @@
+"""External client for an installed local range, using only its public commands.
+
+Use a trusted, explicitly selected controller directory and an already authorized
+offline test window. This client never requests elevation, selects a collector,
+changes product configuration, restarts a failed job or supplies a product verdict.
+"""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+from uuid import UUID, uuid4
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def unique(items):
+    data = dict(items)
+    require(len(data) == len(items), "duplicate_key")
+    return data
+
+
+def decode(data):
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def read(path):
+    require(path.resolve(strict=True) == path and path.is_file(), "unexpected_file")
+    return decode(path.read_bytes())
+
+
+def sha(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def controller_error(log):
+    """Accept only the controller's final structured reason, never arbitrary log text."""
+    with log.open("rb") as stream:
+        stream.seek(max(0, log.stat().st_size - 2048))
+        lines = stream.read().splitlines()
+    if not lines:
+        return None
+    try:
+        last = decode(lines[-1])
+    except ValueError:
+        return None
+    if (type(last) is not dict or last.get("schema") != "arkdps.scene-batch-error/1"
+            or last.get("retry") is not False):
+        return None
+    code = last.get("error")
+    if type(code) is str and code.isascii() and code.isidentifier() and len(code) <= 100:
+        return code
+    return None
+
+
+def write(path, value):
+    """Publish only complete JSON, leaving an existing receipt untouched."""
+    raw = (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf8")
+    pending = path.with_name("." + uuid4().hex + ".partial")
+    stream = pending.open("xb")
+    try:
+        with stream:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(pending, path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+class Session:
+    """One fresh batch, with one directory and one independent result per slot."""
+
+    def __init__(self, controller, output):
+        self.root = Path(controller).resolve(strict=True)
+        self.output = Path(output).resolve()
+        self.batch = self.output / "batch"
+        self.index = self.output / "index.json"
+        self.report = self.output / "outcome.json"
+        for name in ("scene_batch", "series_index", "scene_follow", "scene_series"):
+            require((self.root / "integration" / f"{name}.py").is_file(), "range_not_installed")
+
+    def command(self, module, *args):
+        return [sys.executable, "-B", "-X", "utf8", "-m", "integration." + module, *map(str, args)]
+
+    def checked(self, module, *args, timeout=120):
+        try:
+            return subprocess.run(
+                self.command(module, *args), cwd=self.root, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, check=True, timeout=timeout,
+            ).stdout
+        except subprocess.CalledProcessError as exc:
+            if module != "scene_follow" or not exc.stdout:
+                raise
+            try:
+                error = decode(exc.stdout)
+            except ValueError:
+                raise exc from None
+            if (type(error) is dict and error.get("retry") is False
+                    and type(error.get("error")) is str and error["error"]):
+                raise ValueError(error["error"]) from exc
+            raise
+
+    def execute(self, scene, client, count=1, *, fault=None):
+        """Block until the controller closes. Other processes can watch and grant start."""
+        require(type(count) is int and 1 <= count <= 30, "invalid_count")
+        require(isinstance(client, str) and client and not client.startswith("-"), "client_required")
+        scene = Path(scene).resolve(strict=True)
+        fault = Path(fault).resolve(strict=True) if fault is not None else None
+        self.output.mkdir()
+        args = ["run", self.batch, scene, "--count", count, "--client", client]
+        if fault is not None:
+            args += ["--fault", fault]
+        log = self.output / "execution.log"
+        result = dict(schema="arkdps.external-run/1", client=client, requested=count, retry=False,
+                      scene_sha256=sha(scene), fault_sha256=sha(fault) if fault else None,
+                      state="launch_failed", product_validation="not_run")
+        try:
+            # The controller owns lifetime limits and the only client lock. Never terminate
+            # an active controller because a subscriber has reached its wait deadline.
+            with log.open("xb") as stream:
+                finished = subprocess.run(
+                    self.command("scene_batch", *args), cwd=self.root,
+                    stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT, check=False,
+                )
+            result.update(exit_code=finished.returncode, log_sha256=sha(log), state="no_closed_batch")
+            if finished.returncode:
+                reason = controller_error(log)
+                if reason:
+                    result.update(error=reason)
+            if (self.batch / "batch.json").is_file():
+                result["state"] = "export_failed"
+                request = read(self.batch / "batch-input.json")
+                require(request["count"] == count and request["client"] == client
+                        and request["scene"] == read(scene)
+                        and request["fault"] == (read(fault) if fault else None)
+                        and result["scene_sha256"] == sha(scene)
+                        and result["fault_sha256"] == (sha(fault) if fault else None),
+                        "changed_request")
+                export = self.checked("series_index", self.batch, "--export", self.index)
+                pin = export.decode("utf8").split()[0]
+                result["index_sha256"] = pin
+                summary = self.verify(pin)
+                require(summary["batch"] == request["batch"], "wrong_export")
+                result.update(summary)
+                if finished.returncode and result["state"] == "completed":
+                    result["state"] = "controller_failed"
+        finally:
+            write(self.report, result)
+        return result
+
+    def verify(self, expected_sha256):
+        """Compare an existing index with both a saved digest and local originals."""
+        require(sha(self.index) == expected_sha256, "changed_index")
+        raw = self.checked("series_index", self.batch, "--verify", self.index)
+        require(raw.decode("utf8").split()[0] == expected_sha256, "different_export")
+        data = read(self.index)
+        partial = data["schema"] == "arkdps.scene-series-partial/1"
+        if not partial:
+            self.checked("scene_series", self.index, "--sha256", expected_sha256)
+        require(sha(self.index) == expected_sha256 and data["product_validation"] == "not_run",
+                "different_export")
+        return dict(batch=data["batch"], counts=data["counts"], first_failure=data["first_failure"],
+                    state="interrupted" if partial else "completed",
+                    index_sha256=expected_sha256, product_validation="not_run")
+
+    def wait_batch(self, timeout=60):
+        require(0 < timeout <= 1800, "invalid_wait")
+        expiry = time.monotonic() + timeout
+        request = self.batch / "batch-input.json"
+        while not request.is_file():
+            require(not self.report.exists(), "batch_unavailable")
+            require(time.monotonic() < expiry, "batch_wait_timeout")
+            time.sleep(0.2)
+        identity = read(request)["batch"]
+        require(isinstance(identity, str) and str(UUID(identity)) == identity, "invalid_batch")
+        return identity
+
+    def slot(self, batch, number):
+        request = read(self.batch / "batch-input.json")
+        require(request["batch"] == batch and type(number) is int
+                and 1 <= number <= len(request["cases"]), "unknown_slot")
+        return self.batch / f"run-{number:03}"
+
+    def follow(self, batch, number, *, after=0, timeout=600):
+        """Yield the original file events, including failed followed by reclaimed."""
+        slot = self.slot(batch, number)
+        cmd = self.command("scene_follow", "follow", slot, "--batch", batch,
+                           "--after", after, "--timeout", timeout)
+        with subprocess.Popen(cmd, cwd=self.root, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL) as watcher:
+            try:
+                for line in watcher.stdout:
+                    event = decode(line)
+                    require("state" in event, event.get("error", "invalid_event"))
+                    yield event
+                require(watcher.wait(timeout=10) == 0, "subscription_failed")
+            finally:
+                # Only this private read-only subscription process. The batch keeps running.
+                if watcher.poll() is None:
+                    watcher.terminate()
+                    watcher.wait(timeout=10)
+
+    def status(self, batch, number):
+        slot = self.slot(batch, number)
+        return decode(self.checked("scene_follow", "status", slot, "--batch", batch))["events"]
+
+    def start(self, batch, number, ready, *, without_recorder=False):
+        """Send a single request for a specific external readiness event, never retry."""
+        slot = self.slot(batch, number)
+        require(type(without_recorder) is bool, "invalid_recorder_mode")
+        require(ready["state"] == "ready" and "start_by_ns" in ready
+                and all(type(ready[k]) is int for k in ("pid", "birth_filetime", "battle", "start_by_ns"))
+                and ready["battle"] == 0 and self.status(batch, number) == [ready], "not_awaiting_start")
+        result = self.checked("scene_follow", "start", slot, "--run", ready["run"],
+                              "--pid", ready["pid"], "--birth", ready["birth_filetime"],
+                              *(["--without-recorder"] if without_recorder else []), timeout=12)
+        answer = decode(result)
+        signal = slot / "lifecycle/start.json"
+        expected = dict(run=ready["run"], pid=ready["pid"], action="start")
+        if without_recorder:
+            expected.update(without_recorder=True, birth_filetime=ready["birth_filetime"])
+        require(answer["run"] == ready["run"] and read(signal) == expected
+                and answer["request_sha256"] == sha(signal), "wrong_start_receipt")
+        return answer
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--controller", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run")
+    run.add_argument("--scene", type=Path, required=True)
+    run.add_argument("--client", required=True)
+    run.add_argument("--count", type=int, required=True)
+    run.add_argument("--fault", type=Path)
+    verify = commands.add_parser("verify")
+    verify.add_argument("--sha256", required=True)
+    args = parser.parse_args()
+    session = Session(args.controller, args.output)
+    if args.command == "verify":
+        answer = session.verify(args.sha256)
+    else:
+        answer = session.execute(args.scene, args.client, args.count, fault=args.fault)
+    print(json.dumps(answer, ensure_ascii=False))
+    raise SystemExit(0 if answer["state"] == "completed" else 1)
+
+
+if __name__ == "__main__":
+    main()

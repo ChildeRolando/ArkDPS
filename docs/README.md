@@ -41,6 +41,7 @@
 - [ARK-41 留存记录的离线协调入口](native-pc-player-test-guide.md#ark-41-留存记录的离线协调入口) — 候选准备、逐轮完整性与 SDK 收尾告警、离线派生负例及实际复核证据。
 
 - [单局战斗事件与计算要素挖掘](battle-event-research.md) — 当前采集边界、公开线索、事件矩阵和验证顺序。
+- [ARK-48 外部脚本调用](range-session.md)  配置普通关、等待生命周期通知、外部放行和复核回执。
 - [实机实验手册：MAA 作业、关卡路线与守门](experiment-playbook.md) — 怎么选图、查路线、写作业、守门和判定。
 - [底层能力实测](capability-validation.md) — 护盾、召唤归属、历史恢复的首轮实测。
 - [累计恢复与召唤归属补充实验](recovery-validation.md) — 设备端观察器、并发召唤、技能配置纠错。
