@@ -81,6 +81,8 @@ def test_accepted_four_account_views_and_local_panels_share_the_existing_rendere
     trend = snapshot['live_analysis']
     assert trend['team_total_damage'] is trend['team_average_dps'] is trend['team_recent_dps'] is None
     assert trend['observed_team_recent_dps'] == 150
+    assert trend['observed_team_total_damage'] == 300
+    assert trend['observed_team_average_dps'] == trend['partial_peak_dps'] == 150
     assert trend['operators'] == [dict(owner_id=f'910000003:{CID}#301', name='灰喉', recent_dps=150)]
     state.snapshot()
     assert sample == original  # View identity, flags and counters never enter raw/history data.
@@ -107,6 +109,8 @@ def test_known_identity_without_events_stays_unknown_even_in_effective_footer(tm
         assert player['view']['entries'] == [] and player['view']['footer_total'] is None
     assert snapshot['panels'][0]['footer_total'] is None
     assert snapshot['live_analysis']['observed_peak_dps'] is None
+    assert 'partial_peak_dps' not in snapshot['live_analysis']
+    assert 'observed_team_total_damage' not in snapshot['live_analysis']
 
 
 @pytest.mark.parametrize('schema_version', [1, 2], ids=['legacy', 'native'])
@@ -309,6 +313,7 @@ def test_self_account_switch_with_same_battle_clock_resets_display_trend_identit
     current = state.snapshot()['live_analysis']
     assert current['battle_id'] != previous['battle_id']
     assert current['observed_team_recent_dps'] == 50
+    assert current['partial_peak_dps'] == 50 and current['observed_team_total_damage'] == 100
     assert current['operators'][0]['owner_id'].startswith('910000001:')
 
 

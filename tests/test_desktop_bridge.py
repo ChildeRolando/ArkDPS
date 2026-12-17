@@ -335,17 +335,75 @@ def test_live_analysis_requires_joint_coverage_for_team_dps(tmp_path, coverage_i
         None if coverage_issue in ('unattributed', 'uncertified') else 1730.)
 
 
-def test_live_overview_retains_the_verified_team_subset_for_new_captures(tmp_path):
+@pytest.mark.parametrize('partial_lane', [False, True])
+def test_live_overview_retains_the_verified_team_subset(tmp_path, partial_lane):
     state = DesktopState(tmp_path)
     data = analysis_sample()
     stats = data['statistics']
     stats['unknown_sources'] = ['unmapped']
-    stats['rows']['a']['partial_damage'] = {'effective_damage': 100}
+    if partial_lane:
+        stats['rows']['a']['partial_damage'] = {'effective_damage': 100}
     state.accept('sample', data)
     dto = state.snapshot()['live_analysis']
     assert dto['team_total_damage'] is None
     assert dto['observed_team_total_damage'] == 1730
+    assert dto['observed_team_average_dps'] == pytest.approx(1730 / 22.3)
     assert dto['observed_team_recent_dps'] == 100
+    assert dto['partial_peak_dps'] == 100
+
+
+def test_live_overview_partial_peak_survives_gaps_until_full_rate(tmp_path):
+    state = DesktopState(tmp_path)
+    for second, rate in [(10, 100), (11, 150), (12, 20)]:
+        data = analysis_sample(second, rate)
+        data['statistics']['rows']['b']['counter_snapshot_complete'] = False
+        state.accept('sample', data)
+        point = state.snapshot()['live_analysis']
+        assert point['observed_team_total_damage'] == 1230
+        assert point['observed_team_average_dps'] == pytest.approx(1230 / second)
+        assert point['partial_peak_dps'] == (100 if second == 10 else 150)
+        assert point['observed_peak_dps'] is None
+    data['statistics']['rows']['a']['counter_snapshot_complete'] = False
+    state.accept('sample', data)
+    point = state.snapshot()['live_analysis']
+    assert point['partial_peak_dps'] == 150
+    assert 'observed_team_total_damage' not in point and 'observed_team_average_dps' not in point
+    state.accept('sample', analysis_sample(13, 40))
+    point = state.snapshot()['live_analysis']
+    assert point['observed_peak_dps'] == 40 and 'partial_peak_dps' not in point
+
+
+def test_live_overview_keeps_partial_peak_at_settlement_and_clears_it_for_next_battle(tmp_path):
+    state = DesktopState(tmp_path)
+    data = analysis_sample(10, 120)
+    stats = data['statistics']
+    stats['unknown_sources'] = ['unmapped']
+    meter = DamageSettlement()
+    meter.hit(9.9, 90., 0., 'physical', True, False, 100., 150., 100.)
+    stats['rows']['a']['settled_damage'] = meter.result(5., 10., 10., stream_complete=True)
+    state.accept('sample', data)
+    stats['ended'] = True
+    state.accept('lifecycle', 'ended')
+    state.accept('sample', data)
+    point = state.snapshot()['live_analysis']
+    assert 'observed_team_recent_dps' not in point and point['partial_peak_dps'] == 120
+    assert point['observed_team_total_damage'] == 1730  # The hit is already in the counter.
+    state.accept('lifecycle', 'live')
+    state.accept('sample', analysis_sample(0, battle_id='next'))
+    point = state.snapshot()['live_analysis']
+    assert point['observed_peak_dps'] is None and 'partial_peak_dps' not in point
+
+
+def test_live_overview_observed_zero_needs_evidence_and_average_needs_time(tmp_path):
+    state = DesktopState(tmp_path)
+    data = analysis_sample(0)
+    rows = data['statistics']['rows']
+    rows['a']['damage'] = 0
+    rows['b']['counter_snapshot_complete'] = False
+    state.accept('sample', data)
+    point = state.snapshot()['live_analysis']
+    assert point['observed_team_total_damage'] == 0
+    assert 'observed_team_average_dps' not in point and 'partial_peak_dps' not in point
 
 
 def test_live_analysis_starts_with_first_increment_during_staggered_deployments(tmp_path):
@@ -453,6 +511,8 @@ def test_aligned_hits_keep_trend_continuous_when_one_counter_drops_out(tmp_path)
     point = state.snapshot()['live_analysis']
     assert point['team_recent_dps'] is point['team_total_damage'] is None
     assert point['observed_team_recent_dps'] == 120
+    assert point['observed_team_total_damage'] == 1230 + 100
+    assert point['observed_team_average_dps'] == pytest.approx(1330 / 12)
     assert point['segment'] == 0 and point['observed_peak_dps'] == 100
 
 

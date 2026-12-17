@@ -359,10 +359,14 @@ class PanelSourceRow:
     inspector_evidence: Mapping = field(default_factory=dict)
 
     @property
-    def event_damage_unknown(self) -> bool:
+    def has_settled_hits(self) -> bool:
         lane = self.settled_damage or {}
-        return self.event_only_projection and not any(
+        return any(
             type(lane.get(key)) is int and lane[key] > 0 for key in ('nominal_hits', 'observed_hits'))
+
+    @property
+    def event_damage_unknown(self) -> bool:
+        return self.event_only_projection and not self.has_settled_hits
 
     @property
     def has_settled_overkill(self) -> bool:
@@ -966,6 +970,20 @@ def live_damage_rates(statistics: Mapping, game_time: float, *, effective: bool 
         recent = sum(operator['recent_dps'] for operator in operators)
         return (recent if _finite(recent) else None), operators
     return None, operators
+
+
+def observed_live_damage_total(rows: Iterable[PanelSourceRow]) -> float | None:
+    """Count each owner's certified counter or observed nominal hits, never both."""
+    total = None
+    for row in rows:
+        value = row.damage if row.counter_complete and not row.event_only_projection else None
+        if not _finite(value) or value < 0:
+            if not row.has_settled_hits:
+                continue
+            value = row.settled_damage.get('observed_damage')
+        if _finite(value) and value >= 0:
+            total = value if total is None else total + value
+    return total if _finite(total) else None
 
 
 def observed_live_damage_rate(statistics: Mapping, operators: list[dict], game_time: float, *,

@@ -47,7 +47,8 @@ from log_context import LogContext
 from metrics import observation_age, TimingWindow, timing_batch
 from native_pc.event_source import PcEventSource, PcEventSourceCleanupError
 from panel_model import (Category, EventAvailability, PanelConfig, Ranking, RateBasis, detail_rates,
-                         live_damage_rates, observed_live_damage_rate, panel_statistics, render_panel,
+                         live_damage_rates, observed_live_damage_rate, observed_live_damage_total,
+                         panel_statistics, render_panel,
                          rows_from_statistics, settled_boss_damage_rates, team_status, format_compact)
 import stage_names
 from game_assets import current as game_assets, display_enemies, display_statistics
@@ -1565,16 +1566,20 @@ class DesktopState:
             self.live_analysis['scope_label'] = scope_label
         if observed is not None:
             self.live_analysis['observed_team_recent_dps'] = observed
-        rows = statistics.get('rows') or {}
-        if not character_counters and any('partial_damage' in row for row in rows.values()):
-            known_damage = [row['damage'] for row in rows.values()
-                            if row.get('counter_snapshot_complete') and type(row.get('damage')) in (int, float)
-                            and math.isfinite(row['damage']) and row['damage'] >= 0]
-            if team_total is None and known_damage:
-                observed_total = sum(known_damage)
+        # A partial peak is a display fallback only. Never seed the full-team
+        # maximum with a short window, even when its rate is higher.
+        if peak is None and not character_counters:
+            partial_peak = previous.get('partial_peak_dps') if same_battle else None
+            if observed is not None:
+                partial_peak = observed if partial_peak is None else max(partial_peak, observed)
+            if partial_peak is not None:
+                self.live_analysis['partial_peak_dps'] = partial_peak
+        if team_total is None and not character_counters:
+            observed_total = observed_live_damage_total(analysis_rows)
+            if observed_total is not None:
                 self.live_analysis['observed_team_total_damage'] = observed_total
-                if game_time > 0:
-                    self.live_analysis['observed_team_average_dps'] = observed_total / game_time
+                if game_time > 0 and math.isfinite(observed_average := observed_total / game_time):
+                    self.live_analysis['observed_team_average_dps'] = observed_average
         for effective, state_field in ((False, 'boss_live_analysis'), (True, 'boss_effective_live_analysis')):
             config = PanelConfig(boss_only=True, effective_only=effective)
             boss_statistics, boss_rows, _ = self._scope_rows(config, statistics, context=self._materialized_views)

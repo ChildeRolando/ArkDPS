@@ -54,7 +54,28 @@ internal static class RefreshBudgetTests
             {
                 Theme.Apply(skin);
                 workerUnavailable.SetValue(window, false);
+                var overview = Snapshot();
+                var analysis = new JsonObject
+                {
+                    ["battle_id"] = "injected-refresh-battle", ["game_time"] = 12, ["segment"] = 0,
+                    ["observed_team_average_dps"] = 102.5, ["partial_peak_dps"] = 150,
+                    ["observed_team_total_damage"] = 1230,
+                };
+                overview["live_analysis"] = analysis;
+                window.ApplyState(JsonSerializer.SerializeToElement(overview));
+                Check(skin + " verified subset fills all three overview readings",
+                    window.AverageDps.Text == "103*" && window.PeakDps.Text == "150*" &&
+                    window.TotalDamage.Text == "1,230*" && window.PeakDps.ToolTip != null);
+                analysis["team_average_dps"] = 110;
+                analysis["observed_peak_dps"] = 140;
+                analysis["team_total_damage"] = 1320;
+                window.ApplyState(JsonSerializer.SerializeToElement(overview));
+                Check(skin + " full readings replace partial values and clear the warning",
+                    window.AverageDps.Text == "110" && window.PeakDps.Text == "140" &&
+                    window.TotalDamage.Text == "1,320" && window.PeakDps.ToolTip == null);
                 window.ApplyState(JsonSerializer.SerializeToElement(Snapshot()));
+                Check(skin + " unknown readings do not reuse a previous total or peak",
+                    window.AverageDps.Text == "—" && window.PeakDps.Text == "—" && window.TotalDamage.Text == "—");
                 var panel = window.Panels["injected-refresh-panel"];
                 stale.Invoke(window, new object[] { "stale", "数据已过期 · 等待 worker 响应" });
                 Check(skin + " delayed reply is stale without retiring its worker",
