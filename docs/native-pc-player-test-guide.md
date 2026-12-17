@@ -405,7 +405,7 @@ e72cfbd2 与 42b409cd 的冻结采集代码、宿主代码、17 项客户端、P
 
 固定调度有 2,386 条早于原时钟、3 条晚于原时钟；原时钟有 51 对相同截止时间，仍须保持消息顺序。实际样本的 13 项负例覆盖错误摘要、载荷截断、完整尾帧删除、时间帧缺失/换序、TCP 缺字节、侧录 JSON 截断，以及两种时钟的缺投递、换序和倒退，全部拒绝。允许原始 TCP 段捕获顺序变化与拒绝应用消息换序是两件事。虚拟时钟不解析 STEP 含义，不将它认成回合，不代替逻辑时钟、应答或生产回调。
 
-复跑入口只读本机私有清单及原样本，清单不要上传：
+复跑时只读本机私有清单及原样本，清单不要上传。每次运行 `audit_startup_receipts` 都要为 `--output`（`$startupSummary`）指定一个尚不存在的文件。若目标已存在，包括指向原始回执的硬链接，命令会报错退出并保留原文件。
 
 ```powershell
 python -m acceptance.local_runtime.audit_startup_receipts --manifest $privateManifest --output $startupSummary

@@ -220,13 +220,18 @@ def compare_runs(rows, reference_run, residuals=()):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('--manifest', type=Path, required=True, help='Private paths and expected plan hashes')
-    cli.add_argument('--output', type=Path, required=True)
+    cli.add_argument('--output', type=Path, required=True, help='Must not already exist')
     args = cli.parse_args()
     manifest = read(args.manifest)
     rows = [audit_run(Path(row['root']), row['plan_sha256'], Path(row['service_receipt'])) for row in manifest['runs']]
     residuals = [audit_residual(Path(r['owner']), Path(r['cleanup']), Path(r['verification']))
                  for r in manifest.get('residuals', [])]
-    args.output.write_text(json.dumps(compare_runs(rows, manifest['reference_run'], residuals), indent=2) + '\n', encoding='utf-8')
+    summary = json.dumps(compare_runs(rows, manifest['reference_run'], residuals), indent=2) + '\n'
+    try:
+        with args.output.open('x', encoding='utf-8') as output:
+            output.write(summary)
+    except FileExistsError:
+        cli.error('--output already exists. Choose a new file.')
 
 
 if __name__ == '__main__':

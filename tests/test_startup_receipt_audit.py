@@ -1,5 +1,7 @@
 from copy import deepcopy
 import json
+import subprocess
+import sys
 
 import pytest
 
@@ -51,6 +53,59 @@ def receipts(tmp_path):
     service_file = tmp_path / 'service.json'
     write(service_file, service)
     return root, sha256(root / 'plan.json'), service_file
+
+
+def audit_cli(manifest, output):
+    return subprocess.run(
+        [sys.executable, '-B', '-m', 'acceptance.local_runtime.audit_startup_receipts',
+         '--manifest', manifest, '--output', output],
+        capture_output=True, timeout=30,
+    )
+
+
+@pytest.fixture
+def startup_manifest(tmp_path):
+    root, digest, service = receipts(tmp_path)
+    manifest = tmp_path / 'manifest.json'
+    write(manifest, {'reference_run': 'run-a', 'runs': [
+        {'root': str(root), 'plan_sha256': digest, 'service_receipt': str(service)}]})
+    return manifest
+
+
+def test_cli_writes_new_summary_only_after_validation(tmp_path, startup_manifest):
+    output = tmp_path / 'summary.json'
+    result = audit_cli(startup_manifest, output)
+    assert result.returncode == 0, result.stderr
+    summary = json.loads(output.read_text(encoding='utf-8'))
+    assert summary['runs'][0]['run_id'] == 'run-a'
+    assert summary['go_configurations'] == []
+
+    manifest = json.loads(startup_manifest.read_text(encoding='utf-8'))
+    manifest['reference_run'] = 'missing'
+    write(startup_manifest, manifest)
+    invalid = tmp_path / 'invalid.json'
+    result = audit_cli(startup_manifest, invalid)
+    assert result.returncode != 0 and b'reference_missing' in result.stderr
+    assert not invalid.exists()
+
+
+@pytest.mark.parametrize('target', ['manifest.json', 'service.json', 'host-link.json', 'previous.json'])
+def test_cli_rejects_existing_output_and_preserves_receipts(tmp_path, startup_manifest, target):
+    host = tmp_path / 'private-run/private/host-bootstrap.json'
+    output = tmp_path / target
+    if target == 'host-link.json':
+        output.hardlink_to(host)
+    elif target == 'previous.json':
+        write(output, {'previous': True})
+    before = {p: p.read_bytes() for p in (startup_manifest, tmp_path / 'service.json', host, output)}
+
+    result = audit_cli(startup_manifest, output)
+    assert all(p.read_bytes() == original for p, original in before.items())
+    assert result.returncode != 0
+    assert b'--output already exists' in result.stderr
+
+    retry = audit_cli(startup_manifest, tmp_path / 'retry.json')
+    assert retry.returncode == 0, retry.stderr
 
 
 def test_windows_bundle_slashes_do_not_silently_produce_empty_code_comparison():
