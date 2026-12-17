@@ -1,0 +1,54 @@
+{
+  "cause": "unknown",
+  "go_configurations": [],
+  "reading": {
+    "attempted": 2,
+    "confirmed": 1,
+    "decision": "no_go_direct_reader",
+    "eligible_for_next_game": false,
+    "first_failure": {
+      "error": "system error",
+      "opcode": 302,
+      "parsed": false,
+      "stage": "read"
+    },
+    "forced": true,
+    "lobby_ms": 29538,
+    "planned": 44,
+    "reader_ordinal": 2,
+    "reclaimed": false,
+    "recording_ordinal": 14,
+    "unattempted": 42,
+    "unresolved_descendants": 1,
+    "world_replay_executed": false
+  },
+  "receipts_sha256": "1213a959349e46a4cda149dc22382f00bbd23c66fb09fddd456fe526b9695fae",
+  "schema": "arkdps.four-player-reader/1",
+  "service_reclaimed": true,
+  "template": {
+    "band_count": 10,
+    "board_status_between": 7,
+    "combat_rounds_verified": 0,
+    "distinct_characters": 89,
+    "entries_by_seat": [
+      87,
+      88,
+      87,
+      87
+    ],
+    "first_step_ordinal": 14,
+    "four_player": true,
+    "go_configurations": [],
+    "initial_semantics": "opaque",
+    "initial_snapshot_bytes": 1139,
+    "initial_snapshot_sha256": "460ed5d8088727313d678ce740924db89e84a55114f513114f6a0840c46100c0",
+    "initialization_ordinal": 3,
+    "recording_sha256": "06991c01a0442491327ccc3e3d92ea63a200f5339cea34f4b4c8b4ab0423abcd",
+    "records": 3541,
+    "retained_messages_between": 7,
+    "schema": "arkdps.siege-template/1",
+    "timings_sha256": "f6aa4901b3c4f41db83488d5b550d9dac2cb7f094becfbd8fc5f133d28d6b31d",
+    "unrecognised_entries": 0,
+    "world_played": false
+  }
+}

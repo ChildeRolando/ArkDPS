@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
+using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -431,6 +432,30 @@ internal sealed class PortableUpdateHost(string root)
     }
 
     internal void Log(Exception error) => WriteUpdateEvent(error.ToString());
+
+    // Keep request URLs, exception messages and local paths out of update diagnostics.
+    internal void LogFailure(string phase, ReleaseVersion version, Exception error, long elapsedMs)
+    {
+        string reason = error switch
+        {
+            UpdateRateLimitException => "rate_limit",
+            UpdateAssetConflictException => "asset_conflict",
+            UpdateRequiresManualDownloadException => "manual_download",
+            OperationCanceledException or TimeoutException => "timeout",
+            HttpRequestException { StatusCode: not null } => "http",
+            HttpRequestException request => request.HttpRequestError.ToString(),
+            JsonException => "invalid_json",
+            InvalidDataException => "invalid_data",
+            UnauthorizedAccessException => "access_denied",
+            IOException io when (io.HResult & 0xffff) is 39 or 112 => "disk_full",
+            IOException io when (io.HResult & 0xffff) is 32 or 33 => "file_in_use",
+            IOException => "io",
+            _ => "other"
+        };
+        string status = error is HttpRequestException { StatusCode: { } code } ? $" http={(int)code}" : "";
+        string retry = error is UpdateRateLimitException rate ? $" retry_utc={rate.RetryAt.UtcDateTime:O}" : "";
+        WriteUpdateEvent($"event=update_failed phase={phase} version={version} reason={reason} elapsed_ms={elapsedMs}{status}{retry}");
+    }
 
     private void WriteUpdateEvent(string message)
     {
