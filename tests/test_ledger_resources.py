@@ -253,3 +253,80 @@ def test_explicit_null_requires_a_present_reference_and_unit(observed):
     assert fact.pop('source_instance_uid') is None
     with pytest.raises(ValueError):
         atomic_settlement_resolutions(events, 8, 8)
+
+
+def _writer_sequence(events, claims):
+    body = events[-1]['proof']['atomic_hp_commit']
+    (target, origin, cursor, _), = body['interruptions']
+    owner, _, _, _, sequence = body['transfers'][origin]
+    body['write_windows'] = [dict(version=1, target=target, origin=origin, sequence=sequence,
+                                  owner=owner, cut=False,
+                                  edges=[[tag, cursor, claim, None]
+                                         for tag, claim in zip((1, -1, 0), claims)])]
+
+
+@pytest.mark.parametrize('pattern', ['same', 'alternate', 'other'])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_active_inner_frame_shields_its_ancestor_at_the_same_cursor(grid, pattern, reverse):
+    events = deepcopy(next(stream for cfg, stream in grid if cfg == dict(
+        depth=5, pattern=pattern, close='rewrite', reverse=reverse)))
+    body = events[-1]['proof']['atomic_hp_commit']
+    target = body['frames'][-1]['target_index']
+    parent, child = [frame['frame_id'] for frame in body['frames'] if frame['target_index'] == target][-2:]
+    path = peel(body).interrupted_spans()[target]['owner_path']
+    assert path == [child]
+    # The parent span contains the position, but the child owns both
+    # surrounding transfers. A missing observation cannot expose the parent.
+    _writer_sequence(events, [None, parent, None])
+    with pytest.raises(ValueError, match='impossible writer order'):
+        peel(body)
+    with pytest.raises(ValueError, match='impossible writer order'):
+        atomic_settlement_resolutions(events, 8, 8)
+
+
+@pytest.mark.parametrize('depth,pattern', [(2, 'same'), (3, 'other'), (9, 'same')])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_return_to_parent_at_same_transfer_cursor_is_one_way(grid, depth, pattern, reverse):
+    events = deepcopy(next(stream for cfg, stream in grid if cfg == dict(
+        depth=depth, pattern=pattern, close='parent', reverse=reverse)))
+    body = events[-1]['proof']['atomic_hp_commit']
+    target = body['frames'][-1]['target_index']
+    parent, child = [frame['frame_id'] for frame in body['frames'] if frame['target_index'] == target][-2:]
+    original, _ = atomic_settlement_resolutions(events, 8, 8)
+    assert peel(body).interrupted_spans()[target]['owner_path'] == [child, parent]
+    for order in ([child, parent, parent], [child, None, parent], [child, child, child], [None] * 3):
+        _writer_sequence(events, order)
+        assert peel(body).withheld == {target}
+        assert atomic_settlement_resolutions(events, 8, 8)[0] == original
+    for order in ([parent, None, child], [child, parent, child], [parent, child, parent]):
+        _writer_sequence(events, order)
+        with pytest.raises(ValueError, match='impossible writer order'):
+            peel(body)
+        with pytest.raises(ValueError, match='impossible writer order'):
+            atomic_settlement_resolutions(events, 8, 8)
+
+
+def test_empty_sibling_spans_can_restore_the_parent_but_not_a_closed_sibling():
+    # No hit labels or reported amounts. All transitions are at cursor 1.
+    def frame(owner, parent, start, end, before):
+        return dict(frame_id=owner, parent_frame_id=parent, target_index=0, target_uid='1',
+                    event_sequence=None, hp_span=[start, end], hp_endpoints=[before, 0])
+
+    body = dict(root_frame_id=7, frames=[frame(7, 0, 0, 2, 5), frame(19, 7, 1, 1, 0),
+                                        frame(31, 7, 1, 1, 0)],
+                targets=[dict(target_uid='1', target_instance='a', verified=False, hp_before=5, hp_after=0,
+                              total_hp_debit=5, total_hp_heal=0, total_maxhp_rebase=0)],
+                transfers=[[7, 'finish', 5, 0, 1], [7, 'hp', 0, 0, None]], intervals=[], components=[],
+                interruptions=[[0, 0, 1, 'post_finish_hp_setter']])
+    window = dict(version=1, target=0, origin=0, sequence=1, owner=7, cut=False)
+    body['write_windows'] = [window]
+    for valid, order in ((True, [7, 19, 7]), (True, [19, 7, 31]), (True, [19, None, 31]),
+                         (False, [31, None, 19]), (False, [19, 7, 19])):
+        window['edges'] = [[tag, 1, owner, None] for tag, owner in zip((1, -1, 0), order)]
+        if valid:
+            trace = replay_resources(body)
+            assert trace.interrupted_spans()[0]['owner_path'] == [7, 19, 7, 31, 7]
+            assert trace.withheld == {0}
+        else:
+            with pytest.raises(ValueError, match='impossible writer order'):
+                replay_resources(body)

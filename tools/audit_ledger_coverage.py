@@ -102,6 +102,7 @@ class LedgerAudit:
         self.retired_writes = []
         self.write_windows = []
         self.resource_breaks = []
+        self.withheld_without_boundary = []
         self.examples = []
         self.issues = Counter()
         self.zero_resource = Counter()
@@ -140,6 +141,20 @@ class LedgerAudit:
                 self.resource_breaks.append(dict(span, commit=event['sequence'], target=index,
                                                  target_uid=body['targets'][index]['target_uid'],
                                                  withheld=index in journal.withheld))
+            # A denial can have no localizable change at all. Keep that
+            # fact separate from an observed break at cursor zero.
+            unplaced = journal.withheld.difference(journal.breaks)
+            if unplaced:
+                by_target = {i: dict(commit=event['sequence'], target=i, target_uid=t['target_uid'],
+                                     frames=[], writes=[])
+                             for i, t in enumerate(body['targets']) if i in unplaced}
+                for frame in body['frames']:
+                    if frame['target_index'] in by_target:
+                        by_target[frame['target_index']]['frames'].append(frame['frame_id'])
+                for cursor, write in enumerate(journal.writes):
+                    if write[1] in by_target:
+                        by_target[write[1]]['writes'].append(cursor)
+                self.withheld_without_boundary.extend(by_target.values())
             for index, window in journal.write_windows.items():
                 self.write_windows.append(dict(window, commit=event['sequence'], target=index,
                                                target_uid=body['targets'][index]['target_uid']))
@@ -338,6 +353,8 @@ class LedgerAudit:
                                         unsampled=self.coverage['non_enemy_calls'] - queued)
         if self.resource_breaks:
             outside['resource_breaks'] = self.resource_breaks
+        if self.withheld_without_boundary:
+            outside['withheld_without_boundary'] = self.withheld_without_boundary
         if self.write_windows:
             outside['write_windows'] = self.write_windows
         retries = self.coverage.get('retired_writes', {})

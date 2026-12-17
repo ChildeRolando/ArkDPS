@@ -74,3 +74,23 @@ def test_wrong_retry_correspondence_cannot_change_hp(writes, field, value):
         audit(batch)
     hp, _ = atomic_settlement_resolutions(batch['events'], 8, 8)
     assert list(hp.values()) == [None]
+
+
+def test_missing_boundary_is_not_an_interruption_at_cursor_zero(writes):
+    batch = deepcopy(writes['writer_zero'])
+    body = batch['events'][-1]['proof']['atomic_hp_commit']
+    original = audit(batch)
+    assert 'withheld_without_boundary' not in original
+    del batch['hp_context'][:]
+    (_, _, _, reason), = body.pop('interruptions')
+    body.pop('write_windows', None)
+    result = audit(batch)
+    row, = result['withheld_without_boundary']
+    assert row == dict(commit=batch['events'][-1]['sequence'], target=0,
+                       target_uid=body['targets'][0]['target_uid'], writes=[0],
+                       frames=[f['frame_id'] for f in body['frames']])
+    assert 'resource_breaks' not in result
+    expected = original['totals'].copy()
+    assert expected.pop(reason) == 1
+    assert result['totals'] == expected
+    assert result['totals']['hp_hits'] == 0

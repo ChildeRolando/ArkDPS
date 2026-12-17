@@ -3,7 +3,8 @@
 No roster, attack classification or damage estimate is necessary to replay a
 resource movement. A replay on its own never grants a payment to a player.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import pairwise
 from math import isfinite
 import re
 from struct import pack, unpack
@@ -63,7 +64,30 @@ def _detached_finish(check, target, remaining):
     return check['sequence'], remaining - len(pairs)
 
 
-def _replay_write_windows(body, nodes, trace):
+def _owner_ranges(steps):
+    # A transfer cursor counts completed writes, not calls. Both outgoing
+    # and incoming owners can be observed at the very same cursor.
+    for (start, owner), (end, _) in pairwise(steps):
+        if owner is not None:
+            yield start, end, owner
+
+
+def _require_writer_order(steps, edges):
+    """Match observed owners to the target stack without rewinding it."""
+    # An unknown frame cannot prove who was active. The edge still counts
+    # in the cursor and call nesting checks. Repeated observations need not
+    # advance the stack. Taking the earliest match keeps every later option.
+    known = (edge for edge in edges if edge[2] is not None)
+    edge = next(known, None)
+    for start, end, owner in _owner_ranges(steps):
+        while edge is not None and edge[2] == owner and start <= edge[1] <= end:
+            edge = next(known, None)
+        if edge is None:
+            return
+    _require(edge is None, 'impossible writer order')
+
+
+def _replay_write_windows(body, nodes, trace, owner_steps):
     """Bind post-finish calls to their writer without creating balance entries.
 
     The cursor counts actual transfers. Even a fully closed tree of calls
@@ -123,6 +147,7 @@ def _replay_write_windows(body, nodes, trace):
             elif hp != 0:
                 changed = True
         _require(calls > 0, 'empty writer window')
+        _require_writer_order(owner_steps[target], edges)
         if trace is not None:
             trace.write_windows[target] = dict(sequence=window['sequence'], owner=owner, calls=calls, depth=peak,
                                                closed=closed, cut=window['cut'], unbound=missing_hp > 0,
@@ -144,6 +169,7 @@ class ResourceTrace:
     unchanged: set
     complete_shields: set
     write_windows: dict
+    owner_steps: dict = field(default_factory=dict, repr=False)
 
     def observe(self, cursor, owner, index, kind, before, after, reference):
         self.writes.append((owner, index, kind, before, after, reference))
@@ -163,9 +189,14 @@ class ResourceTrace:
         Resolve after replay because a later check can move a boundary back.
         Neither side authorizes payment. Even an empty suffix can have unknown
         activity (an attempted write need not have committed a transfer).
+        owner_path lists possible innermost frames at the cut in traversal
+        order. It does not assert that any one of them attempted the write.
         """
-        spans = {index: dict(cursor=cursor, cause=cause, before=[], after=[])
-                 for index, (cursor, cause) in self.breaks.items()}
+        spans = {}
+        for index, (cursor, cause) in self.breaks.items():
+            path = [owner for start, end, owner in _owner_ranges(self.owner_steps.get(index, ()))
+                    if start <= cursor <= end]
+            spans[index] = dict(cursor=cursor, cause=cause, before=[], after=[], owner_path=path)
         for position, write in enumerate(self.writes):
             span = spans.get(write[1])
             if span is not None:
@@ -214,6 +245,11 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
     balances = [[t['hp_before'], 0, 0, 0] for t in targets]
     windows = {item['frame_id']: item for item in body['intervals']}
     openings, active, stack = {}, {}, []
+    # Use the same active stack for actual transfers and boundary evidence.
+    # Normal payment replay without a writer window needs no second journal.
+    owner_steps = {} if 'write_windows' in body else None
+    if trace is not None:
+        owner_steps = trace.owner_steps
     debits, linked, stationary, retired = {}, {}, set(), set()
     # Sequence bounds follow the actual traversal, including nested returns
     # and linked observations, even when a component was omitted for space.
@@ -301,6 +337,8 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
         owner, index = node['frame_id'], node['target_index']
         advance(node['hp_span'][1])
         active[index].pop()
+        if owner_steps is not None:
+            owner_steps[index].append((cursor, active[index][-1] if active[index] else None))
         if trace is not None and (node['hp_endpoints'][1] is None or node['hp_endpoints'][1] != balances[index][0]):
             trace.interrupt(index, cursor, 'closing')
         if targets[index]['verified']:
@@ -353,6 +391,8 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             if endpoints[0] is None or endpoints[0] != balances[index][0]:
                 trace.interrupt(index, cursor, 'opening')
         active.setdefault(index, []).append(key)
+        if owner_steps is not None:
+            owner_steps.setdefault(index, []).append((cursor, key))
         if key in windows:
             openings[key] = balances[index].copy()
         stack.append(node)
@@ -366,7 +406,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             _require(balance == [target['hp_after'], target['total_hp_debit'], target['total_hp_heal'],
                                  target['total_maxhp_rebase']], 'target differs from its transfer journal')
     if 'write_windows' in body:
-        _replay_write_windows(body, nodes, trace)
+        _replay_write_windows(body, nodes, trace, owner_steps)
     return _MovementEvidence(debits, linked, stationary, bounds)
 
 
