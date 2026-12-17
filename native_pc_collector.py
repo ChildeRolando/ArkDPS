@@ -71,6 +71,9 @@ def _capture_fields(read, context, *, event_identity_only=False, counters_outsid
                            f'{key}_reason': 'native_event_identity'})
             continue
         if key == 'presence':
+            checkpoint = context.get('before_presence')
+            if checkpoint is not None and checkpoint():
+                return dict(fields, skipped_presence=True)
             context = dict(context, compact_presence=True)
         try:
             fields.update(capture(read, context))
@@ -436,6 +439,21 @@ class NativePcCollector:
             flow = capture_game_flow(read, context, self._flow_plan)
             if (_flow(flow) or {}).get('transiting') is False:
                 return dict(flow, opening_frame_crossed=True)
+        scope = (tuple(context.get(key) for key in (
+            'battle_controller', 'battle_logger', 'battle_stats', 'level_data', 'stage_id')),
+            context.get('frame'), context.get('game_time'))
+        recovery, self._optional_recovery = self._optional_recovery, None
+        recovering = (
+            recovery is not None and recovery[0] == scope[0]
+            and all(type(current) in (int, float) and type(previous) in (int, float)
+                    and current >= previous for current, previous in zip(scope[1:], recovery[1:]))
+        )
+        check_clock = None
+        stage = context.get('stage_id')
+        if (not recovering and flow is None and context.get('battle_state') == 2
+                and context.get('stage_status') == 'available' and stage
+                and 'AUTOCHESS' not in stage.upper()):
+            check_clock = context.get('clock_already_crossed')
         if event_identity:
             # The independent PC event envelope owns the account/actor table.
             # Skip the redundant legacy identity walks. Retain actor counters
@@ -447,18 +465,19 @@ class NativePcCollector:
             fields = _capture_fields(read, context, event_identity_only=True,
                                      counters_outside_event_frame=advanced)
         else:
-            fields = _capture_fields(read, context)
-        scope = (tuple(context.get(key) for key in (
-            'battle_controller', 'battle_logger', 'battle_stats', 'level_data', 'stage_id')),
-            context.get('frame'), context.get('game_time'))
-        recovery, self._optional_recovery = self._optional_recovery, None
-        if (recovery is not None and recovery[0] == scope[0]
-                and all(type(current) in (int, float) and type(previous) in (int, float)
-                        and current >= previous for current, previous in zip(scope[1:], recovery[1:]))):
+            # The callback only vetoes a read. A successful checkpoint cannot
+            # authorize a sample or bypass the final clock and lifetime proof.
+            core = context
+            if check_clock is not None and any(self._display_due(time.monotonic(), event_identity)):
+                core = dict(context, before_presence=check_clock)
+            fields = _capture_fields(read, core)
+        if recovering:
             # A rejected expensive optional read must not make every retry
             # expensive. One ordinary core/flow attempt precedes its next try.
             fields.update(flow if flow is not None else capture_game_flow(read, context, self._flow_plan))
             return fields
+        # Keep the original scheduling point. A task that became due during
+        # the core walk can still run on this attempt.
         now = time.monotonic()
         opening = (event_identity_mark or {}).get('native_autochess_context') or {}
         if (event_identity and bound and context.get('battle_state') == 2
@@ -487,19 +506,11 @@ class NativePcCollector:
                                         if (u['data_uid'], u['id'], u['player_side']) in local]
             fields.update(capture_game_flow(read, context, self._flow_plan))
             return fields
-        enemy_due = now >= self._next_enemy
-        plan_due = now >= self._next_stage_plan
-        action_due = self.collect_actions and not event_identity and now >= self._next_action_journal
+        enemy_due, plan_due, action_due = self._display_due(now, event_identity)
         if enemy_due or plan_due or action_due:
-            # Reserve one slot. A stale core earns the same rollback and
-            # core-only retry as a crossing during the optional read. Do not
-            # interfere with an opening already being resolved by game flow.
+            # Both veto points own the same retry slot and roll back together.
             self._stage_optional(scope)
-            crossed = context.get('clock_already_crossed')
-            stage = context.get('stage_id')
-            if (crossed is not None and flow is None and context.get('battle_state') == 2
-                    and context.get('stage_status') == 'available' and stage
-                    and 'AUTOCHESS' not in stage.upper() and crossed()):
+            if fields.get('skipped_presence') or (check_clock is not None and check_clock()):
                 return fields
         if enemy_due:
             self._next_enemy = now + ENEMY_SAMPLE_INTERVAL
@@ -523,6 +534,10 @@ class NativePcCollector:
                 fields.update(actions_status='unavailable', actions=None,
                               actions_reason='optional_action_journal_read_failed')
         return fields
+
+    def _display_due(self, now, event_identity):
+        return (now >= self._next_enemy, now >= self._next_stage_plan,
+                self.collect_actions and not event_identity and now >= self._next_action_journal)
 
     def _stage_optional(self, scope):
         self._optional_attempt = ((self._next_enemy, self._next_stage_plan, self._next_action_journal),

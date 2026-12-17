@@ -177,3 +177,92 @@ def test_checkpoint_never_spends_the_closing_reserve(memory_runtime, monkeypatch
     assert probe.reader.calls <= battle.MAX_READ_CALLS
     assert probe.reader.bytes_requested <= battle.MAX_READ_BYTES
     value.close()
+
+
+@pytest.mark.parametrize('cross_at', ['roster', 'presence', 'enemy', 'stable', 'no_optional'])
+@pytest.mark.parametrize('restore', [False, True])
+def test_guarded_stages_never_consume_stale_work(memory_runtime, monkeypatch, cross_at, restore):
+    from desktop_audit import sanitize_native_window
+    original = native._capture_fields
+    value, probe, api, p = collector(memory_runtime, monkeypatch)
+    monkeypatch.setattr(native, '_capture_fields', original)
+    clock = p['clock'] + battle.CLOCK_FRAME
+    calls = []
+
+    def table(name, sample):
+        def observe(read, context, *args):
+            calls.append(name)
+            if name == cross_at:
+                api.put(clock, '<Iq', 31, 1 << 32)
+                api.put(p['stats'] + battle.STATS_TOTAL_HEAL, '<f', 60.)
+            return sample
+        return observe
+
+    monkeypatch.setattr(native, 'capture_character_rows', table('rows', dict(
+        actor_rows_status='available', actor_rows=[])))
+    monkeypatch.setattr(native, 'capture_roster', table('roster', dict(
+        roster_status='available', roster=dict(local_side=1, entries=[]))))
+    monkeypatch.setattr(native, 'capture_presence', table('presence', dict(
+        presence_status='unavailable', presence=None)))
+    monkeypatch.setattr(native, 'capture_enemies', table('enemy', dict(
+        enemies_status='available', enemies=dict(entities=[]))))
+    monkeypatch.setattr(native, 'capture_game_flow', table('flow', dict(game_flow_status='unavailable')))
+
+    def change_on_close(address, size):
+        if restore and address == clock and api.reads.count((clock, 12)) == (3 if cross_at == 'roster' else 4):
+            api.put(clock, '<Iq', 30, 1 << 32)
+
+    api.on_read = change_on_close
+    if cross_at == 'no_optional':
+        value._next_enemy = value._next_stage_plan = value._next_action_journal = 20
+    core = ['rows', 'roster', 'presence']
+    if cross_at in ('stable', 'no_optional'):
+        value.read_guarded_pair(value.read_lifecycle())
+        assert calls == core + (['enemy'] if cross_at == 'stable' else []) + ['flow']
+        assert api.reads.count((clock, 12)) == (4 if cross_at == 'stable' else 2)
+    else:
+        initial = value._next_enemy, value._next_stage_plan, value._next_action_journal
+        previous = probe._last_clock
+        with pytest.raises(NativeClockBusy) as err:
+            value.read_lifecycle()
+        info = sanitize_native_window(err.value.native_window)
+        # A change entirely after the last checkpoint can be invisible to
+        # the clock, but a changed counter must still reject the sample.
+        assert info['counters'] == 1
+        assert bool(info.get('clock')) == (not restore or cross_at != 'enemy')
+        assert bool(info.get('skipped_presence')) == (cross_at == 'roster')
+        assert bool(info.get('skipped_enrichment')) == (cross_at != 'enemy')
+        assert calls == {'roster': core[:2], 'presence': core, 'enemy': core + ['enemy', 'flow']}[cross_at]
+        assert api.reads.count((clock, 12)) == (3 if cross_at == 'roster' else 4)
+        assert probe._last_clock == previous and value._pending is None and value._enemy_snapshot is None
+        assert initial == (value._next_enemy, value._next_stage_plan, value._next_action_journal)
+        calls.clear()
+        api.on_read = None
+        cross_at = 'stable'
+        value.read_guarded_pair(value.read_lifecycle())
+        assert calls == core + ['flow']
+        calls.clear()
+        value.read_guarded_pair(value.read_lifecycle())
+        assert calls == core + ['enemy', 'flow']
+    value.close()
+
+
+def test_deadline_during_core_keeps_original_schedule(tmp_path, monkeypatch):
+    now = [1.]
+    value = native.NativePcCollector(tmp_path)
+    value._next_enemy = value._next_stage_plan = value._next_action_journal = 2.
+    monkeypatch.setattr(native.time, 'monotonic', lambda: now[0])
+    calls = []
+
+    def finish_core(read, context):
+        assert 'before_presence' not in context
+        now[0] = 2.
+        return fields(read, context)
+
+    monkeypatch.setattr(native, '_capture_fields', finish_core)
+    monkeypatch.setattr(native, 'capture_enemies', lambda *_: calls.append('enemy') or {})
+    monkeypatch.setattr(native, 'capture_game_flow', lambda *_: calls.append('flow') or {})
+    value._capture(None, dict(battle_state=2, stage_status='available', stage_id='synthetic',
+                              clock_already_crossed=lambda: calls.append('clock') or False))
+    assert calls == ['clock', 'enemy', 'flow']
+    assert value._next_enemy == 3.

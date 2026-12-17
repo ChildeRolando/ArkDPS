@@ -628,6 +628,8 @@ class NativePcBattleProbe:
                           optional_reads=optional_calls)
             if crossed_before_enrichment:
                 window['skipped_enrichment'] = 1
+                if extra.get('skipped_presence'):
+                    window['skipped_presence'] = 1
             for name, same in (('clock', clock_ok), ('binding', binding_ok), ('roots', roots_ok),
                                ('state', state_ok), ('metadata', metadata_unchanged),
                                ('logger', logger_ok), ('stats', stats_ok), ('counters', counters_ok)):
