@@ -1978,7 +1978,9 @@ public partial class MainWindow
                 await CheckForUpdates(failedUpdates, stable, manual: false);
                 Require(UpdateStatus.Text == "", "automatic check exposed a network failure");
                 await CheckForUpdates(failedUpdates, stable, manual: true);
-                Require(UpdateCheckStatus.Text == "暂时无法检查更新" && CheckUpdateButton.IsEnabled, "manual failure feedback");
+                Require(CheckUpdateButton.IsEnabled && (failedUpdates.CurrentLimit is { } rate
+                    ? UpdateCheckStatus.Text == rate.Hint && rate.Hint.Contains("请求已达上限")
+                    : UpdateCheckStatus.Text == "暂时无法检查更新"), "manual failure feedback");
             }
         }
         finally

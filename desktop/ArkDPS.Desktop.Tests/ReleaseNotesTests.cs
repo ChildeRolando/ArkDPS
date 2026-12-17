@@ -15,7 +15,7 @@ using System.Windows.Controls;
 using System.Windows.Documents;
 using ArkDPS.Desktop;
 
-internal static class ReleaseNotesTests
+internal static partial class ReleaseNotesTests
 {
     private const long PackageId = 60;
     private const long NotesId = 61;
@@ -65,6 +65,66 @@ internal static class ReleaseNotesTests
         Console.WriteLine("PASS_RELEASE_NOTES (controlled API, cancellation, staged package, identity and headless WPF)");
     }
 
+    private sealed class Clock : TimeProvider
+    {
+        internal DateTimeOffset Now = new(2026, 12, 17, 14, 11, 48, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private static async Task RateLimits(string root)
+    {
+        var clock = new Clock();
+        var service = new Service();
+        using var client = new HttpClient(service);
+        var updates = new ReleaseUpdates(client, clock: clock);
+        var reset = clock.Now.AddSeconds(135);
+        var exhausted = new HttpResponseMessage(HttpStatusCode.Forbidden);
+        exhausted.Headers.Add("X-RateLimit-Remaining", "0");
+        exhausted.Headers.Add("X-RateLimit-Reset", reset.ToUnixTimeSeconds().ToString());
+        service.Next = exhausted;
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            try { await updates.Check(Installed); Require(false, "rate-limited discovery succeeded"); }
+            catch (UpdateRateLimitException error)
+            {
+                Require(error.RetryAt == reset && error.Hint.Contains(reset.ToLocalTime().ToString("HH:mm:ss")),
+                    "show local reset time");
+                new PortableUpdateHost(root).LogFailure("check", Installed, error, 330);
+            }
+        }
+        Require(service.Requests == 1, "no repeated discovery during cooldown");
+        clock.Now = reset;
+        await updates.Check(Installed);
+        Require(service.Requests == 2 && updates.CurrentLimit == null, "discovery resumes at reset");
+
+        service.Next = new(HttpStatusCode.Forbidden);
+        try { await updates.Check(Installed); Require(false, "plain 403 succeeded"); }
+        catch (HttpRequestException error)
+        {
+            Require(error is not UpdateRateLimitException && updates.CurrentLimit == null, "403 alone does not prove throttling");
+        }
+
+        var retry = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        retry.Headers.RetryAfter = new(TimeSpan.FromSeconds(20));
+        service.Next = retry;
+        var target = new ReleaseUpdate(Target, PackageId, 1, new string('a', 64));
+        try { await updates.StageAsync(target, root, null, default); Require(false, "limited download succeeded"); }
+        catch (UpdateRateLimitException error)
+        {
+            Require(error.RetryAt == reset.AddSeconds(20), "asset retry-after applied");
+            new PortableUpdateHost(root).LogFailure("stage", Target, error, 19);
+        }
+        try { await updates.Check(Installed); Require(false, "asset cooldown not shared"); }
+        catch (UpdateRateLimitException) { }
+        Require(service.Requests == 4, "API request suppressed across operations");
+        var host = new PortableUpdateHost(root);
+        host.LogFailure("stage", Target, new UpdateAssetConflictException("private/path?token=private"), 15);
+        var log = File.ReadAllText(Path.Combine(host.StateDirectory, "wpf-update.log"));
+        Require(log.Contains("phase=check version=1.0.0 reason=rate_limit elapsed_ms=330 http=403") &&
+            log.Contains("phase=stage version=2.0.0 reason=rate_limit elapsed_ms=19 http=429") &&
+            log.Contains("reason=asset_conflict") && !log.Contains("token=private"), "local failure categories only");
+    }
+
     private static async Task RunAsync()
     {
         byte[] preview = Notes("Preview version.");
@@ -75,6 +135,8 @@ internal static class ReleaseNotesTests
         Directory.CreateDirectory(scratch);
         try
         {
+            await RateLimits(Path.Combine(scratch, "rate-test"));
+            await CacheChecks(scratch, preview, archive);
             var handler = new Service { Sidecar = preview, Archive = archive };
             handler.Releases = Releases(preview, archive);
             using var http = new HttpClient(handler);
@@ -391,6 +453,8 @@ internal static class ReleaseNotesTests
 
     private sealed class Service : HttpMessageHandler
     {
+        internal HttpResponseMessage? Next;
+        internal int Requests;
         internal byte[] Sidecar = [];
         internal byte[] Archive = [];
         internal string Releases = "[]";
@@ -401,6 +465,8 @@ internal static class ReleaseNotesTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
+            Requests++;
+            if (Next is { } response) { Next = null; return response; }
             string path = request.RequestUri!.AbsolutePath;
             if (path.EndsWith($"/assets/{NotesId}", StringComparison.Ordinal))
             {

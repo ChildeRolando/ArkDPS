@@ -133,24 +133,75 @@ internal readonly record struct UpdateProgress(long Received, long Total);
 internal sealed class UpdateRequiresManualDownloadException(string message, Exception? inner = null)
     : IOException(message, inner);
 
-internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = false)
+internal sealed class UpdateRateLimitException(DateTimeOffset retryAt, HttpStatusCode status)
+    : HttpRequestException("GitHub 暂时限制了更新请求。", null, status)
+{
+    internal DateTimeOffset RetryAt { get; } = retryAt;
+    internal string Hint => $"GitHub 请求已达上限，请在 {RetryAt.ToLocalTime():MM-dd HH:mm:ss} 后重试。";
+}
+
+internal sealed partial class ReleaseUpdates(HttpClient http, bool allowTestRelease = false, TimeProvider? clock = null,
+    bool preferCache = false)
 {
     private const string Repository = "ChildeRolando/ArkDPS";
     private const int ReleasesPerPage = 100;
     private const int MaximumReleasePages = 20;
-    private static readonly HttpClient GitHub = new(new HttpClientHandler { AllowAutoRedirect = false });
-    internal static readonly ReleaseUpdates Public = new(GitHub);
+    private static readonly HttpClient GitHub = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
+    internal static readonly ReleaseUpdates Public = new(GitHub, preferCache: true);
     private static readonly Lazy<HashSet<ReleaseVersion>> Withdrawn = new(ReadWithdrawals);
     private readonly ConcurrentDictionary<ReleaseVersion, byte> observedWithdrawals = new();
     private Task<ReleaseDiscovery>? pending;
     private ReleaseVersion pendingFrom;
+    private readonly TimeProvider time = clock ?? TimeProvider.System;
+    private volatile UpdateRateLimitException? limit;
 
-    // The window calls this from the UI thread. A manual check can join the startup check.
-    public Task<ReleaseDiscovery> Check(ReleaseVersion installed)
+    // An API cooldown does not block the metadata cache or public GitHub download URLs.
+    internal UpdateRateLimitException? CurrentLimit => preferCache ? null : ApiLimit;
+    private UpdateRateLimitException? ApiLimit =>
+        limit is { } known && known.RetryAt > time.GetUtcNow() ? known : null;
+
+    // The release list, notes and package endpoints share the GitHub API quota.
+    // A redirected attachment request uses a different host and no API quota.
+    private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
     {
-        if (pending is { IsCompleted: false } && pendingFrom == installed) return pending;
-        pendingFrom = installed;
-        return pending = FindUpdates(installed);
+        bool api = request.RequestUri!.Host == "api.github.com";
+        if (api && ApiLimit is { } known)
+            throw new UpdateRateLimitException(known.RetryAt, known.StatusCode!.Value);
+        var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+        if (!api || response.StatusCode is not (HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests))
+            return response;
+        string? Header(string name) => response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null;
+        var retry = response.Headers.RetryAfter;
+        bool exhausted = Header("X-RateLimit-Remaining") == "0";
+        if (!exhausted && retry == null && response.StatusCode == HttpStatusCode.Forbidden) return response;
+
+        var now = time.GetUtcNow();
+        var at = retry?.Date ?? now + (retry?.Delta ?? TimeSpan.Zero);
+        if (exhausted && long.TryParse(Header("X-RateLimit-Reset"), NumberStyles.None, CultureInfo.InvariantCulture,
+            out long reset) && reset > at.ToUnixTimeSeconds() && reset <= DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+            at = DateTimeOffset.FromUnixTimeSeconds(reset);
+        if (at <= now) at = now.AddMinutes(1);
+        var error = new UpdateRateLimitException(at, response.StatusCode);
+        response.Dispose();
+        limit = error;
+        throw error;
+    }
+
+    private TaskCompletionSource? startupGate;
+    private readonly object checkLock = new();
+    public Task<ReleaseDiscovery> Check(ReleaseVersion installed, bool automatic = false)
+    {
+        lock (checkLock)
+        {
+            if (pending is { IsCompleted: false } && pendingFrom == installed)
+            {
+                if (!automatic) startupGate?.TrySetResult();
+                return pending;
+            }
+            pendingFrom = installed;
+            startupGate = preferCache && automatic ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+            return pending = Discover(installed, startupGate?.Task);
+        }
     }
 
     internal static string DownloadPage(ReleaseVersion version) =>
@@ -177,7 +228,19 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
                 if (note.Withdrawn) observedWithdrawals.TryAdd(note.Version, 0);
     }
 
-    private async Task<ReleaseDiscovery> FindUpdates(ReleaseVersion installed)
+    private async Task<JsonDocument> GitHubPage(ReleaseVersion installed, int page, CancellationToken token)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            $"https://api.github.com/repos/{Repository}/releases?per_page={ReleasesPerPage}&page={page.ToString(CultureInfo.InvariantCulture)}");
+        request.Headers.UserAgent.ParseAdd("ArkDPS/" + installed);
+        request.Headers.Accept.ParseAdd("application/vnd.github+json");
+        using var response = await SendAsync(request, token).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+        return JsonDocument.Parse(await ReleaseNotes.ReadBounded(stream, 8 * 1024 * 1024, token).ConfigureAwait(false));
+    }
+
+    private async Task<ReleaseDiscovery> FindUpdates(ReleaseVersion installed, JsonElement? cached = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var releases = new Dictionary<ReleaseVersion, ReleaseUpdate>();
@@ -185,20 +248,12 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
         var conflicts = new HashSet<ReleaseVersion>();
         for (int page = 1; page <= MaximumReleasePages; page++)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Get,
-                $"https://api.github.com/repos/{Repository}/releases?per_page={ReleasesPerPage}&page={page.ToString(CultureInfo.InvariantCulture)}");
-            request.Headers.UserAgent.ParseAdd("ArkDPS/" + installed);
-            request.Headers.Accept.ParseAdd("application/vnd.github+json");
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
-            using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
-            byte[] bytes = await ReleaseNotes.ReadBounded(stream, 8 * 1024 * 1024, timeout.Token).ConfigureAwait(false);
-            using var document = JsonDocument.Parse(bytes);
-            if (document.RootElement.ValueKind != JsonValueKind.Array ||
-                document.RootElement.GetArrayLength() > ReleasesPerPage)
+            using var document = cached.HasValue ? null : await GitHubPage(installed, page, timeout.Token).ConfigureAwait(false);
+            var rows = cached ?? document!.RootElement;
+            if (rows.ValueKind != JsonValueKind.Array || (!cached.HasValue && rows.GetArrayLength() > ReleasesPerPage))
                 throw new JsonException("Expected a bounded GitHub Release list.");
 
-            foreach (JsonElement release in document.RootElement.EnumerateArray())
+            foreach (JsonElement release in rows.EnumerateArray())
             {
                 string tag = release.Text("tag_name");
                 long releaseId = ReadLong(release.Get("id"));
@@ -222,7 +277,7 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
                 }
                 catch (InvalidDataException) { conflicts.Add(version); }
             }
-            if (document.RootElement.GetArrayLength() < ReleasesPerPage)
+            if (cached.HasValue || rows.GetArrayLength() < ReleasesPerPage)
                 return new(releases.Values.Where(candidate => !conflicts.Contains(candidate.Version) && !IsWithdrawn(candidate.Version))
                     .OrderByDescending(candidate => candidate.Version).ToArray(), publicReleases.Values.ToArray());
         }
@@ -278,7 +333,10 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
         deadline.CancelAfter(TimeSpan.FromSeconds(8));
         try
         {
-            using var response = await OpenAsset(target.Version, asset.AssetId, deadline.Token).ConfigureAwait(false);
+            if (cachedNotes.TryGetValue(asset, out var verified))
+                return ReleaseNotes.Parse(verified, target, deadline.Token);
+            using var response = await OpenAsset(target.Version, asset.AssetId, ReleaseNotes.AssetName(target.Version),
+                deadline.Token).ConfigureAwait(false);
             if (response.Content.Headers.ContentLength is long declared && declared != asset.Size)
                 return new(null, null, "说明资产与发行记录不一致，区间内可能缺少内容。");
             using var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
@@ -494,7 +552,8 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromMinutes(15));
-        using var response = await OpenAsset(update.Version, update.AssetId, timeout.Token).ConfigureAwait(false);
+        string name = update.IsLayered ? ReleaseUpdate.LayeredAssetName(update.Version) : ReleaseUpdate.AssetName(update.Version);
+        using var response = await OpenAsset(update.Version, update.AssetId, name, timeout.Token).ConfigureAwait(false);
         await Consume(response, update, destination, progress, timeout.Token).ConfigureAwait(false);
     }
 
@@ -531,16 +590,30 @@ internal sealed class ReleaseUpdates(HttpClient http, bool allowTestRelease = fa
             throw new UpdateAssetConflictException("更新包 SHA-256 校验失败。");
     }
 
-    private async Task<HttpResponseMessage> OpenAsset(ReleaseVersion version, long assetId, CancellationToken token)
+    private async Task<HttpResponseMessage> OpenAsset(ReleaseVersion version, long assetId, string name, CancellationToken token)
     {
+        if (preferCache)
+        {
+            // Only canonical names computed by this client. The cache cannot supply a download URL.
+            var direct = new Uri($"https://github.com/{Repository}/releases/download/v{version}/{name}");
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            try { return await OpenGitHubAsset(version, direct, deadline.Token).ConfigureAwait(false); }
+            catch (Exception error) when (!token.IsCancellationRequested &&
+                error is HttpRequestException or IOException or OperationCanceledException) { }
+        }
         var endpoint = new Uri($"https://api.github.com/repos/{Repository}/releases/assets/{assetId.ToString(CultureInfo.InvariantCulture)}");
-        Uri uri = endpoint;
+        return await OpenGitHubAsset(version, endpoint, token).ConfigureAwait(false);
+    }
+
+    private async Task<HttpResponseMessage> OpenGitHubAsset(ReleaseVersion version, Uri uri, CancellationToken token)
+    {
         for (int redirects = 0; redirects <= 3; redirects++)
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
             request.Headers.UserAgent.ParseAdd("ArkDPS/" + version);
             request.Headers.Accept.ParseAdd("application/octet-stream");
-            var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            var response = await SendAsync(request, token).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.OK) return response;
             using (response)
             {
