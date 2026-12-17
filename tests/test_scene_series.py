@@ -59,7 +59,7 @@ def sample(count=10, drills=True, *, offset=0, time_offset=None):
             stage="fixture",
             config=s.digest(cfg),
             speed=None if timeout else 2,
-            frame=None if timeout else 80,
+            frame=None if timeout else 100,
             command_sent=not timeout,
             action_ids=[str(UUID(int=1000 * seq + j)) for j in range(len(cfg["battle"]["actions"]))],
             submitted_ns=None if timeout else wall + 1500,
@@ -87,9 +87,9 @@ def sample(count=10, drills=True, *, offset=0, time_offset=None):
                     id=rid,
                     window=60,
                     optional=False,
-                    observed=11 if not j else 80,
-                    source=7,
-                    uid=7,
+                    observed=11 if not j else 81,
+                    source=7 if not j else 0,
+                    uid=7 if not j else 0,
                     submitted=10 if not j else 0,
                     state="confirmed" if not j else "unavailable",
                 )
@@ -128,7 +128,7 @@ def sample(count=10, drills=True, *, offset=0, time_offset=None):
         else:
             events[2]["frame"] = 0
             events[3].update(speed=2, frame=4)
-            events[4].update(natural=True, frame=80)
+            events[4].update(natural=True, frame=ticket["frame"])
             events[5]["outcome"] = "victory"
         ticket["lifecycle"] = events
         files = [
@@ -180,6 +180,29 @@ def sample(count=10, drills=True, *, offset=0, time_offset=None):
     )
 
 
+def load_sample(index, *, require_campaign=True):
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "index.json"
+        data = json.dumps(index).encode()
+        path.write_bytes(data)
+        return s.load(path, sha256(data).hexdigest(), require_campaign=require_campaign)
+
+
+def external_sample(count):
+    index = sample(count, False)
+    scene = index["scene"]
+    scene["start"] = "external"
+    for row in index["attempts"]:
+        row["raw"]["scene.json"]["sha256"] = row["config"] = s.digest(scene)
+        row["external_capture"] = "unknown"
+        row["start_ns"] = row["submitted_ns"] - 2
+        row["lifecycle"][0]["start_by_ns"] = row["start_ns"] + 50
+        pin_events(row)
+        marker = dict(action="start", pid=row["pid"], run=row["run"])
+        row["raw"]["lifecycle/start.json"] = dict(bytes=25, sha256=s.digest(marker))
+    return index
+
+
 class TestSeries(unittest.TestCase):
     def test_separate_denominators(self):
         r = s.review(sample())
@@ -206,35 +229,18 @@ class TestSeries(unittest.TestCase):
                 s.load(p, sha256(data).hexdigest())
 
     def test_required_campaign_does_not_accept_short_or_partial_exports(self):
-        with TemporaryDirectory() as tmp:
-            index = Path(tmp) / "export.json"
-            for series in (
-                sample(9),
-                sample(10, False),
-                dict(sample(), schema="arkdps.scene-series-partial/1"),
-            ):
-                raw = json.dumps(series).encode()
-                index.write_bytes(raw)
-                with self.assertRaises(ValueError):
-                    s.load(index, sha256(raw).hexdigest(), require_campaign=True)
-            raw = json.dumps(sample()).encode()
-            index.write_bytes(raw)
-            self.assertTrue(
-                s.load(index, sha256(raw).hexdigest(), require_campaign=True)["reset_coverage"]
-            )
+        for series in (
+            sample(9),
+            sample(10, False),
+            dict(sample(), schema="arkdps.scene-series-partial/1"),
+        ):
+            with self.assertRaises(ValueError):
+                load_sample(series)
+        self.assertTrue(load_sample(sample())["reset_coverage"])
 
     def test_external_start_pin_and_deadline(self):
-        index = sample(1, False)
-        scene = index["scene"]
-        scene["start"] = "external"
+        index = external_sample(1)
         row = index["attempts"][0]
-        row["raw"]["scene.json"]["sha256"] = row["config"] = s.digest(scene)
-        row["external_capture"] = "unknown"
-        row["start_ns"] = row["submitted_ns"] - 2
-        row["lifecycle"][0]["start_by_ns"] = row["start_ns"] + 50
-        pin_events(row)
-        marker = dict(action="start", pid=row["pid"], run=row["run"])
-        row["raw"]["lifecycle/start.json"] = dict(bytes=25, sha256=s.digest(marker))
         self.assertEqual(s.review(index)["counts"]["started"], 1)
         for update in (
             dict(start_ns=row["submitted_ns"] + 1),
@@ -244,18 +250,26 @@ class TestSeries(unittest.TestCase):
         ):
             with self.subTest(update=update), self.assertRaisesRegex(ValueError, "wrong_external"):
                 s.review(dict(index, attempts=[dict(row, **update)]))
-        row["raw"]["lifecycle/start.json"]["sha256"] = s.digest(dict(marker, pid=99))
+        row["raw"]["lifecycle/start.json"]["sha256"] = s.digest(
+            dict(action="start", pid=99, run=row["run"])
+        )
         with self.assertRaisesRegex(ValueError, "wrong_external"):
             s.review(index)
 
-    def test_explicit_opt_out_pins_the_same_start_event(self):
-        index = sample(1, False)
-        scene = index["scene"]
-        scene["start"] = "external"
+    def test_external_request_must_be_submitted_before_deadline(self):
+        index = external_sample(10)
         row = index["attempts"][0]
-        row["raw"]["scene.json"]["sha256"] = row["config"] = s.digest(scene)
-        row["start_ns"] = row["submitted_ns"] - 2
-        row["lifecycle"][0]["start_by_ns"] = row["start_ns"] + 50
+        deadline = row["lifecycle"][0]["start_by_ns"]
+        row["submitted_ns"] = deadline - 1
+        self.assertTrue(load_sample(index, require_campaign=False)["continuous_ten"])
+        for delay in (0, 1):
+            row["submitted_ns"] = deadline + delay
+            with self.subTest(delay=delay), self.assertRaisesRegex(ValueError, "wrong_external_start"):
+                load_sample(index, require_campaign=False)
+
+    def test_explicit_opt_out_pins_the_same_start_event(self):
+        index = external_sample(1)
+        row = index["attempts"][0]
         marker = dict(action="start", pid=row["pid"], run=row["run"],
                       birth_filetime=row["birth"], without_recorder=True)
         row["raw"]["lifecycle/start.json"] = dict(bytes=90, sha256=s.digest(marker))
@@ -317,10 +331,101 @@ class TestSeries(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing_evidence"):
             s.review(index)
 
+    def test_first_submission_may_equal_but_not_precede_battle_start(self):
+        index = sample()
+        row = index["attempts"][-1]
+        started, running = row["lifecycle"][2:4]
+        started["frame"], running["frame"] = 10, 13
+        pin_events(row)
+        self.assertTrue(load_sample(index)["continuous_ten"])
+        for frame in (11, 12):
+            started["frame"] = frame
+            pin_events(row)
+            with self.subTest(frame=frame), self.assertRaisesRegex(ValueError, "invalid_action_clock"):
+                load_sample(index)
+
+    def test_first_observation_without_submission_uses_battle_start(self):
+        index = sample(1, False)
+        row = index["attempts"][0]
+        action = index["scene"]["battle"]["actions"][0]
+        action["op"] = "observe"
+        del action["direction"]
+        row["raw"]["scene.json"]["sha256"] = row["config"] = s.digest(index["scene"])
+        receipt = row["actions"][0]
+        receipt.update(op="observe", submitted=0, source=0)
+        del receipt["direction"]
+        started, running = row["lifecycle"][2:4]
+        started["frame"], running["frame"] = 11, 12
+        pin_events(row)
+        self.assertEqual(s.review(index)["counts"]["normal_completed"], 1)
+        started["frame"] = 12
+        pin_events(row)
+        with self.assertRaisesRegex(ValueError, "invalid_action_clock"):
+            s.review(index)
+
+    def test_unavailable_requires_expired_window_and_no_submission_or_unit(self):
+        index = sample()
+        row = index["attempts"][1]
+        failure = row["actions"][1]
+        self.assertTrue(load_sample(index)["reset_coverage"])
+        for update in (
+            dict(observed=20),
+            dict(observed=80),
+            dict(submitted=21, source=7),
+            dict(submitted=21),
+            dict(source=7),
+            dict(uid=7),
+        ):
+            row["actions"][1] = dict(failure, **update)
+            with self.subTest(update=update), self.assertRaisesRegex(ValueError, "invalid_unavailable"):
+                load_sample(index)
+
+    def test_unconfirmed_requires_submission_and_full_confirmation_wait(self):
+        index = sample()
+        row = index["attempts"][1]
+        failure = dict(row["actions"][1], state="unconfirmed", submitted=80, source=7, observed=98)
+        row["actions"][1] = failure
+        self.assertTrue(load_sample(index)["reset_coverage"])
+        for update in (
+            dict(submitted=0, source=0, observed=81),
+            dict(submitted=0),
+            dict(submitted=19),
+            dict(submitted=81, observed=99),
+            dict(source=0),
+            dict(uid=7),
+            dict(observed=97),
+        ):
+            row["actions"][1] = dict(failure, **update)
+            with self.subTest(update=update), self.assertRaisesRegex(ValueError, "invalid_unconfirmed"):
+                load_sample(index)
+
+    def test_next_submission_must_follow_previous_observation(self):
+        index = sample()
+        deploy, skill = index["attempts"][1]["actions"]
+        skill.update(state="unconfirmed", submitted=20, source=7, observed=38)
+        deploy["observed"] = 19
+        self.assertTrue(load_sample(index)["reset_coverage"])
+        deploy["observed"] = 20
+        with self.assertRaisesRegex(ValueError, "invalid_action_clock"):
+            load_sample(index)
+
+    def test_only_submitted_operations_can_be_unconfirmed(self):
+        index = sample(1, False)
+        row = index["attempts"][0]
+        scene = index["scene"]
+        receipt = row["actions"][0]
+        receipt.update(state="unconfirmed", observed=29, uid=0)
+        self.assertEqual(s.validate_actions(scene, row), [receipt["id"]])
+        scene["battle"]["actions"][0]["op"] = receipt["op"] = "observe"
+        del scene["battle"]["actions"][0]["direction"], receipt["direction"]
+        with self.assertRaisesRegex(ValueError, "invalid_unconfirmed"):
+            s.validate_actions(scene, row)
+
     def test_unrelated_unit_or_operation(self):
         for update in (
             dict(state="confirmed", submitted=21, uid=99, source=99),
             dict(state="confirmed", submitted=21, uid=7, source=90),
+            dict(state="unconfirmed", submitted=21, source=99),
             dict(state="unavailable", submitted=81),
             dict(source=True),
         ):

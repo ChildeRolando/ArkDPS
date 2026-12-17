@@ -28,6 +28,17 @@ python -B -X utf8 -m acceptance.local_runtime.scene_series $CombinedIndex --sha2
 
 这些记录说明靶场执行和复位情况。产品数据、账本和性能均由外部验收方处理，复核结果中的 `product_validation` 保持 `not_run`。
 
+## 实时回执的时间边界
+
+外部放行和实际提交都要在有效期内，满足 `ready.wall_ns ≤ start_ns ≤ submitted_ns < ready.start_by_ns`。提交时刻还须早于或等于 `requested.wall_ns`。即使放行文件按时写入，恰在截止时刻提交也算过期。
+
+首个动作可以在 `started.frame` 当帧提交。没有提交时按实际观察帧判断。后续动作必须晚于前一动作的观察帧，所有观察都须在终局帧或之前完成。
+
+| 失败状态 | 可接受的回执 |
+|---|---|
+| 不可用 `unavailable` | 观察帧严格晚于计划帧加窗口长度。提交帧、来源和确认 UID 均为零。 |
+| 未确认 `unconfirmed` | 在动作窗口内提交，含首尾帧。来源非零，技能和撤退须对应已部署单位。自提交起至少等待 18 帧，确认 UID 为零。纯观察动作不能提交。 |
+
 ## 2026 年 12 月 17 日实机结果
 
 [查看脱敏汇总及两个原始索引的摘要](../acceptance/local_runtime/evidence/ark42-series-20261217.json)。两批使用同一 CN PC 2.8.01 专用离线客户端版本、资源版本、战斗控制器和 1-7 双倍速基线配置。均按游戏时钟推进并自然结算。复位组的超时案例没有开战。只读复核不增加启动次数。

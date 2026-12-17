@@ -15,6 +15,7 @@ from uuid import UUID
 STATES = ["ready", "requested", "started", "running", "ended", "released", "reclaimed"]
 DRILLS = ["baseline", "action_failure", "recovery", "external_timeout"]
 EPOCH = 116444736000000000
+CONFIRMATION_WAIT_FRAMES = 18  # Real-time controller's natural.lua.in
 
 
 def require(value, reason):
@@ -59,7 +60,7 @@ def validate_actions(scene, row):
         return []
     pending = dict(zip(ids, expected))
     failures = []
-    last_observed = -1
+    earliest_frame = row["lifecycle"][2]["frame"]  # started
     deployed = {}
     identities = set()
     for position, receipt in enumerate(row["actions"]):
@@ -87,11 +88,11 @@ def validate_actions(scene, row):
             and number(receipt["uid"])
             and number(submitted)
             and number(observed)
-            and last_observed < (submitted or observed)
+            and earliest_frame <= (submitted or observed)
             and frame <= observed <= row["frame"],
             "invalid_action_clock",
         )
-        last_observed = observed
+        earliest_frame = observed + 1
         if action["op"] in ("deploy", "place"):
             require("direction" in action, "missing_direction")
         if "direction" in action:
@@ -102,8 +103,8 @@ def validate_actions(scene, row):
                 "wrong_direction",
             )
         state = receipt["state"]
+        pos = (action["actor"], action["row"], action["col"])
         if state in ("confirmed", "already_active"):
-            pos = (action["actor"], action["row"], action["col"])
             if action["op"] in ("deploy", "observe", "place"):
                 require(receipt["uid"] not in identities, "reused_unit")
                 identities.add(receipt["uid"])
@@ -132,11 +133,24 @@ def validate_actions(scene, row):
                 "invalid_observation",
             )
         else:
-            require(state in ("unavailable", "unconfirmed"), "unexpected_action_state")
-            require(
-                submitted == 0 or frame <= submitted <= frame + window and submitted < observed,
-                "expired_failed_action",
-            )
+            if state == "unavailable":
+                require(
+                    submitted == receipt["source"] == receipt["uid"] == 0
+                    and observed > frame + window,
+                    "invalid_unavailable_action",
+                )
+            else:
+                require(state == "unconfirmed", "unexpected_action_state")
+                require(
+                    action["op"] != "observe"
+                    and frame <= submitted <= frame + window
+                    and receipt["source"] > 0
+                    and receipt["uid"] == 0
+                    and observed >= submitted + CONFIRMATION_WAIT_FRAMES,
+                    "invalid_unconfirmed_action",
+                )
+                if action["op"] not in ("deploy", "place"):
+                    require(deployed.get(pos) == receipt["source"], "different_unit")
             if not receipt["optional"]:
                 failures.append(rid)
     require(
@@ -302,8 +316,7 @@ def validate_slot(row, case, scene):
                 and refs["lifecycle/start.json"]["sha256"] == digest(marker)
                 and number(row.get("start_ns"), 1)
                 and number(ready.get("start_by_ns"), 1)
-                and ready["wall_ns"] <= row["start_ns"] <= ready["start_by_ns"]
-                and row["start_ns"] <= row["submitted_ns"]
+                and ready["wall_ns"] <= row["start_ns"] <= row["submitted_ns"] < ready["start_by_ns"]
                 and row["external_capture"] == ("not_requested" if no_recorder else "unknown"),
                 "wrong_external_start",
             )
