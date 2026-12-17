@@ -296,6 +296,20 @@ def _wait_for_native_retry(stop, delay):
             return
 
 
+def _wait_for_native_cadence(stop, started):
+    """Pace an accepted sample on the same high-resolution clock as its next read."""
+    now = time.perf_counter()
+    due = max(started + COLLECTION_PERIOD, now + COLLECTION_MIN_REST)
+    # Event.wait can run a Windows timer tick (~15.6 ms) late. Keep the
+    # bulk cancellable, then wait out only the residual, without spinning.
+    bulk = due - now - .016
+    if bulk > 0 and stop.wait(bulk):
+        return
+    remaining = due - time.perf_counter()
+    if remaining > 0:
+        _wait_for_native_retry(stop, remaining)
+
+
 def _native_clock_busy(error):
     """Only typed acquisition evidence qualifies; messages and RPC retries do not."""
     leaf_busy = False
@@ -2988,7 +3002,7 @@ class CollectionWorker:
                         held, opening_retry = opening_retry, None
                         scheduled, retry_plan, retry_timing = retry_plan, None, None
                         previous_wait, wait_trace, rejected_attempt = wait_trace, None, None
-                        next_live_read = None
+                        next_live_read = native_live_start = None
                         clock_retry_delay = None
                         retry_at = opening_progress = None
                         try:
@@ -3177,6 +3191,8 @@ class CollectionWorker:
                                 and self.native_pc_observer_factory is None and self.arkframework_root is None
                                 and getattr(self.session.observer, 'native_clock_busy_retry', False) is True
                                 and getattr(self.session.observer, 'contract', None) is NATIVE_PC_CONTRACT)
+                            precise_clock = (clock_retry and native_clock_owner is not None
+                                             and sys.platform == 'win32' and sys.version_info >= (3, 11))
                             if clock_retry:
                                 owner = (current_revision, self.session, self.session.observer, runtime, feed, sessions,
                                          native_clock_owner)
@@ -3245,7 +3261,12 @@ class CollectionWorker:
                                     if sample.get('state') == 2 and sample.get('frame') is not None:
                                         frame = (sample.get('battle_id'), sample['frame'])
                                         if frame != last_live_frame:
-                                            next_live_read = started + COLLECTION_PERIOD
+                                            if (precise_clock and sessions.state == 'playing'
+                                                    and _ordinary_clock_point(sample, include_transitions=True)
+                                                    and sample['speed'] > 0):
+                                                native_live_start = read_perf
+                                            else:
+                                                next_live_read = started + COLLECTION_PERIOD
                                         last_live_frame = frame
                                 capture_health.observe(now=finished, started=started,
                                     generation=sessions.generation,
@@ -3271,8 +3292,7 @@ class CollectionWorker:
                                         and not self.stop.is_set() and current_revision == self._request_revision
                                         and _native_clock_busy(exc)):
                                     now_perf = time.perf_counter()
-                                    paced = (native_clock_owner is not None and lifecycle == 'playing'
-                                             and sys.platform == 'win32' and sys.version_info >= (3, 11)
+                                    paced = (precise_clock and lifecycle == 'playing'
                                              and getattr(sessions, 'latest_sample', None) is anchor)
                                     target = _ordinary_retry_target(prior_clock_point, clock_point, exc) if paced else None
                                     burst, attempt = clock_burst[1:]
@@ -3448,15 +3468,17 @@ class CollectionWorker:
                         # Idle, paused and retry paths keep their existing backoff.
                         if (pending_capture_health or pending_performance or pending_attempts) and clock_retry_delay is None:
                             flush_capture_health()  # Keep disk I/O out of a pending native burst.
-                        delay = (clock_retry_delay if clock_retry_delay is not None else
-                                 COLLECTION_PERIOD if next_live_read is None else
-                                 max(COLLECTION_MIN_REST, next_live_read - time.monotonic()))
                         if retry_at is not None:
                             now_perf = time.perf_counter()
                             delay = max(NATIVE_BUSY_REST, retry_at - now_perf)
                             retry_plan = (read_perf, retry_at, now_perf + delay)
                             _wait_for_native_retry(self.stop, delay)
+                        elif native_live_start is not None:
+                            _wait_for_native_cadence(self.stop, native_live_start)
                         else:
+                            delay = (clock_retry_delay if clock_retry_delay is not None else
+                                     COLLECTION_PERIOD if next_live_read is None else
+                                     max(COLLECTION_MIN_REST, next_live_read - time.monotonic()))
                             if clock_retry_delay is not None and rejected_attempt is not None:
                                 now_perf = time.perf_counter()
                             self.stop.wait(delay)

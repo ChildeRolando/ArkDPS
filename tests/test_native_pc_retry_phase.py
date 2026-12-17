@@ -76,16 +76,20 @@ def test_sustained_rejections_keep_three_start_cap_and_reset_on_success(tmp_path
         sessions.latest_sample = next(samples)
         return sessions.latest_sample
 
+    rejecting = False
+
     def busy(session, worker):
+        nonlocal rejecting
+        rejecting = True
         retry(failure('clock'))
 
     waits_seen = []
 
     def align(worker, sessions, clock, delay):
         # Reproduce a periodic wake after the previous burst.
-        if delay == .2:
+        if rejecting and delay == .2:
             waits_seen.append(delay)
-        if repeated and delay == .2 and len(waits_seen) == warmup + 1:
+        if repeated and rejecting and delay == .2 and len(waits_seen) == 1:
             clock.perf += .006
 
     _, starts, waits, _, _ = run_worker(tmp_path, monkeypatch,
@@ -111,15 +115,19 @@ def test_earlier_start_cannot_buy_an_extra_read(tmp_path, monkeypatch):
         sessions.latest_sample = next(samples)
         return sessions.latest_sample
 
+    rejecting = False
+
     def busy(session, worker):
+        nonlocal rejecting
+        rejecting = True
         retry(failure('clock'))
 
     rests = []
 
     def align(worker, sessions, clock, delay):
-        if delay == .2:
+        if rejecting and delay == .2:
             rests.append(delay)
-            if len(rests) == warmup + 1:
+            if len(rests) == 1:
                 clock.perf += .014
 
     _, starts, _, _, _ = run_worker(tmp_path, monkeypatch,

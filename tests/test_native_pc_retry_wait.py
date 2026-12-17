@@ -152,13 +152,28 @@ def run(tmp_path, monkeypatch, stage, *, backend='native', version=(3, 12), **op
         session.runtime.sessions.latest_sample = next(points)
         return session.runtime.sessions.latest_sample
 
+    # Warm-up may use multiple interruptible sleeps. Measure only the
+    # rejected burst, including its original backoff and final stop.
+    rejected = False
+    on_wait = options.pop('on_wait', None)
+    retry_waits = []
+
     def reject(session, worker):
+        nonlocal rejected
+        rejected = True
         retry(failure(stage))
 
+    def observe(worker, sessions, clock, delay):
+        if rejected:
+            retry_waits.append(delay)
+            if on_wait:
+                on_wait(worker, sessions, clock, delay)
+
     monkeypatch.setattr(bridge, 'sys', SimpleNamespace(**dict(vars(bridge.sys), platform='win32', version_info=version)))
-    worker, starts, waits, sessions, events = run_worker(
-        tmp_path, monkeypatch, [accept, accept, reject, reject, reject], backend=backend, **options)
-    return worker, [t - starts[2] for t in starts[2:]], waits[2:], sessions, events
+    worker, starts, _, sessions, events = run_worker(
+        tmp_path, monkeypatch, [accept, accept, reject, reject, reject], backend=backend,
+        on_wait=observe, **options)
+    return worker, [t - starts[2] for t in starts[2:]], retry_waits, sessions, events
 
 
 @pytest.mark.parametrize('stage,target', [
@@ -315,7 +330,7 @@ def test_production_acquisition_carries_real_crossing_to_worker(tmp_path, monkey
         return create
 
     def late_wake(worker, sessions, clock, delay):
-        if delay < .2:
+        if attempt >= 3 and delay < .2:
             clock.perf += oversleep
 
     _, starts, _, _, events = run_worker(tmp_path, monkeypatch, session_factory=factory, backend='native',
