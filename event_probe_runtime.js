@@ -3784,6 +3784,9 @@ function recordHpTransfer(tx,ledger,write,hp,lifecycle){
  const transfer=[frame.frameId,kind,before,hp,null];
  tx.transfers.push(transfer);write.atomicTransfer=transfer;frame.hasResourceWrite=true;
  if(frame.targetIntervalOpening)frame.targetIntervalOpening.hasOwnTransfer=true;
+ // A window spans only this instance, including its same-target descendants.
+ // Unlike lastTransfer this also witnesses an actual stationary setter.
+ if(frame.targetWindow)frame.targetWindow.lastWrite=index;
  if(delta!==0)ledger.lastTransfer=index;
  if(kind!=='rebase'&&delta<0){
   frame.firstDebit??=index;
@@ -4723,16 +4726,30 @@ function atomicEmitHpCommit(tx,scope,end){
  }catch(_){hpContextDropped++;}
  return receipt.sequence;
 }
-function atomicModifierClosingHp(frame,end,terminalCid=frame.postFinishTargetCid,targetClass=null){
+function atomicModifierClosingHp(frame,end,terminalCid=frame.postFinishTargetCid,targetClass=null,returnTarget=null){
  const {scope,targetId,uid}=frame;
  if(!uid||!sameAtomicScope(end)||!sameMitigationTime(scope.when,end))return null;
  try{
   // This callback owns its modifier target at leave. Never use a child's
   // target address to read the object later from the root callback.
   const target=scope.mod.add(0x10).readPointer();
-  if(atomicTargetKey(target)!==targetId||damageTargetUid(target)!==uid)return null;
+  const instance=atomicTargetKey(target);
+  if(instance!==targetId)return null;
+  const currentUid=damageTargetUid(target);
+  if(currentUid!==uid)return null;
   if(targetClass&&!target.readPointer().equals(targetClass))return null;
-  if(terminalCid!==undefined&&(!matchesOpeningAutoChessScope(scope,end)||targetKey(target)!==terminalCid))return null;
+  if(terminalCid!==undefined){
+   if(!matchesOpeningAutoChessScope(scope,end))return null;
+   const id=targetKey(target);
+   if(id!==terminalCid)return null;
+   if(returnTarget){
+    const entry=scope.settlementDomainEntry;
+    if(scope.mod.add(0x60).readS32()!==entry.targetType||scope.mod.add(0x68).readS32()!==entry.type)return null;
+    returnTarget.target_instance=instance;
+    returnTarget.target_uid=String(currentUid);
+    returnTarget.target_cid=id;
+   }
+  }
   return targetHp(target);
  }catch(e){return null;}
 }
@@ -4766,16 +4783,20 @@ function atomicObserveDirectTargetIntervalExit(frame,ledger,end){
 }
 // Only this callback owns the target on exit. Detach its scalar endpoints
 // now, and defer the entire target's publication until all siblings close.
-function atomicCloseTargetWindow(frame,ledger,end,opening){
- const after=atomicModifierClosingHp(frame,end,opening.cid,opening.klass);
- const scope=frame.scope;
- if(!frame.atomicHpEvent&&!scope.settlementCandidate&&
+function atomicCloseTargetWindow(tx,frame,ledger,end,opening){
+ const scope=frame.scope,domain=scope.settlementDomainEntry;
+ // HP operations have their own return even if no damage event was issued.
+ // Only a real write to this instance in this window can witness that close.
+ const independent=!frame.atomicHpEvent&&domain?.targetType===0&&opening.lastWrite!==undefined&&
+  !scope.mitigationModifierReused&&!scope.nestedModifierConflict&&!scope.tokenRetired&&
+  frame.atomicHpDebit===0;
+ const witness=independent?{frames_seen:tx.frames.size,last_write:opening.lastWrite}:null;
+ const after=atomicModifierClosingHp(frame,end,opening.cid,opening.klass,witness);
+ if(!frame.atomicHpEvent&&domain?.targetType!==0&&!scope.settlementCandidate&&
     !scope.mitigationModifierReused&&!scope.atomicSourceConflict&&!scope.tokenRetired&&
-    !scope.sourceReferenceUnknown&&scope.settlementDomainEntry?.kind==='potential'){
-  // Verify the non-damage operation on its own return, before releasing
-  // its modifier. Only scalar window facts may survive into root close.
-  opening.observationOnly=scope.settlementDomainEntry.type===0&&
-   settlementScopeQualification(scope,end)==='outside'&&
+    !scope.sourceReferenceUnknown&&domain?.kind==='potential'){
+  // Operations outside HP still need a real closing hit and cannot write HP.
+  opening.observationOnly=settlementScopeQualification(scope,end)==='outside'&&
    !scope.tokenRetired&&matchesOpeningAutoChessScope(scope,end);
  }
  const debit=ledger.totalHpDebit-opening.debit,heal=ledger.totalHpHeal-opening.heal,
@@ -4787,7 +4808,8 @@ function atomicCloseTargetWindow(frame,ledger,end,opening){
   ledger.hpDiscontinuity??='invalid_target_close';return;
  }
  ledger.closingHp=after;
- opening.receipt=frame.targetHpInterval={version:4,frame_id:frame.frameId,
+ opening.receipt=frame.targetHpInterval={version:witness?6:4,frame_id:frame.frameId,
+  ...(witness?{exit_witness:witness}:{}),
   entry_sequence:frame.entrySequence,exit_sequence:sequence,target_cid:opening.cid,
   hp_before:opening.hp,hp_after:after,total_hp_debit:debit,total_hp_heal:heal,total_maxhp_rebase:rebase};
 }
@@ -4806,7 +4828,7 @@ function atomicTargetWindowsConserve(ledger){
 function atomicObserveTargetIntervalExit(tx,frame,ledger,end){
  const opening=frame.targetIntervalOpening,witness=ledger.postFinishWitness;
  if(!opening)return;
- if(atomicHitEvidence)return atomicCloseTargetWindow(frame,ledger,end,opening);
+ if(atomicHitEvidence)return atomicCloseTargetWindow(tx,frame,ledger,end,opening);
  if(!(frame.atomicHpDebit>0))return;
  if(ledger.postFinishZeroFrames===opening.zeroChildren){
   atomicObserveDirectTargetIntervalExit(frame,ledger,end);return;

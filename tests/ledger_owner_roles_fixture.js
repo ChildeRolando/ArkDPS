@@ -70,4 +70,40 @@ function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=t
   const ack=f.context.rpc.exports.ackEvents(mark.sequence);
   return {events:batch.events,batch,mark,ack,replay};
 }
-module.exports={run};
+
+// A plan element [target index, player flag, operation, ...actions] holds
+// signed HP costs and nested elements in their actual setter order.
+function tree(plan,owned=true,atReturn=null){
+  const {f,source,enemy}=harness({main:true,hitEvidence:true,shieldExecute:true});
+  const npc=enemy('enemy_attacker',803),nil=f.ptr(0);
+  f.write(npc.add(0x10),f.alloc());
+  const targets=[enemy('enemy_unit',801),enemy('enemy_unit',802)],hp=[100,100];
+  for(const t of targets)f.write(t.add(0x40),fixed(100));
+  const held=owned&&installOwnedShield(f,[source,npc,...targets],{finishWitnesses:true});
+  const apply=f.callback('ApplyModifier',f.entity),take=f.callback('OnTakeDamage',f.unitClass);
+  const setter=f.callback('SetHpInternal',f.entity);
+  function visit([i,player,type,...steps]){
+    const real=steps.reduce((sum,step)=>Array.isArray(step)?sum:sum+step,0);
+    const t=targets[i],m=f.modifier(player?source:npc,t,Math.abs(real),0,type);
+    const a={threadId:1},u={threadId:1};
+    apply.onEnter.call(a,[t,m,nil]);
+    if(type!==4){take.onEnter.call(u,[t,m,nil]);take.onLeave.call(u);}
+    for(const step of steps){
+      if(Array.isArray(step)){visit(step);continue;}
+      const w={threadId:1};
+      setter.onEnter.call(w,[t]);
+      hp[i]-=step;
+      f.write(t.add(0x40),fixed(hp[i]));
+      setter.onLeave.call(w);
+    }
+    f.write(m.add(0x48),fixed(-real));
+    if(atReturn)atReturn({f,m,t,targets,player});
+    apply.onLeave.call(a);
+  }
+  visit(plan);
+  const replay=held?held.finish():null,mark=f.mark();
+  const batch=f.context.rpc.exports.readEvents(0,mark.sequence);
+  const ack=f.context.rpc.exports.ackEvents(mark.sequence);
+  return {events:batch.events,batch,mark,ack,replay};
+}
+module.exports={run,tree};

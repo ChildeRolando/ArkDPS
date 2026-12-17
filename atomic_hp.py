@@ -302,25 +302,30 @@ def _verify_target_windows(record, body, nodes, hits, fresh_floor):
     amounts = ('total_hp_debit', 'total_hp_heal', 'total_maxhp_rebase')
     fields = {'version', 'frame_id', 'entry_sequence', 'exit_sequence', 'target_cid',
               'hp_before', 'hp_after', *amounts}
+    layouts = {4: fields, 5: fields | {'closing_frame_id'}, 6: fields | {'exit_witness'}}
     owners, groups = {}, {}
     for window in windows:
-        envelope = type(window) is dict and window.get('version') == 5
-        expected = fields | {'closing_frame_id'} if envelope else fields
-        _require(type(window) is dict and window.keys() == expected and type(window['version']) is int
-                 and window['version'] in (4, 5) and _integer(window['frame_id']), 'invalid target window')
+        version = window.get('version') if type(window) is dict else None
+        _require(type(version) is int and version in layouts and window.keys() == layouts[version]
+                 and _integer(window['frame_id']), 'invalid target window')
         owner = window['frame_id']
         node = nodes.get(owner)
         _require(node is not None and owner not in owners, 'invalid target window owner')
         index = node['target_index']
         entered, exited = window['entry_sequence'], window['exit_sequence']
-        if envelope:
+        if version == 6:
+            # Resource owner only. Its own return and the last writer are
+            # independently checked during transfer replay, never by a hit.
+            _require(node['event_sequence'] is None and node['hp_loss'] == 0, 'payable resource window')
+        elif version == 5:
             _require(node['event_sequence'] is None and node['damage_type'] == 0 and node['hp_loss'] == 0
                      and _integer(window['closing_frame_id']), 'invalid observation-only window')
         else:
             _require(node['event_sequence'] == exited, 'target window lacks its original hit')
         _require(index != primary and targets[index]['verified']
-                 and _integer(entered, zero=True) and _integer(exited)
-                 and fresh_floor <= entered < exited < record['sequence']
+                 and _integer(entered, zero=True) and _integer(exited, zero=True)
+                 and fresh_floor <= entered <= exited < record['sequence']
+                 and (version == 6 or entered < exited)
                  and isinstance(window['target_cid'], str) and 0 < len(window['target_cid']) <= 128,
                  'target window has no bound owner')
         _require(all(_number(window[k], positive=True) for k in ('hp_before', 'hp_after', *amounts[:2]))
@@ -341,7 +346,7 @@ def _verify_target_windows(record, body, nodes, hits, fresh_floor):
         index = node['target_index']
         if not entering:
             if key in owners:
-                _require(key in witnessed, 'target window lacks its own closing witness')
+                _require(owners[key]['version'] == 6 or key in witnessed, 'target window lacks its own closing witness')
                 del active[index]
             continue
         stack.append((key, False))
