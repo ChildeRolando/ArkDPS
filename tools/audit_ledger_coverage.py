@@ -7,6 +7,7 @@ are reported separately. No game, database or active collector is needed.
 import argparse
 from collections import Counter, defaultdict
 from hashlib import sha256
+from itertools import pairwise
 import json
 import re
 from math import isclose, isfinite
@@ -84,6 +85,43 @@ def components(fact, result):
     return actual
 
 
+def _activity_position(steps, cursor, frame):
+    """Locate a sampled caller in the target's sequence of pushes and pops.
+
+    A cursor counts completed transfers. A frame can be exposed repeatedly
+    at the same cursor, with a whole child lifetime between two exposures.
+    The first and last exposure of a frame bound its active lifetime. Neither
+    the requested writer's return nor a zero balance proves a frame closed.
+    """
+    if frame is None:
+        return dict(status='unknown_owner', cursor=cursor)
+    opened, last = {}, {}
+    candidates = []
+    for pos, ((lo, owner), (hi, _)) in enumerate(pairwise(steps)):
+        if owner is None:
+            continue
+        opened.setdefault(owner, pos)
+        last[owner] = pos
+        if lo <= cursor <= hi and owner == frame:
+            candidates.append(pos)
+    if not candidates:
+        return dict(status='conflict', cursor=cursor)
+    earliest, latest = candidates[0], candidates[-1]
+    groups = dict(closed_before=[], active_at=[], opened_after=[], uncertain=[])
+    for owner, begin in opened.items():
+        if last[owner] < earliest:
+            key = 'closed_before'
+        elif begin > latest:
+            key = 'opened_after'
+        elif begin <= earliest and last[owner] >= latest:
+            key = 'active_at'
+        else:
+            key = 'uncertain'
+        groups[key].append(owner)
+    return dict(status='unique' if len(candidates) == 1 else 'ambiguous',
+                cursor=cursor, target_steps=candidates, **groups)
+
+
 class LedgerAudit:
     """Do not join split generations, incomplete beginnings or unrelated histories."""
 
@@ -132,11 +170,20 @@ class LedgerAudit:
         originals = {e['sequence']: e for e in events if e['kind'] == 'damage_settlement'}
         require(hp.keys() == originals.keys(), 'original coverage mismatch')
         annotated = {}
+        first_writes = {}
         for event in events:
             if event['kind'] != 'atomic_hp_commit':
                 continue
             body = event['proof']['atomic_hp_commit']
             journal = replay_resources(resource_journal(body))
+            # The sampled retry is the first HP setter, whereas an
+            # interruption is the first activity of any kind after finish.
+            # They share an observation only when those are the same event.
+            if body['complete']:
+                for index, origin, cursor, cause in body.get('interruptions', ()):
+                    if cause == 'post_finish_hp_setter':
+                        writer, _, _, _, sequence = body['transfers'][origin]
+                        first_writes[event['sequence'], writer, sequence] = cursor, journal.owner_steps[index]
             for index, span in journal.interrupted_spans().items():
                 self.resource_breaks.append(dict(span, commit=event['sequence'], target=index,
                                                  target_uid=body['targets'][index]['target_uid'],
@@ -251,14 +298,14 @@ class LedgerAudit:
                     and note['target_uid'] == originals[seq]['target_uid'], 'unbound or conflicting observation')
             if 'retired_write' in note:
                 body = events[note['commit_sequence'] - self.cursor - 1]['proof']['atomic_hp_commit']
-                self._retired_write(note, body, hp[seq])
+                self._retired_write(note, body, hp[seq], first_writes)
             self.sampled.update(k + '.' + v for k, v in sample.items())
             self.notes += 1
         self.cursor = end
         self.batches += int(bool(events))
         self._verify_coverage(batch)
 
-    def _retired_write(self, note, body, hp):
+    def _retired_write(self, note, body, hp, first_writes):
         """Tie the diagnostic to a denied finish. Never credit either endpoint."""
         row = note['retired_write']
         owner = note['frame_id']
@@ -277,8 +324,16 @@ class LedgerAudit:
                     for x in (row['before'], row['after']))
                 and (row['phase'] != 'foreign' or retry is row['before'] is row['after'] is None),
                 'invalid retry observation')
+        position = dict(status='no_shared_boundary')
+        boundary = first_writes.get((note['commit_sequence'], owner, row['finish_sequence']))
+        if boundary is not None:
+            cursor, steps = boundary
+            position = _activity_position(steps, cursor, retry)
+            if position['status'] == 'conflict':
+                self.issues['retired_write_order_conflict'] += 1
         self.retired_writes.append(dict(row, event_sequence=note['event_sequence'],
-                                        target_uid=note['target_uid'], retired_by=owner))
+                                        target_uid=note['target_uid'], retired_by=owner,
+                                        commit=note['commit_sequence'], target=target, position=position))
 
     def _non_enemy_sample(self, note, end):
         """Keep bounded counter-scope observations separate from the financial records."""

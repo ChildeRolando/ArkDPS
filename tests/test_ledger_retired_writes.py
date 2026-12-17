@@ -94,3 +94,89 @@ def test_missing_boundary_is_not_an_interruption_at_cursor_zero(writes):
     assert expected.pop(reason) == 1
     assert result['totals'] == expected
     assert result['totals']['hp_hits'] == 0
+
+
+def test_setter_return_does_not_imply_original_frame_exit(writes):
+    row, = audit(writes['returned'])['retired_writes']['samples']
+    assert row['phase'] == 'returned'
+    assert row['position'] == dict(status='unique', cursor=1, target_steps=[0],
+                                   active_at=[row['retired_by']], closed_before=[], opened_after=[], uncertain=[])
+    other, = audit(writes['concurrent'])['retired_writes']['samples']
+    assert other['position'] == dict(status='unknown_owner', cursor=1)
+
+
+@pytest.mark.parametrize('first', [None, 'post_finish_enter', 'post_finish_max_hp_setter'])
+def test_a_later_retry_cannot_identify_a_different_boundary(writes, first):
+    batch = deepcopy(writes['returned'])
+    body = batch['events'][-1]['proof']['atomic_hp_commit']
+    if first is None:
+        del body['interruptions']
+    else:
+        body['interruptions'][0][-1] = first
+    report = audit(batch)
+    row, = report['retired_writes']['samples']
+    assert row['position'] == dict(status='no_shared_boundary')
+    assert report['totals']['hp_hits'] == 0
+
+
+def test_one_cursor_can_expose_the_parent_several_times():
+    position = run_path(str(Path(__file__).resolve().parents[1] /
+                            'tools/audit_ledger_coverage.py'))['_activity_position']
+    # A separate caller has already exited. The two exposures of the
+    # parent surround a whole child's lifetime without a recorded write.
+    steps = [(0, 33), (0, None), (0, 17), (0, 9), (1, 51), (1, 9),
+             (2, 31), (2, 9), (2, 17), (2, None)]
+    assert position(steps, 1, 9) == dict(
+        status='ambiguous', cursor=1, target_steps=[3, 5], active_at=[17, 9],
+        closed_before=[33], opened_after=[31], uncertain=[51])
+    assert position(steps, 1, None) == dict(status='unknown_owner', cursor=1)
+    assert position(steps, 1, 33) == dict(status='conflict', cursor=1)
+
+
+@pytest.fixture(scope='module')
+def nested_retries():
+    return node("""
+const {run}=require('./tests/ledger_elemental_fixture');
+const batches={};
+for(const outer of ['same','other']){
+ const {batch,events}=run({hp:20,fault:'retry',outer});
+ batches[outer]={...batch,after:0,through:events.length,sequence:events.length};
+}
+console.log(JSON.stringify(batches));
+""")
+
+
+def test_later_activity_identifies_the_parent_only_for_the_same_target(nested_retries):
+    batch = nested_retries['same']
+    body = batch['events'][-1]['proof']['atomic_hp_commit']
+    root, wrapper, hit = [f['frame_id'] for f in body['frames']]
+    report = audit(batch)
+    row, = report['retired_writes']['samples']
+    assert row['commit'] == batch['through'] and row['target'] == 0
+    assert row['frame_id'] == root and row['retired_by'] == hit
+    assert row['position'] == dict(status='unique', cursor=1, target_steps=[4],
+                                   active_at=[root], closed_before=[wrapper, hit],
+                                   opened_after=[], uncertain=[])
+    assert report['totals']['hp_hits'] == 0
+    other = audit(nested_retries['other'])
+    unbound, = other['retired_writes']['samples']
+    assert unbound['target'] == 1
+    assert unbound['position'] == dict(status='unknown_owner', cursor=1)
+    assert other['totals']['hp_hits'] == 1
+
+
+def test_same_target_but_closed_caller_is_an_audit_conflict(nested_retries):
+    batch = deepcopy(nested_retries['same'])
+    body = batch['events'][-1]['proof']['atomic_hp_commit']
+    # Move the observation after the parent's next write and name its
+    # already closed child. Both IDs are valid for the same target.
+    body['interruptions'][0][2] = len(body['transfers'])
+    note, = [n for n in batch['hp_context'] if 'retired_write' in n]
+    note['retired_write']['frame_id'] = note['frame_id']
+    hp, _ = atomic_settlement_resolutions(batch['events'], 8, 8)
+    report = audit(batch)
+    row, = report['retired_writes']['samples']
+    assert row['position'] == dict(status='conflict', cursor=2)
+    assert report['issues']['retired_write_order_conflict'] == 1
+    assert all(value is None for value in hp.values())
+    assert report['totals']['hp_hits'] == 0
