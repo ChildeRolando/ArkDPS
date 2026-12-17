@@ -187,7 +187,14 @@ def test_nested_order_and_lifetime_use_the_same_owner_rule(grid):
         leaf = body['frames'][-1]['target_index']
         assert trace.withheld == ({leaf} if denied else set()), cfg
         assert set(trace.breaks) == trace.withheld, cfg
+        spans = trace.interrupted_spans()
+        assert set(spans) == trace.withheld, cfg
         if denied:
+            span = spans[leaf]
+            cut = trace.breaks[leaf][0]
+            assert span['cursor'] == cut and span['cause'] == trace.breaks[leaf][1]
+            assert span['before'] == [i for i in range(cut) if trace.writes[i][1] == leaf]
+            assert span['after'] == [i for i in range(cut, len(trace.writes)) if trace.writes[i][1] == leaf]
             at, reason = trace.breaks[leaf]
             assert reason == 'post_finish_hp_setter'
             assert trace.writes[at - 1][2] == 'finish'

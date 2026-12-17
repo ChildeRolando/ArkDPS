@@ -88,7 +88,8 @@ def _replay_write_windows(body, nodes, trace):
         _require(type(edges) is list and 0 < len(edges) <= 2 * budget + 1, 'invalid writer edges')
         stack, cursor = [], origin + 1
         calls = peak = 0
-        closed = ambiguous = changed = False
+        closed = changed = False
+        missing_frame = different_frame = missing_hp = 0
         for row, edge in enumerate(edges, 1):
             _require(type(edge) is list and len(edge) == 4, 'invalid writer edge')
             tag, position, frame, hp = edge
@@ -111,13 +112,22 @@ def _replay_write_windows(body, nodes, trace):
             else:
                 _require(not stack and row == len(edges) and calls and not window['cut'], 'invalid writer return')
                 closed = True
-            ambiguous |= hp is None
-            changed |= hp is not None and hp != 0
+            # The stack frame is an observation about the call, not proof
+            # that the target instance or HP could be bound at this edge.
+            if frame is None:
+                missing_frame += 1
+            elif frame != owner:
+                different_frame += 1
+            if hp is None:
+                missing_hp += 1
+            elif hp != 0:
+                changed = True
         _require(calls > 0, 'empty writer window')
         if trace is not None:
             trace.write_windows[target] = dict(sequence=window['sequence'], owner=owner, calls=calls, depth=peak,
-                                               closed=closed, cut=window['cut'], unbound=ambiguous,
-                                               nonzero=changed, edges=edges)
+                                               closed=closed, cut=window['cut'], unbound=missing_hp > 0,
+                                               missing_frame=missing_frame, different_frame=different_frame,
+                                               missing_hp=missing_hp, nonzero=changed, edges=edges)
 
 
 @dataclass
@@ -145,6 +155,22 @@ class ResourceTrace:
             self.debits[owner] = self.debits.get(owner, 0) + (before - after)
         else:
             self.recoveries[owner] = self.recoveries.get(owner, 0) + (after - before)
+
+    def interrupted_spans(self):
+        """Partition observed writes at each target's first broken boundary.
+
+        Cursors refer to the whole transfer journal, not to per-target counts.
+        Resolve after replay because a later check can move a boundary back.
+        Neither side authorizes payment. Even an empty suffix can have unknown
+        activity (an attempted write need not have committed a transfer).
+        """
+        spans = {index: dict(cursor=cursor, cause=cause, before=[], after=[])
+                 for index, (cursor, cause) in self.breaks.items()}
+        for position, write in enumerate(self.writes):
+            span = spans.get(write[1])
+            if span is not None:
+                span['before' if position < span['cursor'] else 'after'].append(position)
+        return spans
 
     def interrupt(self, index, cursor, cause):
         if index not in self.breaks or cursor < self.breaks[index][0]:
