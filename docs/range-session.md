@@ -76,8 +76,9 @@ python -B -X utf8 -m acceptance.local_runtime.range_session --controller $env:RA
 
 运行和复核都会用 `series_index --verify` 从原件重建索引。只有 `completed` 返回退出码 0。
 
-- 普通轮必需动作失败时，即使自然胜利，只要控制器非零退出、完整索引和批次原件确认了失败，两个入口都返回 `controller_failed`，保留 `exit_code`、`batch`、`counts` 和 `first_failure`。成功仍须通过 `scene_series` 的整批检查。中断索引返回 `interrupted`。
-- 复核会核对配置副本的 SHA-256、解析内容和原请求中的故障配置有无。成功日志的末行必须与已核实的 `batch/batch.json` 去掉 `scenes` 后一致。配置摘要、批号或结果冲突返回 `changed_execution`。原件缺失或索引变化同样拒绝通过。
+- 控制器非零退出时，若完整索引与原件确认普通轮失败或所请求的 `--fault` 演练未通过，运行和复核都返回 `controller_failed`，保留 `exit_code`、`batch`、`counts` 和 `first_failure`。自然胜利不能抵消必需动作失败，末轮成功也不能抵消基线或恢复轮失败。未请求演练时忽略 `drills_verified`。成功仍须通过 `scene_series` 的整批检查。
+- 复核会核对配置副本的 SHA-256、解析内容和原请求中的故障配置有无。完整和中断批次都按索引的 `report_sha256` 核实 `batch/batch.json`。执行日志中每条带批号的结果都须与该文件去掉 `scenes` 后一致，成功日志还须以该结果结尾。配置摘要、批号或结果冲突返回 `changed_execution`，即使同步替换日志摘要也会拒绝。原件缺失或索引变化同样拒绝通过。
+- 中断索引返回 `interrupted`。资源冲突等控制器错误和旧版强停堆栈可以没有批次汇总行。仅留存索引及批次原件时，仍可复核中断，不能据此认定成功。
 - 旧版 `arkdps.external-run/1` 未保存输入副本。12 月 17 日三批样例按首次索引摘要查找[已核实的原配置摘要](../acceptance/local_runtime/evidence/ark48-external-session-20261217.json)。其他旧批次只能复核与本入口 `write` 序列化格式一致的配置，无法还原原始字节时拒绝通过。
 
 ## 1-7 实机样例

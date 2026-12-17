@@ -55,22 +55,20 @@ def error_code(code):
     return None
 
 
-def last_record(log):
-    with log.open("rb") as stream:
-        stream.seek(max(0, log.stat().st_size - 2048))
-        lines = stream.read().splitlines()
-    if not lines:
-        return None
+def log_record(line):
     try:
-        last = decode(lines[-1])
+        record = decode(line)
     except ValueError:
         return None
-    return last if type(last) is dict else None
+    return record if type(record) is dict else None
 
 
 def controller_error(log):
     """Accept only the controller's final structured reason, never arbitrary log text."""
-    last = last_record(log)
+    with log.open("rb") as stream:
+        stream.seek(max(0, log.stat().st_size - 2048))
+        lines = stream.read().splitlines()
+    last = log_record(lines[-1]) if lines else None
     if not last or last.get("schema") != "arkdps.scene-batch-error/1" or last.get("retry") is not False:
         return None
     return error_code(last.get("error"))
@@ -78,6 +76,19 @@ def controller_error(log):
 
 def encode(value):
     return (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf8")
+
+
+def check_batch_log(log, closed, *, require_summary):
+    """An interruption can end in a traceback. No batch result may contradict the originals."""
+    expected = encode({k: v for k, v in closed.items() if k != "scenes"})
+    ends_in_summary = False
+    with log.open("rb") as stream:
+        for line in stream:
+            record = log_record(line)
+            ends_in_summary = record is not None and "batch" in record
+            if ends_in_summary:
+                require(encode(record) == expected, "changed_execution")
+    require(not require_summary or ends_in_summary, "changed_execution")
 
 
 def write(path, value):
@@ -239,20 +250,20 @@ class Session:
         require(data["schema"] in ("arkdps.scene-series-index/1", "arkdps.scene-series-partial/1"),
                 "different_export")
         partial = data["schema"] == "arkdps.scene-series-partial/1"
-        if not partial:
-            require(exit_code is not None, "missing_outcome")
+        require(partial or exit_code is not None, "missing_outcome")
+        log = self.output / "execution.log"
+        # A partial index can stand alone, but any available log must belong to this batch.
+        if exit_code is not None or log.is_file():
             closed = read_pinned(self.batch / "batch.json", data["report_sha256"], "changed_execution")
-            log = self.output / "execution.log"
             require(log.is_file() and closed["batch"] == data["batch"], "changed_execution")
-            last = last_record(log)
-            if exit_code == 0 or (last and "batch" in last):
-                expected = {k: v for k, v in closed.items() if k != "scenes"}
-                require(encode(last) == encode(expected), "changed_execution")
-            # series_index already rebuilt batch.json from the originals. scene_series
-            # additionally requires every normal round to have succeeded.
-            normal_failure = exit_code != 0 and closed["all_normal_completed"] is False
-            if not normal_failure:
-                self.checked("scene_series", self.index, "--sha256", expected_sha256)
+            check_batch_log(log, closed, require_summary=not partial and exit_code == 0)
+            if not partial:
+                # series_index rebuilt both flags. drills_verified is also false without --fault.
+                failed = closed["all_normal_completed"] is False or (
+                    data["fault"] is not None and closed["drills_verified"] is False
+                )
+                if exit_code == 0 or not failed:
+                    self.checked("scene_series", self.index, "--sha256", expected_sha256)
         require(sha(self.index) == expected_sha256 and data["product_validation"] == "not_run",
                 "different_export")
         state = "controller_failed" if exit_code else "completed"
