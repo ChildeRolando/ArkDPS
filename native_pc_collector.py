@@ -488,15 +488,25 @@ class NativePcCollector:
             fields.update(capture_game_flow(read, context, self._flow_plan))
             return fields
         enemy_due = now >= self._next_enemy
-        if enemy_due:
+        plan_due = now >= self._next_stage_plan
+        action_due = self.collect_actions and not event_identity and now >= self._next_action_journal
+        if enemy_due or plan_due or action_due:
+            # Reserve one slot. A stale core earns the same rollback and
+            # core-only retry as a crossing during the optional read. Do not
+            # interfere with an opening already being resolved by game flow.
             self._stage_optional(scope)
+            crossed = context.get('clock_already_crossed')
+            stage = context.get('stage_id')
+            if (crossed is not None and flow is None and context.get('battle_state') == 2
+                    and context.get('stage_status') == 'available' and stage
+                    and 'AUTOCHESS' not in stage.upper() and crossed()):
+                return fields
+        if enemy_due:
             self._next_enemy = now + ENEMY_SAMPLE_INTERVAL
             fields.update(capture_enemies(read, context))
         fields.update(flow if flow is not None else capture_game_flow(read, context, self._flow_plan))
-        # Give each optional witness its own sampling slot and keep it behind
-        # the counters, roster, presence and flow.
-        if not enemy_due and now >= self._next_stage_plan:
-            self._stage_optional(scope)
+        # Keep the original priority and field order, one witness per slot.
+        if not enemy_due and plan_due:
             interval = (STAGE_PLAN_RECHECK_INTERVAL if self._stage_plan_confirmed
                         else STAGE_PLAN_RETRY_INTERVAL)
             self._next_stage_plan = now + interval
@@ -505,8 +515,7 @@ class NativePcCollector:
             except (ApiFailure, ResearchFailure):
                 fields.update(stage_spawns_status='unavailable', stage_spawns=None,
                               stage_spawns_reason='optional_stage_plan_read_failed')
-        elif not enemy_due and self.collect_actions and not event_identity and now >= self._next_action_journal:
-            self._stage_optional(scope)
+        elif not enemy_due and action_due:
             self._next_action_journal = now + ACTION_JOURNAL_SAMPLE_INTERVAL
             try:
                 fields.update(capture_actions(read, context))

@@ -312,7 +312,7 @@ _CAPTURE_HEALTH_CONTEXT = {
 _NATIVE_WINDOW_FAILURES = ('idle_binding', 'clock', 'binding', 'roots', 'state',
                            'metadata', 'logger', 'stats', 'counters')
 _NATIVE_WINDOW_OPTIONS = ('with_actor_rows', 'with_presence', 'with_enemies', 'with_game_flow',
-                          'with_stage_spawns', 'with_actions')
+                          'with_stage_spawns', 'with_actions', 'skipped_enrichment')
 
 
 def sanitize_native_window(data):

@@ -563,10 +563,29 @@ class NativePcBattleProbe:
         game_time = fixed_time / (1 << 32)
         _require(0 <= game_time <= 864000, 'invalid_logic_clock')
         extra = {}
+        crossed_before_enrichment = False
+
+        def clock_already_crossed():
+            # This checkpoint can only veto work. Never use it instead of the
+            # closing guard, even if the original clock later reappears.
+            nonlocal crossed_before_enrichment
+            try:
+                current = reader.read_optional(clock_fields + CLOCK_FRAME, len(clock_before))
+            except ResearchFailure as error:
+                # Keep the original optional-reader and closing budgets. No
+                # remaining budget means no early verdict, not a bad layout.
+                if error.reason != 'optional_read_budget_exhausted':
+                    raise
+            else:
+                if current != clock_before:
+                    crossed_before_enrichment = True
+            return crossed_before_enrichment
+
         optional_start = time.perf_counter_ns()
         before_optional = reader.calls
         if extra_reader is not None:
-            extra = extra_reader(reader.read_optional, {**context, 'battle_controller': battle, 'battle_native': native,
+            extra = extra_reader(reader.read_optional, {**context, 'clock_already_crossed': clock_already_crossed,
+                                              'battle_controller': battle, 'battle_native': native,
                                               'battle_state': state, 'battle_logger': logger,
                                               'battle_stats': stats, 'level_data': level, 'frame': frame,
                                               'game_time': game_time,
@@ -592,7 +611,7 @@ class NativePcBattleProbe:
         # Preserve all closing predicates. Several can change together, e.g.
         # frame and counters. Never infer a sole cause from the first mismatch.
         after_fields = self._battle_fields(after_raw)
-        clock_ok = clock_after == clock_before
+        clock_ok = not crossed_before_enrichment and clock_after == clock_before
         binding_ok = (after_singleton == battle and after_class == klass and after_parent == parent
                       and after_singleton_fields == singleton_fields and after_clock_fields == clock_fields)
         roots_ok = after_fields[:4] == (actual_class, native, logger, level)
@@ -607,6 +626,8 @@ class NativePcBattleProbe:
             window = dict(attempts=1, window_us=(time.perf_counter_ns() - window_start) // 1000,
                           optional_us=optional_ns // 1000, reads=reader.calls - start_calls,
                           optional_reads=optional_calls)
+            if crossed_before_enrichment:
+                window['skipped_enrichment'] = 1
             for name, same in (('clock', clock_ok), ('binding', binding_ok), ('roots', roots_ok),
                                ('state', state_ok), ('metadata', metadata_unchanged),
                                ('logger', logger_ok), ('stats', stats_ok), ('counters', counters_ok)):
