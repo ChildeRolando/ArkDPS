@@ -39,14 +39,23 @@ def sha(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
+def read_pinned(path, digest, reason):
+    require(path.is_file() and path.resolve() == path, reason)
+    raw = path.read_bytes()
+    require(sha256(raw).hexdigest() == digest, reason)
+    try:
+        return decode(raw)
+    except ValueError as exc:
+        raise ValueError(reason) from exc
+
+
 def error_code(code):
     if type(code) is str and code.isascii() and code.isidentifier() and len(code) <= 100:
         return code
     return None
 
 
-def controller_error(log):
-    """Accept only the controller's final structured reason, never arbitrary log text."""
+def last_record(log):
     with log.open("rb") as stream:
         stream.seek(max(0, log.stat().st_size - 2048))
         lines = stream.read().splitlines()
@@ -56,15 +65,27 @@ def controller_error(log):
         last = decode(lines[-1])
     except ValueError:
         return None
-    if (type(last) is not dict or last.get("schema") != "arkdps.scene-batch-error/1"
-            or last.get("retry") is not False):
+    return last if type(last) is dict else None
+
+
+def controller_error(log):
+    """Accept only the controller's final structured reason, never arbitrary log text."""
+    last = last_record(log)
+    if not last or last.get("schema") != "arkdps.scene-batch-error/1" or last.get("retry") is not False:
         return None
     return error_code(last.get("error"))
 
 
+def encode(value):
+    return (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf8")
+
+
 def write(path, value):
-    """Publish only complete JSON, leaving an existing receipt untouched."""
-    raw = (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf8")
+    publish(path, encode(value))
+
+
+def publish(path, raw):
+    """Publish only complete files, leaving an existing receipt untouched."""
     pending = path.with_name("." + uuid4().hex + ".partial")
     stream = pending.open("xb")
     try:
@@ -75,6 +96,23 @@ def write(path, value):
         os.link(pending, path)
     finally:
         pending.unlink(missing_ok=True)
+
+
+def snapshot(source, target):
+    raw = source.read_bytes()
+    publish(target, raw)
+    return sha256(raw).hexdigest()
+
+
+def legacy_inputs(request, pin):
+    """Version 1 kept only the parsed request. Noncanonical bytes need independent evidence."""
+    archive = Path(__file__).resolve().with_name("evidence") / "ark48-external-session-20261217.json"
+    if archive.is_file():
+        for record in read(archive).values():
+            if isinstance(record, dict) and record.get("index_sha256") == pin:
+                return record["scene_sha256"], record["fault_sha256"]
+    return tuple(sha256(encode(value)).hexdigest() if value is not None else None
+                 for value in (request["scene"], request["fault"]))
 
 
 class Session:
@@ -117,12 +155,15 @@ class Session:
         scene = Path(scene).resolve(strict=True)
         fault = Path(fault).resolve(strict=True) if fault is not None else None
         self.output.mkdir()
-        args = ["run", self.batch, scene, "--count", count, "--client", client]
+        scene_copy = self.output / "scene.json"
+        fault_copy = self.output / "fault.json"
+        args = ["run", self.batch, scene_copy, "--count", count, "--client", client]
         if fault is not None:
-            args += ["--fault", fault]
+            args += ["--fault", fault_copy]
         log = self.output / "execution.log"
-        result = dict(schema="arkdps.external-run/1", client=client, requested=count, retry=False,
-                      scene_sha256=sha(scene), fault_sha256=sha(fault) if fault else None,
+        result = dict(schema="arkdps.external-run/2", client=client, requested=count, retry=False,
+                      scene_sha256=snapshot(scene, scene_copy),
+                      fault_sha256=snapshot(fault, fault_copy) if fault else None,
                       state="launch_failed", product_validation="not_run")
         try:
             # The controller owns lifetime limits and the only client lock. Never terminate
@@ -140,12 +181,10 @@ class Session:
             if (self.batch / "batch.json").is_file():
                 result["state"] = "export_failed"
                 request = read(self.batch / "batch-input.json")
-                require(request["count"] == count and request["client"] == client
-                        and request["scene"] == read(scene)
-                        and request["fault"] == (read(fault) if fault else None)
-                        and result["scene_sha256"] == sha(scene)
+                require(result["scene_sha256"] == sha(scene)
                         and result["fault_sha256"] == (sha(fault) if fault else None),
                         "changed_request")
+                self._check_request(request, result, "changed_request")
                 export = self.checked("series_index", self.batch, "--export", self.index)
                 pin = export.decode("utf8").split()[0]
                 result["index_sha256"] = pin
@@ -156,25 +195,40 @@ class Session:
             write(self.report, result)
         return result
 
+    def _check_request(self, request, report, reason):
+        require(request["client"] == report.get("client") and type(report.get("requested")) is int
+                and report["requested"] == request["count"]
+                and "scene_sha256" in report and "fault_sha256" in report
+                and (report["fault_sha256"] is None) == (request["fault"] is None), reason)
+        if report.get("schema") == "arkdps.external-run/1":
+            require((report["scene_sha256"], report["fault_sha256"])
+                    == legacy_inputs(request, report["index_sha256"]), reason)
+            return
+        require(report.get("schema") == "arkdps.external-run/2", reason)
+        for name in ("scene", "fault"):
+            path = self.output / (name + ".json")
+            if name == "fault" and request[name] is None:
+                require(not path.exists(), reason)
+                continue
+            value = read_pinned(path, report[name + "_sha256"], reason)
+            require(encode(value) == encode(request[name]), reason)
+
     def verify(self, expected_sha256):
         """Compare an existing index with both a saved digest and local originals."""
         # The controller can exit unsuccessfully after closing a complete index.
         # An index alone can prove interruption, never successful execution.
         if not self.report.exists():
-            summary = self._verify_index(expected_sha256, None)
-            require(summary["state"] == "interrupted", "missing_outcome")
-            return summary
+            return self._verify_index(expected_sha256, None)
         report = read(self.report)
         code = report.get("exit_code")
         require(type(code) is int, "changed_execution")
         summary = self._verify_index(expected_sha256, code)
         request = read(self.batch / "batch-input.json")
         log = self.output / "execution.log"
-        require(report.get("schema") == "arkdps.external-run/1" and report.get("retry") is False
-                and request["batch"] == summary["batch"] and request["client"] == report.get("client")
-                and type(report.get("requested")) is int and report["requested"] == request["count"]
+        require(report.get("retry") is False and request["batch"] == summary["batch"]
                 and all(k in report and report[k] == v for k, v in summary.items())
                 and log.is_file() and report.get("log_sha256") == sha(log), "changed_execution")
+        self._check_request(request, report, "changed_execution")
         return dict(summary, exit_code=code)
 
     def _verify_index(self, expected_sha256, exit_code):
@@ -186,7 +240,19 @@ class Session:
                 "different_export")
         partial = data["schema"] == "arkdps.scene-series-partial/1"
         if not partial:
-            self.checked("scene_series", self.index, "--sha256", expected_sha256)
+            require(exit_code is not None, "missing_outcome")
+            closed = read_pinned(self.batch / "batch.json", data["report_sha256"], "changed_execution")
+            log = self.output / "execution.log"
+            require(log.is_file() and closed["batch"] == data["batch"], "changed_execution")
+            last = last_record(log)
+            if exit_code == 0 or (last and "batch" in last):
+                expected = {k: v for k, v in closed.items() if k != "scenes"}
+                require(encode(last) == encode(expected), "changed_execution")
+            # series_index already rebuilt batch.json from the originals. scene_series
+            # additionally requires every normal round to have succeeded.
+            normal_failure = exit_code != 0 and closed["all_normal_completed"] is False
+            if not normal_failure:
+                self.checked("scene_series", self.index, "--sha256", expected_sha256)
         require(sha(self.index) == expected_sha256 and data["product_validation"] == "not_run",
                 "different_export")
         state = "controller_failed" if exit_code else "completed"

@@ -204,35 +204,55 @@ class TestSession(TestCase):
                 self.session.start(self.batch, 1, ready)
             self.assertEqual(call.call_count, 2)
 
-    def check_closed_execution(self, partial, exit_code, expected, *, error=None):
+    def check_closed_execution(self, partial, exit_code, expected, *, error=None, failed=False, fault=None):
+        first = "run-001" if partial or failed else "run-002" if fault else None
+        counts = dict(normal_completed=int(not partial and not failed), normal_planned=1,
+                      failed=2 if fault else int(partial or failed), reclaimed=5 if fault else int(not partial))
+
         def fake_controller(args, **options):
             self.assertIn("integration.scene_batch", args)
             self.assertFalse(options["check"])
             self.session.batch.mkdir()
+            scene = Path(args[args.index("run") + 2])
+            drill = Path(args[args.index("--fault") + 1]) if fault else None
+            if fault:
+                self.assertEqual(scene, self.out / "scene.json")
+                self.assertEqual(drill, self.out / "fault.json")
+            cases = ["baseline", "action_failure", "recovery", "external_timeout"] if fault else []
             api.write(self.session.batch / "batch-input.json",
-                      dict(batch=self.batch, cases=["normal"], client="2.8.01", count=1,
-                           scene=api.read(self.scene), fault=None))
-            api.write(self.session.batch / "batch.json", dict(batch=self.batch))
+                      dict(batch=self.batch, cases=cases + ["normal"], client="2.8.01", count=1,
+                           scene=api.read(scene), fault=api.read(drill) if drill else None))
+            closed = dict(schema="arkdps.scene-batch/2", batch=self.batch, first_failure=first,
+                          all_normal_completed=not partial and not failed, drills_verified=bool(fault),
+                          successful=counts["normal_completed"], reclaimed=counts["reclaimed"])
+            scenes = [{"home": f"run-{slot:03}"} for slot in range(1, counts["reclaimed"] + 1)]
+            api.write(self.session.batch / "batch.json", dict(closed, scenes=scenes))
             if error:
                 line = dict(schema="arkdps.scene-batch-error/1", error=error, retry=False)
                 options["stdout"].write(json.dumps(line).encode() + b"\n")
+            elif not partial:
+                options["stdout"].write(b"begin run-001\n" + json.dumps(closed).encode() + b"\n")
             return Mock(returncode=exit_code)
 
         def fake_reader(module, *args):
             if "--export" in args:
                 api.write(self.session.index, dict(
                     batch=self.batch, schema="arkdps.scene-series-" + ("partial/1" if partial else "index/1"),
-                    counts={"normal_completed": int(not partial)}, first_failure="run-001" if partial else None,
+                    counts=counts, first_failure=first, report_sha256=api.sha(self.session.batch / "batch.json"),
                     product_validation="not_run",
                 ))
+            if module == "scene_series" and failed:
+                raise subprocess.CalledProcessError(2, module, stderr=b"incomplete_scene")
             return api.sha(self.session.index).encode()
 
         with patch.object(api.subprocess, "run", side_effect=fake_controller) as call, patch.object(
             self.session, "checked", side_effect=fake_reader
         ) as checked:
-            answer = self.session.execute(self.scene, "2.8.01")
+            answer = self.session.execute(self.scene, "2.8.01", fault=fault)
             self.assertEqual(call.call_count, 1)
-            self.assertEqual(checked.call_count, 2 if partial else 3)
+            self.assertEqual(checked.call_count, 2 if partial or failed else 3)
+            self.assertEqual(checked.call_args_list[1].args,
+                             ("series_index", self.session.batch, "--verify", self.session.index))
             self.assertEqual(api.read(self.session.report), answer)
             self.assertEqual(answer["state"], expected)
             self.assertEqual(answer["batch"], self.batch)
@@ -253,6 +273,95 @@ class TestSession(TestCase):
             review = self.session.verify(api.sha(self.session.index))
         self.assertEqual(review["state"], "controller_failed")
         self.assertEqual(review["exit_code"], 1)
+
+    def test_normal_required_action_failure_keeps_verified_summary(self):
+        self.scene = self.root / "required.json"
+        api.write(self.scene, dict(start="automatic", battle=dict(actions=[
+            dict(op="skill", frame=480, window=6, optional=False),
+        ])))
+        report = self.check_closed_execution(False, 1, "controller_failed", failed=True)
+        pin = report["index_sha256"]
+        with patch.object(self.session, "checked", return_value=pin.encode()) as check:
+            review = self.session.verify(pin)
+            check.assert_called_once_with("series_index", self.session.batch, "--verify", self.session.index)
+        for result in (report, review):
+            self.assertEqual(result["state"], "controller_failed")
+            self.assertEqual(result["exit_code"], 1)
+            self.assertEqual(result["batch"], self.batch)
+            self.assertEqual(result["first_failure"], "run-001")
+            self.assertEqual(result["counts"]["failed"], 1)
+            self.assertEqual(result["counts"]["reclaimed"], 1)
+        with patch.object(self.session, "checked", side_effect=subprocess.CalledProcessError(1, "series_index")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.session.verify(pin)
+
+    def test_zero_exit_still_requires_successful_normal_rounds(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.check_closed_execution(False, 0, "completed", failed=True)
+        self.assertEqual(api.read(self.session.report)["state"], "export_failed")
+
+    def test_recheck_binds_raw_inputs_to_request_even_with_noncanonical_json(self):
+        self.scene.write_bytes(b'{"start":"automatic", "speed":2}\r\n')
+        fault = self.root / "fault.json"
+        fault.write_bytes(b'{"speed":2, "start":"automatic", "actions":["skill"]}')
+        report = self.check_closed_execution(False, 0, "completed", fault=fault)
+        pin = report["index_sha256"]
+        for name, original in (("scene", self.scene), ("fault", fault)):
+            self.assertEqual((self.out / f"{name}.json").read_bytes(), original.read_bytes())
+            self.assertEqual(report[name + "_sha256"], api.sha(original))
+            original.unlink()
+        with patch.object(self.session, "checked", return_value=pin.encode()) as check:
+            self.assertEqual(self.session.verify(pin)["state"], "completed")
+            self.assertEqual(check.call_args.args[0], "scene_series")
+            for change in (dict(scene_sha256=report["fault_sha256"]), dict(fault_sha256=None),
+                           dict(fault_sha256=report["scene_sha256"])):
+                self.session.report.write_bytes(api.encode(dict(report, **change)))
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, "changed_execution"):
+                    self.session.verify(pin)
+            # Even replacing both the copy and its digest must not change the controller's request.
+            (self.out / "fault.json").write_bytes((self.out / "scene.json").read_bytes())
+            self.session.report.write_bytes(api.encode(dict(report, fault_sha256=report["scene_sha256"])))
+            with self.assertRaisesRegex(ValueError, "changed_execution"):
+                self.session.verify(pin)
+
+    def test_recheck_rejects_foreign_configuration_or_missing_copy(self):
+        report = self.check_closed_execution(False, 0, "completed")
+        pin = report["index_sha256"]
+        with patch.object(self.session, "checked", return_value=pin.encode()):
+            for change in (dict(scene_sha256="a" * 64), dict(fault_sha256="b" * 64)):
+                self.session.report.write_bytes(api.encode(dict(report, **change)))
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, "changed_execution"):
+                    self.session.verify(pin)
+            self.session.report.write_bytes(api.encode(report))
+            (self.out / "scene.json").unlink()
+            with self.assertRaisesRegex(ValueError, "changed_execution"):
+                self.session.verify(pin)
+
+    def test_legacy_request_without_snapshots_needs_matching_digests(self):
+        report = self.check_closed_execution(False, 0, "completed")
+        pin = report["index_sha256"]
+        (self.out / "scene.json").unlink()
+        report.update(schema="arkdps.external-run/1")
+        self.session.report.write_bytes(api.encode(report))
+        with patch.object(self.session, "checked", return_value=pin.encode()):
+            self.assertEqual(self.session.verify(pin)["state"], "completed")
+            for change in (dict(scene_sha256="a" * 64), dict(fault_sha256="b" * 64)):
+                self.session.report.write_bytes(api.encode(dict(report, **change)))
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, "changed_execution"):
+                    self.session.verify(pin)
+
+    def test_recheck_binds_final_log_record_to_verified_batch(self):
+        report = self.check_closed_execution(False, 0, "completed")
+        pin = report["index_sha256"]
+        log = self.out / "execution.log"
+        original = log.read_bytes()
+        closed = api.decode(original.splitlines()[-1])
+        for last in (dict(closed, batch=str(uuid4())), dict(closed, reclaimed=0), {}, None):
+            log.write_bytes(original + (json.dumps(last).encode() if last is not None else b"truncated"))
+            self.session.report.write_bytes(api.encode(dict(report, log_sha256=api.sha(log))))
+            with self.subTest(last=last), patch.object(self.session, "checked", return_value=pin.encode()):
+                with self.assertRaisesRegex(ValueError, "changed_execution"):
+                    self.session.verify(pin)
 
     def test_recheck_rejects_missing_or_changed_execution_evidence(self):
         self.check_closed_execution(False, 0, "completed")

@@ -54,7 +54,9 @@ python -B -X utf8 -m acceptance.local_runtime.range_session --controller $env:RA
 
 ## 留存并复核
 
-运行目录下的 `outcome.json` 是整批结果，`execution.log` 保留执行输出。`batch/run-NNN/` 内有本轮配置、动作、实际帧和生命周期原件。未进战斗时可以没有战斗结果。异常中止时保留 `batch/stopped.json`。批次关闭后导出 `index.json`，包括环境、逐轮文件摘要、首次失败和资源回收。输出目录和原始索引仅在本机保留。
+运行目录下的 `outcome.json` 是整批结果，`execution.log` 保留执行输出。新运行使用 `arkdps.external-run/2`，启动前将场景原文保存为 `scene.json`，仅在传入 `--fault` 时保存 `fault.json`。控制器读取这两份副本。保留原始字节，避免改动缩进、键序或换行后丢失原摘要。
+
+`batch/run-NNN/` 内有本轮配置、动作、实际帧和生命周期原件。未进战斗时可以没有战斗结果。异常中止时保留 `batch/stopped.json`。批次关闭后导出 `index.json`，包括环境、逐轮文件摘要、首次失败和资源回收。输出目录和原始索引仅在本机保留。
 
 完整索引的 `attempts` 逐轮记录下列独立事实。未完成轮次另看 `interruption` 和 `stopped.json`，缺失的终局或动作不能补作零值。
 
@@ -66,11 +68,17 @@ python -B -X utf8 -m acceptance.local_runtime.range_session --controller $env:RA
 | `external_validation` | 保持 `not_run`。采集器选择、配置切换、战绩封存、账本、后端对照和性能判定均归调用方 |
 | `process_reclaimed`、`service_reclaimed`、`process_exit` | 分别核对进程、服务回收和退出方式，保留 SDK 晚退 |
 
-把首次导出的 `index_sha256` 单独保存为 `$OriginalDigest`。无需再开测试窗口即可复核留存原件。复核中断索引会返回 `interrupted` 和非零退出码。完整索引还要与 `outcome.json`、`execution.log` 及原请求核对。控制器非零退出仍返回 `controller_failed`。文件缺失或身份不符也会拒绝通过。
+把首次导出的 `index_sha256` 单独保存为 `$OriginalDigest`。无需再开测试窗口即可复核留存原件。
 
 ```powershell
 python -B -X utf8 -m acceptance.local_runtime.range_session --controller $env:RANGE_ROOT --output $env:RANGE_OUTPUT verify --sha256 $OriginalDigest
 ```
+
+运行和复核都会用 `series_index --verify` 从原件重建索引。只有 `completed` 返回退出码 0。
+
+- 普通轮必需动作失败时，即使自然胜利，只要控制器非零退出、完整索引和批次原件确认了失败，两个入口都返回 `controller_failed`，保留 `exit_code`、`batch`、`counts` 和 `first_failure`。成功仍须通过 `scene_series` 的整批检查。中断索引返回 `interrupted`。
+- 复核会核对配置副本的 SHA-256、解析内容和原请求中的故障配置有无。成功日志的末行必须与已核实的 `batch/batch.json` 去掉 `scenes` 后一致。配置摘要、批号或结果冲突返回 `changed_execution`。原件缺失或索引变化同样拒绝通过。
+- 旧版 `arkdps.external-run/1` 未保存输入副本。12 月 17 日三批样例按首次索引摘要查找[已核实的原配置摘要](../acceptance/local_runtime/evidence/ark48-external-session-20261217.json)。其他旧批次只能复核与本入口 `write` 序列化格式一致的配置，无法还原原始字节时拒绝通过。
 
 ## 1-7 实机样例
 
