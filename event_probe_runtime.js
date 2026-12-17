@@ -179,7 +179,7 @@ function ledgerSourceStatus(scope){
 // source on return. Only compare snapshots owned by this exact modifier.
 function atomicCheckHpSource(owner,reference){
  const opening=owner.atomicSourceReference;
- if(owner.settlementAnchor?.explicitNull){
+ if(atomicHitEvidence&&explicitNullSource(opening)){
   if(!explicitNullSource(reference))owner.atomicSourceConflict=true;
   return;
  }
@@ -200,7 +200,11 @@ function atomicBindHpSource(call,owner){
 }
 function atomicCloseHpSource(call){
  const owner=call.tracksModifier?call:call.atomicSourceOwner;
- if(!owner||owner.atomicSourceReference?.status!=='valid'&&!owner.settlementAnchor?.explicitNull)return;
+ if(!owner)return;
+ // Reference continuity belongs to the observed invocation, even when
+ // this operation has no damage anchor and cannot publish an original.
+ const empty=atomicHitEvidence&&explicitNullSource(owner.atomicSourceReference);
+ if(!empty&&owner.atomicSourceReference?.status!=='valid')return;
  try{
   const hitEdge=atomicHitEvidence&&(call.name==='Entity.ApplyModifier'||call.name==='Unit.OnTakeDamage');
   const closing=atomicReadSourceReference(call.mod,hitEdge);
@@ -208,7 +212,7 @@ function atomicCloseHpSource(call){
   atomicCheckHpSource(owner,closing);
   // OnTakeDamage owns only the reference on leave. Apply and output
   // also own the entity ID and roster UID, distinct from the instance UID.
-  if(owner.settlementAnchor?.explicitNull)return;
+  if(empty)return;
   if(!owner.atomicSourceConflict&&!call.name.endsWith('.OnTakeDamage')&&
      (entityId(closing.candidate)!==owner.source||
       sourceCharacterUid(closing.candidate,owner.source)!==owner.sourceCharacterUid))
@@ -2974,15 +2978,20 @@ function settlementScopeQualification(scope,when,target=scope.target){
  if(current.type===4&&current.targetType===0||current.type===0&&current.targetType===5)return 'outside';
  return 'unknown';
 }
+function ledgerResourceTarget(scope){
+ return atomicHitEvidence&&scope.settlementDomainEntry?.kind==='potential';
+}
 // Classification belongs to the damage interpreter. An unrecognised
 // operation may still own resource writes, but cannot create a hit.
 function damageOriginalAllowed(scope,type){
- return [1,2,3,5].includes(type)&&(scope.source!==null||type===5);
+ return [1,2,3,5].includes(type)&&(scope.source?own(scope.source):type===5&&explicitNullSource(scope.atomicSourceReference));
 }
 function captureSettlementAnchor(scope,type){
  const explicitNull=atomicHitEvidence&&scope.source===null&&explicitNullSource(scope.atomicSourceReference);
+ // An instance can witness a shield without identifying a player.
+ const instance=atomicHitEvidence&&scope.atomicSourceReference?.status==='valid';
  if(!enemyDamageReady||(!atomicHitEvidence&&![1,2,3].includes(type))||
-    !explicitNull&&(!scope.source||!own(scope.source))||
+    !explicitNull&&!instance&&(!scope.source||!own(scope.source))||
     scope.mod.add(0x60).readS32()!==0||settlementScopeQualification(scope,scope.when)==='outside')return;
  scope.settlementCandidate=!atomicHitEvidence||damageOriginalAllowed(scope,type);
  try{
@@ -3079,7 +3088,7 @@ function registerLedgerHit(scope,when){
  }catch(e){issue('ledger original unavailable');}
 }
 function finalizeModifierSettlement(scope,when){
- if(scope.settlementFinalizationAttempted)return;
+ if(scope.resourceOnly||scope.settlementFinalizationAttempted)return;
  scope.settlementFinalizationAttempted=true;
  if(scope.atomicSourceConflict){
   // Neither a deferred output nor a zero placeholder can certify an actor.
@@ -3927,7 +3936,8 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
   const target=scope.target;
   const frame={frameId:++atomicFrameSequence,
    parentFrameId:tx.stack.at(-1)?.frameId??0,targetId:atomicTargetKey(target),uid:damageTargetUid(target),
-   source:scope.source??null,sourceCharacterUid:scope.sourceCharacterUid??null,damageType,entrySequence:sequence,
+   source:scope.resourceOnly?null:scope.source??null,sourceCharacterUid:scope.resourceOnly?null:scope.sourceCharacterUid??null,
+   damageType,entrySequence:sequence,
    atomicHpDebit:0,atomicShieldDebit:0,scope};
   const ledger=atomicTouchTarget(tx,frame.targetId,hpBefore,shieldBefore);
   if(!ledger){
@@ -4147,7 +4157,7 @@ function hitReferenceUnitExit(invocation,when){
  const scope=invocation.hitReferenceScope;
  if(!scope){observeNonEnemyUnit(invocation,when);return;}
  if(scope.atomicSourceConflict||activeApplyScopes.get(scope.tid)?.at(-1)!==scope||
-    !sameMitigationTime(invocation.when,when)||!stableSettlementAnchor(scope,when))return;
+    !sameMitigationTime(invocation.when,when)||!stableSettlementAnchor(scope,when,false))return;
  const ref=scope.hitReference;
  ref.unitOutput=fp(invocation.mod.add(0x30));
  ref.unitClose=hitReferenceBits(invocation.mod,invocation.hitAccumulatorClose);
@@ -4948,7 +4958,8 @@ function atomicFrameExit(scope,end){
    }
   }
   ledger.frameCount++;
-  if(frame.scope.settlementOutsideDomain===true)ledger.outsideFrames++;
+  // An operation outside settlement can still own a recovery or stationary write.
+  if(frame.scope.settlementOutsideDomain===true&&!ledgerResourceTarget(frame.scope))ledger.outsideFrames++;
   ledger.attributedHpDebit+=frame.atomicHpDebit;
   if(frame.atomicEventBound)ledger.eventBoundHpDebit+=frame.atomicHpDebit;
   else ledger.unboundHpDebit+=frame.atomicHpDebit;
@@ -7137,21 +7148,33 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
       }catch(e){/* An unverified target only affects an actual settlement. */}
      }
      if(this.sourceReferenceUnknown){this.sourceEndpointUid=damageTargetUid(this.target);this.sourceEndpointId=targetKey(this.target);}
-     if((this.source&&own(this.source))||this.sourceReferenceUnknown||
-        (this.nativeSourceNull&&(atomicHitEvidence||this.mod.add(0x68).readS32()===5))){
-      const unknownParent=this.sourceReferenceUnknown&&(activeApplyScopes.get(this.tid)?.length??0)>0;
+     // A covered target owns its changes even when there is no player to credit.
+     // Only the interpreter consumes a formula or creates a player event.
+     const resourceTarget=ledgerResourceTarget(this);
+     const settlementSource=(this.source&&own(this.source))||this.sourceReferenceUnknown||
+       (this.nativeSourceNull&&(atomicHitEvidence||this.mod.add(0x68).readS32()===5));
+     if(resourceTarget||settlementSource){
+      if(!settlementSource)this.resourceOnly=true;
       enterModifier(this);
       const type=this.mod.add(0x68).readS32();
-      if(probeAdapter.directHealingProof&&type===4&&this.target&&!this.target.isNull())
-       this.healingTarget={id:targetKey(this.target),uid:damageTargetUid(this.target)};
-      if(enemyDamageReady&&(atomicHitEvidence||[1,2,3,5].includes(type)))this.settlementTargetUid=damageTargetUid(this.target);
-      captureSettlementAnchor(this,type);
-      captureSettlementIssueSource(this);
-      try{captureMitigation(this,this.mod.readPointer());}catch(e){/* Existing damage remains observable. */}
-      if(type===5)this.elementalTargetUid=this.settlementTargetUid??damageTargetUid(this.target);
-      // Declare attribution context only; HP/shield flow is booked by setters.
-      if(type!==4&&(atomicHitEvidence||!this.sourceReferenceUnknown||unknownParent))atomicFrameEnter(this,this.hpBefore,NaN,this.tid,type);
-      if(this.source&&this.target&&!this.target.isNull()&&this.mod.add(0x60).readS32()===5&&
+      try{
+       if(settlementSource&&probeAdapter.directHealingProof&&type===4&&this.target&&!this.target.isNull())
+        this.healingTarget={id:targetKey(this.target),uid:damageTargetUid(this.target)};
+       if(enemyDamageReady&&(atomicHitEvidence||[1,2,3,5].includes(type)))this.settlementTargetUid=damageTargetUid(this.target);
+       captureSettlementAnchor(this,type);
+       if(settlementSource){
+        captureSettlementIssueSource(this);
+        try{captureMitigation(this,this.mod.readPointer());}catch(e){/* Existing damage remains observable. */}
+        if(type===5)this.elementalTargetUid=this.settlementTargetUid??damageTargetUid(this.target);
+       }
+      }finally{
+       // Missing semantic evidence cannot suppress a covered target's writers.
+       if(resourceTarget)atomicFrameEnter(this,this.hpBefore,NaN,this.tid,type);
+      }
+      // Older modes and non-resource envelopes retain their original frame contract.
+      if(!resourceTarget&&type!==4&&(atomicHitEvidence||!this.sourceReferenceUnknown||activeApplyScopes.get(this.tid)?.length))
+       atomicFrameEnter(this,this.hpBefore,NaN,this.tid,type);
+      if(settlementSource&&this.source&&this.target&&!this.target.isNull()&&this.mod.add(0x60).readS32()===5&&
          type===0){
        this.elementalBarTarget={pointer:this.target,uid:null};
        try{

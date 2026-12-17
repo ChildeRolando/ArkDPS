@@ -1,0 +1,73 @@
+'use strict';
+// Only the callbacks and setter endpoints drive the ledger. The tests compare
+// the live fixture and the same operations replayed from their own snapshots.
+const {harness}=require('./event_probe_atomic_ledger_fixture');
+const {installOwnedShield}=require('./event_probe_atomic_shield_layers_fixture');
+const {applyBlocks}=require('./ledger_resource_flow_fixture');
+const fixed=x=>BigInt(x)*(1n<<32n);
+
+function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=true,output=false,
+              early=false,unit=true,write=true,friendly=false}={}){
+  const {f,source,explicit,enemy}=harness({main:true,hitEvidence:true,shieldExecute:true});
+  const npc=enemy('enemy_attacker',803), target=friendly?explicit:enemy('enemy_target',801);
+  const parentTarget=outer==='cross'?enemy('enemy_other',802):target;
+  const nil=f.ptr(0), who=actor==='npc'?npc:explicit;
+  f.write(npc.add(0x10),f.alloc());
+  for(const t of [target,parentTarget])f.write(t.add(0x40),fixed(100));
+  const held=owned&&installOwnedShield(f,[...new Set([source,explicit,npc,target,parentTarget])],{finishWitnesses:true});
+  const apply=f.callback('ApplyModifier',f.entity), take=f.callback('OnTakeDamage',f.unitClass);
+  const setter=f.callback('SetHpInternal',f.entity), after=f.callback('OnAfterOutputDamage',f.entity);
+  const call=()=>({threadId:1});
+  function enter(target,mod){
+    const c=call();apply.onEnter.call(c,[target,mod,nil]);return c;
+  }
+  function store(target,amount){
+    const c=call();setter.onEnter.call(c,[target]);f.write(target.add(0x40),fixed(amount));setter.onLeave.call(c);
+  }
+  const own=f.modifier(source,parentTarget,10,0,1);
+  let parent;
+  function parentWrite(){
+    store(parentTarget,90-(early||outer==='cross'||!write?0:move));
+    f.write(own.add(0x48),fixed(-10));
+  }
+  if(outer!=='none'){
+    parent=enter(parentTarget,own);
+    const c=call();take.onEnter.call(c,[parentTarget,own,nil]);take.onLeave.call(c);
+    if(early)parentWrite();
+  }
+  const incoming=Math.abs(move)+layers.reduce((x,y)=>x+y,0);
+  const mod=f.modifier(who,target,incoming,0,type);
+  if(actor==='empty'||actor==='stale'){
+    f.write(mod,nil);f.write(mod.add(8),actor==='stale'?71:0);
+  }
+  if(fault==='interpreter'){
+    f.context.captureSettlementAnchor=()=>{throw new Error('unavailable interpretation');};
+  }
+  const child=enter(target,mod);
+  if(unit){
+    const c=call();take.onEnter.call(c,[target,mod,nil]);
+    if(layers.length)applyBlocks(f,{source:who,explicit:source,target,mod,incoming,layers,type});
+    if(fault==='unit')f.write(mod,source);
+    take.onLeave.call(c);
+    if(fault==='unit')f.write(mod,who);
+  }
+  const end=100-(early&&outer==='same'?10:0)-move;
+  if(write)store(target,end);
+  f.write(mod.add(0x48),fixed(-move));
+  if(output){
+    const c=call();after.onEnter.call(c,[who,mod,nil]);after.onLeave.call(c);
+  }
+  if(fault==='source')f.write(mod,source);
+  if(fault==='uid')f.write(target.add(0x18),806);
+  if(fault==='balance')f.write(target.add(0x40),fixed(end+1));
+  apply.onLeave.call(child);
+  if(parent){
+    if(!early)parentWrite();
+    apply.onLeave.call(parent);
+  }
+  const replay=held?held.finish():null,mark=f.mark();
+  const batch=f.context.rpc.exports.readEvents(0,mark.sequence);
+  const ack=f.context.rpc.exports.ackEvents(mark.sequence);
+  return {events:batch.events,batch,mark,ack,replay};
+}
+module.exports={run};
