@@ -441,9 +441,42 @@ class TestSession(TestCase):
         log = self.out / "execution.log"
         begin, line, summary = log.read_bytes().splitlines(keepends=True)
         ambiguous = b'{"run":"' + str(uuid4()).encode() + b'",' + line[1:]
-        log.write_bytes(begin + ambiguous + summary)
+        log.write_bytes(begin + ambiguous + line + summary)
         self.session.report.write_bytes(api.encode(dict(report, log_sha256=api.sha(log))))
         with patch.object(self.session, "checked", return_value=pin.encode()):
+            with self.assertRaisesRegex(ValueError, "changed_execution"):
+                self.session.verify(pin)
+
+    def test_successful_log_requires_each_slot_once_in_index_order(self):
+        report = self.check_closed_execution(False, 0, "completed", fault=self.drill_inputs())
+        pin = report["index_sha256"]
+        log = self.out / "execution.log"
+        lines = log.read_bytes().splitlines(keepends=True)
+        for label, changed in (
+            ("duplicate", lines[:2] + lines[1:]),
+            ("reordered", lines[2:4] + lines[:2] + lines[4:]),
+            ("missing_last", lines[:-3] + lines[-1:]),
+        ):
+            log.write_bytes(b"".join(changed))
+            self.session.report.write_bytes(api.encode(dict(report, log_sha256=api.sha(log))))
+            with self.subTest(label=label), patch.object(self.session, "checked", return_value=pin.encode()):
+                with self.assertRaisesRegex(ValueError, "changed_execution"):
+                    self.session.verify(pin)
+
+    def test_interrupted_log_allows_a_finished_slot_only_once_before_the_error(self):
+        self.check_closed_execution(False, 0, "completed")
+        self.session.report.unlink()
+        index = api.read(self.session.index)
+        index.update(schema="arkdps.scene-series-partial/1", first_failure="run-002")
+        self.session.index.write_bytes(api.encode(index))
+        pin = api.sha(self.session.index)
+        log = self.out / "execution.log"
+        begin, line, _ = log.read_bytes().splitlines(keepends=True)
+        error = b'{"schema":"arkdps.scene-batch-error/1","error":"resource_busy","retry":false}\n'
+        with patch.object(self.session, "checked", return_value=pin.encode()):
+            log.write_bytes(begin + line + error)
+            self.assertEqual(self.session.verify(pin)["state"], "interrupted")
+            log.write_bytes(begin + line + line + error)
             with self.assertRaisesRegex(ValueError, "changed_execution"):
                 self.session.verify(pin)
 

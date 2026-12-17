@@ -88,12 +88,12 @@ def encode(value):
 def check_batch_log(log, closed, attempts, *, require_summary):
     """Check every reported result, even when a traceback replaces the final summary."""
     expected = encode({k: v for k, v in closed.items() if k != "scenes"})
-    # scene_batch prints each finished slot without a batch ID, including timeouts.
-    results = {
+    # scene_batch prints each finished slot once, in order, without a batch ID.
+    results = (
         encode(dict(home=row["slot"], case=row["case"], run=row["run"], pid=row["pid"],
                     execution=row["execution"], final_frame=row["frame"], outcome=row["outcome"]))
         for row in attempts
-    }
+    )
     ends_in_summary = False
     with log.open("rb") as stream:
         for line in stream:
@@ -102,8 +102,9 @@ def check_batch_log(log, closed, attempts, *, require_summary):
             if ends_in_summary:
                 require(encode(record) == expected, "changed_execution")
             elif record is not None and ("home" in record or "run" in record):
-                require(encode(record) in results, "changed_execution")
-    require(not require_summary or ends_in_summary, "changed_execution")
+                require(encode(record) == next(results, None), "changed_execution")
+    if require_summary:
+        require(ends_in_summary and next(results, None) is None, "changed_execution")
 
 
 def write(path, value):
