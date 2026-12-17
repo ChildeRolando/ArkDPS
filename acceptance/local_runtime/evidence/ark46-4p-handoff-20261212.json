@@ -1,0 +1,402 @@
+{
+  "schema": 1,
+  "issue": "ARK-46",
+  "kind": "real_client_bootstrap_failure_before_siege_input",
+  "date_utc": "2026-12-12T16:00:32.675094+00:00",
+  "status": "blocked",
+  "baseline_commit": "b60384bd7ae3f594fece9505a03335d8abb6511e",
+  "resource_handoff_satisfied": true,
+  "normal_fresh_uac_verified": true,
+  "recording_sha256": "06991c01a0442491327ccc3e3d92ea63a200f5339cea34f4b4c8b4ab0423abcd",
+  "previous_offline_evidence": "acceptance/local_runtime/evidence/ark46-4p-probe-20261212.json",
+  "client_build": "CN Windows 2.8.01",
+  "resource_manifest_sha256": "7a5a871211f06f0e5372b895d0a8780c383ff518f4b495676466c174a2a00a23",
+  "resource_version": "26-12-04-09-50-50-85827892",
+  "execution_source": {
+    "reference": "user-supplied ark39-direct-20261212 local source snapshot",
+    "reference_patch_sha256": "afbc3dd2d4095a4ef8e60df261994924b56a476dbf4420c032141ed992092548",
+    "execution": "private copy; mainline source files unchanged; per-run bundle and plan hashes retain exact modified prototype code",
+    "changes": [
+      "add a data-reader probe after real local HomeRequested, never reached",
+      "copy private recording payloads into hash-bound unused plans, never evaluated by a client",
+      "diagnose 8-second create_script timeout with the existing 20-second bounded script-start budget",
+      "alternative known Framework/ArkPie startup; remove ordinary stage/warmup/replay commands",
+      "minimal script creation control before SDK script in last run"
+    ]
+  },
+  "source_comparison_to_prior_success": {
+    "prior_run_id": "42b409cd-ada6-40cc-bd7d-54bfd5796a7d",
+    "same_17_client_files": true,
+    "same_prepared_python_files": true,
+    "same_original_sdk_probe": true
+  },
+  "preflight_failures_recovered": [
+    {
+      "run_id": "128cadbf-e39a-4b73-a8a6-9c7e799647b5",
+      "game_started": false,
+      "preflight_exit_code": 1,
+      "reason": "inherited PSModulePath case duplication; fixed in child environment",
+      "service_cleanup_confirmed": true
+    },
+    {
+      "run_id": "dbdeaae7-63ef-48e9-8a89-2f3e03799307",
+      "game_started": false,
+      "preflight_exit_code": 1,
+      "reason": "inherited PSModulePath case duplication; fixed in child environment",
+      "service_cleanup_confirmed": true
+    }
+  ],
+  "real_client_launches": 4,
+  "runs": [
+    {
+      "run_id": "706eca16-49d7-462d-a2ea-3ce206b2abeb",
+      "pid": 47176,
+      "birth_filetime": 134415641322716786,
+      "birth_utc": "2026-12-12T15:48:52.2716786Z",
+      "exit_utc": "2026-12-12T15:49:01.2813377Z",
+      "preflight_exit_code": 0,
+      "verified_client_inputs": 17,
+      "host_exit_code": 1,
+      "sdk_controller_exit_code": 1,
+      "sdk_script_stage": "session.create_script",
+      "first_error_type": "OperationCancelledError",
+      "script_start_timing": {
+        "limit_s": 8,
+        "deadline_fired": true,
+        "elapsed_ms": 8016
+      },
+      "gadget_preload_verified": true,
+      "gadget_sha256": "e18e5869be6207fa79cdfcc05aa4e4fe3e304f1d8a28c6d7f1329276e84e5b67",
+      "runtime_ready": false,
+      "decoder_executed": false,
+      "minimal_transport_pass": false,
+      "root_exit_confirmed": true,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134415641322662781",
+        "root_pid": 47176,
+        "root_birth_filetime": "134415641322716786",
+        "total_processes": 1,
+        "observed_starts": 1,
+        "active_processes": 0,
+        "complete": true
+      },
+      "cleanup_errors": [],
+      "product_backup_retained": true,
+      "service_cleanup_confirmed": true,
+      "protocol_fixture_pass": true,
+      "test_account_profile_verified": true,
+      "receipts_sha256": {
+        "plan.json": "2564d795cd5a32fcfa7996d79f0c89f952ffb4ba1ea439bb1bfe78fa807ce2e2",
+        "sdk-route-summary.json": "02b72fc5fcb65988d1a0b304e0b0d61b565b6926e182a3b342c423e67ea7cb94",
+        "private/host-bootstrap.json": "2017a90e7f6c8f7a4e8f4ecba37de1afbab246af70fb06f471e3f7064e2ff98d",
+        "private/host-process-check.json": "dcc42862955936a35cb8956303bcaa04ede3bce6ce689c6d096a160e8ad87abf"
+      },
+      "service_receipts_sha256": {
+        "service-receipt.json": "b39baf77b18353d21ceeb0d3238ec624b3804eb1c8577d3897893ca8804bf6a3",
+        "private/protocol-report.json": "9912d3df433305f23ae24203cd69cfdf08e6e7d3cd793bb0c09be3b37d76f12b",
+        "test-account-profile.json": "f8460d2178c6305ab29a4d07385b86ad12d43fb88d301261fe2689e288c7e9bf"
+      },
+      "frozen_sdk_probe_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+      "root_exit_code_hex": "0x00000001",
+      "root_stop_was_forced": true,
+      "descendant_exits": []
+    },
+    {
+      "run_id": "070920b2-ec60-49dd-936d-acef67481f2b",
+      "pid": 7648,
+      "birth_filetime": 134415642923194276,
+      "birth_utc": "2026-12-12T15:51:32.3194276Z",
+      "exit_utc": "2026-12-12T15:51:53.3768578Z",
+      "preflight_exit_code": 0,
+      "verified_client_inputs": 17,
+      "host_exit_code": 1,
+      "sdk_controller_exit_code": 1,
+      "sdk_script_stage": "session.create_script",
+      "first_error_type": "OperationCancelledError",
+      "script_start_timing": {
+        "limit_s": 20,
+        "deadline_fired": true,
+        "elapsed_ms": 20016
+      },
+      "gadget_preload_verified": true,
+      "gadget_sha256": "e18e5869be6207fa79cdfcc05aa4e4fe3e304f1d8a28c6d7f1329276e84e5b67",
+      "runtime_ready": false,
+      "decoder_executed": false,
+      "minimal_transport_pass": false,
+      "root_exit_confirmed": true,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134415642923127674",
+        "root_pid": 7648,
+        "root_birth_filetime": "134415642923194276",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "cleanup_errors": [],
+      "product_backup_retained": true,
+      "service_cleanup_confirmed": true,
+      "protocol_fixture_pass": true,
+      "test_account_profile_verified": true,
+      "receipts_sha256": {
+        "plan.json": "c0000a24f277c3780ed1a4f0f9c3da60e88bf69e8951c8b2cb0d4dbd2342bb2a",
+        "sdk-route-summary.json": "1ffc00d8e93a4b60909515104fb1287e56c35948695ddd9a761492859706a0e1",
+        "private/host-bootstrap.json": "5729fbb6f03d5d7ee783d042babab7f8731892852fbb4d0e7993c8ea2be25f29",
+        "private/host-process-check.json": "364d3c551fb700a43c1eee6ba52e2eb476700a056a36bc5dff3da4b7a2d33f07"
+      },
+      "service_receipts_sha256": {
+        "service-receipt.json": "84a3f9a3bd7bd75f82424809a6b333b3797d317274d8c41eed11fb48534ce203",
+        "private/protocol-report.json": "22c16ec0d1a98b8f95a243217af393dffb3ff423e026d211a26fd618d8956c4b",
+        "test-account-profile.json": "8cc010d1b62b120900d49ec7a1c7ff7edcc5c5c3d173ce5d961bc766ef1a0269"
+      },
+      "frozen_sdk_probe_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+      "root_exit_code_hex": "0x00000001",
+      "root_stop_was_forced": true,
+      "descendant_exits": [
+        {
+          "pid": 46476,
+          "birth_filetime": 134415643028246989,
+          "exit_utc": "2026-12-12T15:51:53.6837116Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ]
+    },
+    {
+      "run_id": "71b1b3bf-c0ff-4e0e-8c28-90b0a9240c64",
+      "pid": 46196,
+      "birth_filetime": 134415644358327854,
+      "birth_utc": "2026-12-12T15:53:55.8327854Z",
+      "exit_utc": "2026-12-12T15:54:17.0292532Z",
+      "preflight_exit_code": 0,
+      "verified_client_inputs": 17,
+      "host_exit_code": 1,
+      "sdk_controller_exit_code": 1,
+      "sdk_script_stage": "session.create_script",
+      "first_error_type": "OperationCancelledError",
+      "script_start_timing": {
+        "limit_s": 20,
+        "deadline_fired": true,
+        "elapsed_ms": 20000
+      },
+      "gadget_preload_verified": true,
+      "gadget_sha256": "e18e5869be6207fa79cdfcc05aa4e4fe3e304f1d8a28c6d7f1329276e84e5b67",
+      "runtime_ready": false,
+      "decoder_executed": false,
+      "minimal_transport_pass": false,
+      "root_exit_confirmed": true,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134415644358274434",
+        "root_pid": 46196,
+        "root_birth_filetime": "134415644358327854",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "cleanup_errors": [],
+      "product_backup_retained": true,
+      "service_cleanup_confirmed": true,
+      "protocol_fixture_pass": true,
+      "test_account_profile_verified": true,
+      "receipts_sha256": {
+        "plan.json": "dce7ab2c2be1369882a9a72e5e7362c3feda6278cd28b1bd185c4540db5fea89",
+        "sdk-route-summary.json": "2399edb635383d02600bf70b1e37cb9698c5eb5158241e0e74d79c4cd2f53e78",
+        "private/host-bootstrap.json": "80f56a450855673503e0f41bd3dd566fa01c4e792eaefd21d144ecb0b6b7df24",
+        "private/host-process-check.json": "474799ab3f642c1f1d108dc1bbb1940b495749ab689f0e35cb608f32cf640e5d"
+      },
+      "service_receipts_sha256": {
+        "service-receipt.json": "77131a99de7fdc16d42d73930e0d9b530966fb234b88e66d542209e68e2a0682",
+        "private/protocol-report.json": "736d241d1a6c8e7c301c7d474ab5f9f614984b29fe0a271720c0bcd424399037",
+        "test-account-profile.json": "6f58d5fcba54e45c5f53f4a89d4212453bc0e60a5960e034e2263ed1dcf2049a"
+      },
+      "frozen_sdk_probe_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+      "framework_control": {
+        "phase": 4,
+        "stage": "framework_ready",
+        "success": true,
+        "plugins": [
+          "BetterBattle.dll",
+          "web_bridge.dll"
+        ],
+        "ordinary_stage_or_replay_commands_issued": false,
+        "business_error": "owned_root_exited_before_local business ready timeout",
+        "production_capture_started": false
+      },
+      "root_exit_code_hex": "0x00000001",
+      "root_stop_was_forced": true,
+      "descendant_exits": [
+        {
+          "pid": 36300,
+          "birth_filetime": 134415644462905908,
+          "exit_utc": "2026-12-12T15:54:17.3099781Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ]
+    },
+    {
+      "run_id": "6a919055-1803-4545-99d8-8808216cec6c",
+      "pid": 53640,
+      "birth_filetime": 134415646201625016,
+      "birth_utc": "2026-12-12T15:57:00.1625016Z",
+      "exit_utc": "2026-12-12T15:57:21.3485498Z",
+      "preflight_exit_code": 0,
+      "verified_client_inputs": 17,
+      "host_exit_code": 1,
+      "sdk_controller_exit_code": 1,
+      "sdk_script_stage": "session.create_script_minimal",
+      "first_error_type": "OperationCancelledError",
+      "script_start_timing": {
+        "limit_s": 20,
+        "deadline_fired": true,
+        "elapsed_ms": 20000
+      },
+      "gadget_preload_verified": true,
+      "gadget_sha256": "e18e5869be6207fa79cdfcc05aa4e4fe3e304f1d8a28c6d7f1329276e84e5b67",
+      "runtime_ready": false,
+      "decoder_executed": false,
+      "minimal_transport_pass": false,
+      "root_exit_confirmed": true,
+      "process_start_coverage": {
+        "source": "job_completion_port_and_accounting",
+        "armed_filetime": "134415646201569552",
+        "root_pid": 53640,
+        "root_birth_filetime": "134415646201625016",
+        "total_processes": 2,
+        "observed_starts": 2,
+        "active_processes": 0,
+        "complete": true
+      },
+      "cleanup_errors": [],
+      "product_backup_retained": true,
+      "service_cleanup_confirmed": true,
+      "protocol_fixture_pass": true,
+      "test_account_profile_verified": true,
+      "receipts_sha256": {
+        "plan.json": "21f95cb19e4f82e37594167b41884f347479217f928e44947de680949bbba502",
+        "sdk-route-summary.json": "56b47f7777823cdf99ac14148d3c29cae9385eb645ef25c3ec3aa2b8e3e9b466",
+        "private/host-bootstrap.json": "cb529827a04a5c91658cbc8be4cdfe2076620c65cdc1b92549c970b4bab79d05",
+        "private/host-process-check.json": "8119e8edb5780f0f2e2b3d73265476382ab09e8ec921da8de2396e0162cb15d5"
+      },
+      "service_receipts_sha256": {
+        "service-receipt.json": "4cd0a148c06ef311e30d810b89f37961550f065659fbca5a73cfd599b47d7c8b",
+        "private/protocol-report.json": "26259ac7b7c4c3e33184a2762dcdbacfaaa910e44ba445d219a7818bb60019c7",
+        "test-account-profile.json": "941d88fee7af99911511a7e04cd1ed37dc9158cdc919c4135a56207c4ba2aa91"
+      },
+      "frozen_sdk_probe_sha256": "0ca52fb184522e2e43875b15e8466a222d0bf88e9ec929e601090496aa7b1961",
+      "root_exit_code_hex": "0x00000001",
+      "root_stop_was_forced": true,
+      "descendant_exits": [
+        {
+          "pid": 37064,
+          "birth_filetime": 134415646304138923,
+          "exit_utc": "2026-12-12T15:57:21.6255366Z",
+          "exit_code_hex": "0xC0000005"
+        }
+      ]
+    }
+  ],
+  "real_siege_replays_executed": 0,
+  "two_combat_sequence": "not_executed",
+  "round_switch_player_ownership_logic_clock_production_callbacks": "not_verified",
+  "minimal_script": "rpc.exports = { ping() { return {pid: Process.id, alive: true}; } };",
+  "first_boundary": {
+    "stage": "Frida native session.create_script",
+    "failure": "OperationCancelledError at bounded RPC deadline",
+    "reason_scope": "Observed SDK bootstrap/Frida scripting failure, before SDK adapter or siege reader creation. Underlying cause unknown; not evidence of 4p protocol incompatibility.",
+    "alternatives_verified": [
+      "fresh normal UAC succeeds",
+      "17 admitted files pass",
+      "new independent loopback services/auth/profile/resources pass",
+      "Gadget is loaded and its authenticated lease is ready",
+      "20s script budget still expires",
+      "known minimal Framework reaches phase 4; script creation still expires",
+      "minimal script also fails to be created; sample not involved"
+    ],
+    "next_minimum_experiment": "Restore a successful minimal Frida script create/load/RPC on the same admitted new process using the prior successful runtime as control; then rerun the prepared 4p reader and actual replay with unchanged ownership/clock/callback gates."
+  },
+  "configurations": [
+    {
+      "players": 2,
+      "result": "no-go",
+      "reason": "recording still unavailable; unchanged user statement"
+    },
+    {
+      "players": 4,
+      "result": "no-go_pending_bootstrap_recovery",
+      "client_compatibility": "unknown"
+    }
+  ],
+  "go_configurations": [],
+  "downstream": "ARK-47 still requires ARK-41 Done and exact real 4p/template go; no capability granted",
+  "privacy": {
+    "raw_capture_uploaded": false,
+    "recording_uploaded": false,
+    "account_data_uploaded": false,
+    "raw_logs_uploaded": false,
+    "public_files": "summary only"
+  },
+  "cleanup": {
+    "all_four_roots_exit_confirmed": true,
+    "all_job_counts_complete_and_zero_active": true,
+    "all_six_services_cleanup_confirmed": true,
+    "product_backups_retained": true,
+    "automatic_shared_state_restore_performed": false,
+    "final_game_framework_service_process_inventory_empty": true,
+    "final_launch_lock_free": true,
+    "client_17_hashes_after_all_runs_match": true
+  },
+  "acceptance_outcomes": [
+    {
+      "criterion": 1,
+      "outcome": "partial",
+      "detail": "input, versions, template bytes fixed; initial-state semantics unverified"
+    },
+    {
+      "criterion": 2,
+      "outcome": "not_met",
+      "detail": "no real 4p phase cycle; go set empty"
+    },
+    {
+      "criterion": 3,
+      "outcome": "not_met",
+      "detail": "bootstrap failed before battle, ownership, round, clock or production callbacks"
+    },
+    {
+      "criterion": 4,
+      "outcome": "partial",
+      "detail": "offline schedule difference retained; live client consumption not reached"
+    },
+    {
+      "criterion": 5,
+      "outcome": "partial",
+      "detail": "reproducible first real bootstrap failure and alternate controls retained locally; real siege replay still pending"
+    },
+    {
+      "criterion": 6,
+      "outcome": "met_for_no_go",
+      "detail": "no downstream configuration granted"
+    }
+  ],
+  "checks": [
+    {
+      "command": "python -m pytest tests/test_siege_replay_inspection.py -q --assert=plain",
+      "exit_code": 0,
+      "passed": 10
+    },
+    {
+      "command": "git diff --check",
+      "exit_code": 0
+    },
+    {
+      "command": "17-file SHA-256 readback after all real launches",
+      "exit_code": 0
+    },
+    {
+      "command": "owned receipt consistency and cleanup check",
+      "exit_code": 0
+    }
+  ]
+}

@@ -1,0 +1,215 @@
+{
+  "schema": 1,
+  "kind": "offline_fixed_replay_timing",
+  "recording_sha256": "06991c01a0442491327ccc3e3d92ea63a200f5339cea34f4b4c8b4ab0423abcd",
+  "bytes": 435318,
+  "frames": 3541,
+  "opcode_counts": {
+    "2": 1035,
+    "6": 1,
+    "300": 1,
+    "302": 43,
+    "306": 99,
+    "310": 290,
+    "320": 2,
+    "328": 113,
+    "332": 12,
+    "348": 1706,
+    "354": 55,
+    "362": 1,
+    "364": 5,
+    "366": 177,
+    "379": 1
+  },
+  "framing_and_timing_sidecar_consistent": true,
+  "tcp_fin_reported": true,
+  "timing": {
+    "replayed_frames": 2390,
+    "filtered_opcodes": [
+      2,
+      6,
+      320,
+      328
+    ],
+    "capture_complete_frame_span_ms": 3102871.137,
+    "pinned_schedule_span_ms": 238900,
+    "max_absolute_schedule_error_ms": 2863971.137,
+    "clock_meaning": "TCP capture completion; not client logic frames"
+  },
+  "step_messages": 43,
+  "round_semantics": "unverified",
+  "prepare_combat_prepare_combat": "not_verified",
+  "client_replay_executed": false,
+  "production_hooks_verified": false,
+  "go_configurations": [],
+  "timings_sha256": "f6aa4901b3c4f41db83488d5b550d9dac2cb7f094becfbd8fc5f133d28d6b31d",
+  "issue": "ARK-46",
+  "status": "blocked",
+  "date_utc": "2026-12-12T14:20:49.780598+00:00",
+  "baseline_commit": "6993942f638c9d9bda073b96c9dcfbf53405c842",
+  "source_commit": "7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62",
+  "client_build": "CN Windows 2.8.01",
+  "client_admission_preflight": {
+    "status": "preflight_passed",
+    "run_id": "29683a07-8c35-40e3-8d3d-96e43971f1d9",
+    "same_sid": true,
+    "elevated": false,
+    "verified_inputs": 17,
+    "product_backup": "pending_before_launch",
+    "game_launched": false,
+    "sdk_observation": false,
+    "runtime_ready": false
+  },
+  "loader": {
+    "jar_sha256": "8f0763ecf61af0b433520dc2f13491829caa9e0eca96adfa9e76ecc1ef75ea47",
+    "recording_sha256": "06991c01a0442491327ccc3e3d92ea63a200f5339cea34f4b4c8b4ab0423abcd",
+    "probe_sha256": "75ba5e60a7e618e5aeba4d8422dc4cbab4e55f7872f88b049ba17befef0d8f4a",
+    "checks": [
+      {
+        "name": "javac",
+        "exit_code": 0
+      },
+      {
+        "name": "java",
+        "exit_code": 0
+      }
+    ],
+    "client_replay_executed": false,
+    "production_hooks_verified": false,
+    "go_configurations": [],
+    "loader": {
+      "loader_pass": true,
+      "players": 4,
+      "frames": 3541,
+      "op300_self_check": true,
+      "op300_round_trip": true,
+      "client_replay_executed": false,
+      "production_hooks_verified": false,
+      "go_configurations": []
+    }
+  },
+  "template": {
+    "op300_sha256": "c06dc376beb5a0256f10cc290171dd3729ae599edf9de35b629c896e432aeb63",
+    "op300_bytes": 38971,
+    "player_count": 4,
+    "template_chess_counts": [
+      87,
+      88,
+      87,
+      87
+    ],
+    "opaque_initial_board_bytes": 1139,
+    "opaque_initial_board_sha256": "460ed5d8088727313d678ce740924db89e84a55114f513114f6a0840c46100c0",
+    "initial_board_semantics": "unverified",
+    "private_template_contains_account_identity": false
+  },
+  "mutation_control": {
+    "mutation": "invert replay filter membership",
+    "exit_code": 1,
+    "expected_failure": true,
+    "original_restored": true
+  },
+  "historical_report": "acceptance/local_runtime/evidence/ark46-fixed-replay-20261210.json",
+  "real_client_runs_this_turn": 0,
+  "production_code_changed": false,
+  "privacy": {
+    "raw_capture_uploaded": false,
+    "recording_uploaded": false,
+    "account_data_uploaded": false,
+    "raw_capture_reparsed": false,
+    "public_artifact": "payload-free summary and probe source only"
+  },
+  "first_boundary": {
+    "kind": "isolated_replay_runtime_not_identified",
+    "evidence": [
+      "Only the current Roland console session and mainline shared client copy were identified.",
+      "A foreign game process and held launch lock were observed earlier; subsequently both cleared and the 17-file preflight passed.",
+      "The shared M1 runtime is not an identified independent replay environment; the latest user instruction forbids changing the mainline test environment.",
+      "No game, service, collector, input automation or shared configuration was started or modified by this probe."
+    ],
+    "recovery_attempts": [
+      "Validated supplied recording and sidecar offline; original pinned JAR accepts it.",
+      "Recovered temporary Java fixture static initialization with synthetic disabled-server config; canonical loader passed.",
+      "Rechecked actual client absence and startup lock; reran existing hash-bound preflight (17 inputs pass).",
+      "Inspected known dedicated client directories and local logged-on sessions; asked for independent replay entry without taking mainline resources."
+    ],
+    "action": "Identify an independent replay runtime/configuration/session, or explicitly hand off the shared test resources from the mainline; then perform the documented real-client two-combat probe.",
+    "not_a_client_incompatibility_result": true
+  },
+  "configurations": [
+    {
+      "players": 2,
+      "result": "no-go",
+      "first_boundary": "missing_recording",
+      "basis": "prior report and current user statement; no new 2p claim"
+    },
+    {
+      "players": 4,
+      "result": "no-go_pending_real_validation",
+      "first_boundary": "isolated_replay_runtime_not_identified",
+      "recording_available": true,
+      "client_compatibility": "unknown",
+      "round_semantics": "unverified",
+      "prepare_combat_prepare_combat": "not_executed",
+      "ownership_clock_callbacks": "not_verified"
+    }
+  ],
+  "acceptance_outcomes": [
+    {
+      "criterion": 1,
+      "outcome": "partial",
+      "evidence": "server/client fixed; 4p input/template bytes frozen locally; initial-board semantics unknown"
+    },
+    {
+      "criterion": 2,
+      "outcome": "not_met",
+      "evidence": "no real two-combat sequence; go set remains empty"
+    },
+    {
+      "criterion": 3,
+      "outcome": "not_met",
+      "evidence": "actual battle/ownership/round/logic clock/production callbacks unverified"
+    },
+    {
+      "criterion": 4,
+      "outcome": "partial",
+      "evidence": "capture vs scheduler timing measured; replies/identity restrictions inspected; no real request/response consumption"
+    },
+    {
+      "criterion": 5,
+      "outcome": "partial",
+      "evidence": "private reusable recording, offline commands and first environment boundary retained; real-client minimal reproduction pending"
+    },
+    {
+      "criterion": 6,
+      "outcome": "met_for_no_go",
+      "evidence": "ARK-47 has no allowed configuration and still requires ARK-41 Done"
+    }
+  ],
+  "checks": [
+    {
+      "command": "python -m pytest tests/test_siege_replay_inspection.py -q --assert=plain",
+      "exit_code": 0,
+      "passed": 10
+    },
+    {
+      "command": "python acceptance/local_runtime/inspect_siege_replay.py (private inputs, fixed SHA)",
+      "exit_code": 0
+    },
+    {
+      "command": "python acceptance/local_runtime/probe_siege_loader.py (private pinned JAR and 4p input)",
+      "exit_code": 0
+    },
+    {
+      "command": "invoke_host_direct.ps1 -PlanSha256 <bound plan> -PreflightOnly",
+      "exit_code": 0,
+      "verified_inputs": 17
+    }
+  ],
+  "initial_loader_setup_failure": {
+    "javac_exit_code": 0,
+    "java_exit_code": 1,
+    "reason": "missing synthetic config.json for ArknightsApplication static initialization",
+    "recovered": true
+  }
+}
