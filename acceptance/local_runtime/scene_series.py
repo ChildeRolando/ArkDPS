@@ -47,6 +47,47 @@ def cases(count, fault):
     return (DRILLS if fault else []) + ["normal"] * count
 
 
+def validate_trigger(action, receipt, earliest_frame):
+    if "when_enemy" not in action:
+        require("when_enemy" not in receipt and "trigger" not in receipt, "unexpected_trigger")
+        return
+    condition = action["when_enemy"]
+    require(type(condition) is dict, "wrong_condition")
+    interval = condition.get("interval", 3)
+    require(
+        action["op"] in ("skill", "ensure_skill")
+        and condition.keys() - {"interval"} == {"id", "row", "col", "radius"}
+        and type(condition["id"]) is str
+        and re.fullmatch(r"enemy_[a-zA-Z0-9_]{1,90}", condition["id"])
+        and number(condition["row"])
+        and number(condition["col"])
+        and number(condition["radius"])
+        and condition["radius"] <= 128
+        and number(interval, 1)
+        and interval <= 60
+        and digest(receipt.get("when_enemy")) == digest(condition),
+        "wrong_condition",
+    )
+    # The real-time exporter attaches trigger evidence only to successful actions.
+    if receipt["state"] not in ("confirmed", "already_active"):
+        require("trigger" not in receipt, "unexpected_trigger")
+        return
+    trigger = receipt.get("trigger")
+    last_frame = receipt["submitted"] or receipt["observed"]
+    require(
+        type(trigger) is dict
+        and number(trigger.get("frame"), 1)
+        and max(earliest_frame, action["frame"]) <= trigger["frame"] <= last_frame
+        and trigger.get("enemy") == condition["id"]
+        and number(trigger.get("uid"), 1)
+        and number(trigger.get("row"))
+        and number(trigger.get("col"))
+        and abs(trigger["row"] - condition["row"]) + abs(trigger["col"] - condition["col"])
+        <= condition["radius"],
+        "invalid_trigger",
+    )
+
+
 def validate_actions(scene, row):
     expected = scene["battle"]["actions"]
     ids = row["action_ids"]
@@ -92,6 +133,7 @@ def validate_actions(scene, row):
             and frame <= observed <= row["frame"],
             "invalid_action_clock",
         )
+        validate_trigger(action, receipt, earliest_frame)
         earliest_frame = observed + 1
         if action["op"] in ("deploy", "place"):
             require("direction" in action, "missing_direction")

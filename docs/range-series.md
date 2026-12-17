@@ -34,6 +34,8 @@ python -B -X utf8 -m acceptance.local_runtime.scene_series $CombinedIndex --sha2
 
 首个动作可以在 `started.frame` 当帧提交。没有提交时按实际观察帧判断。后续动作必须晚于前一动作的观察帧，所有观察都须在终局帧或之前完成。
 
+配置了 `when_enemy` 的技能须在回执中保留原条件。`confirmed` 和 `already_active` 还须有触发记录。触发帧不得早于技能计划帧，且必须晚于上一动作的观察帧。最晚可以在提交当帧触发，技能已生效且未提交时以观察帧为上限。触发的敌人 ID 须与计划一致，实例 UID 须为正整数，行差和列差的绝对值之和不得超过条件半径。
+
 | 失败状态 | 可接受的回执 |
 |---|---|
 | 不可用 `unavailable` | 观察帧严格晚于计划帧加窗口长度。提交帧、来源和确认 UID 均为零。 |

@@ -203,6 +203,31 @@ def external_sample(count):
     return index
 
 
+def conditional_sample(*, active=False):
+    index = sample(10, False)
+    scene = index["scene"]
+    plan = scene["battle"]["actions"]
+    plan[0]["frame"] = 4740
+    skill = dict(
+        actor="unit", op="ensure_skill" if active else "skill", row=2, col=3, frame=4750,
+        when_enemy=dict(id="enemy_target", row=3, col=7, radius=3, interval=9),
+    )
+    plan.append(skill)
+    for i, row in enumerate(index["attempts"], 1):
+        row["raw"]["scene.json"]["sha256"] = row["config"] = s.digest(scene)
+        row["lifecycle"][4]["frame"] = row["frame"] = 4800
+        pin_events(row)
+        row["actions"][0].update(frame=4740, submitted=4759, observed=4760)
+        row["action_ids"].append(str(UUID(int=1000 * i + 1)))
+        row["actions"].append(dict(
+            deepcopy(skill), id=row["action_ids"][-1], window=60, optional=False, uid=7,
+            state="already_active" if active else "confirmed", source=0 if active else 7,
+            submitted=0 if active else 4761, observed=4761 if active else 4762,
+            trigger=dict(frame=4761, enemy="enemy_target", uid=9, row=4, col=9),
+        ))
+    return index
+
+
 class TestSeries(unittest.TestCase):
     def test_separate_denominators(self):
         r = s.review(sample())
@@ -407,6 +432,89 @@ class TestSeries(unittest.TestCase):
         self.assertTrue(load_sample(index)["reset_coverage"])
         deploy["observed"] = 20
         with self.assertRaisesRegex(ValueError, "invalid_action_clock"):
+            load_sample(index)
+
+    def test_trigger_follows_previous_observation_through_submission_or_active_frame(self):
+        for active in (False, True):
+            index = conditional_sample(active=active)
+            skill = index["attempts"][-1]["actions"][-1]
+            self.assertTrue(load_sample(index, require_campaign=False)["continuous_ten"])
+            for frame in (4750, 4760, 4762):
+                skill["trigger"]["frame"] = frame
+                with self.subTest(active=active, frame=frame), self.assertRaisesRegex(
+                    ValueError, "invalid_trigger"
+                ):
+                    load_sample(index, require_campaign=False)
+            del skill["trigger"]
+            with self.subTest(active=active, missing=True), self.assertRaisesRegex(
+                ValueError, "invalid_trigger"
+            ):
+                load_sample(index, require_campaign=False)
+
+    def test_trigger_can_precede_submission_but_not_the_planned_frame(self):
+        index = conditional_sample()
+        deploy, skill = index["attempts"][-1]["actions"]
+        deploy.update(submitted=4740, observed=4741)
+        skill["trigger"]["frame"] = 4750
+        self.assertTrue(load_sample(index, require_campaign=False)["continuous_ten"])
+        skill["trigger"]["frame"] = 4749
+        with self.assertRaisesRegex(ValueError, "invalid_trigger"):
+            load_sample(index, require_campaign=False)
+
+    def test_trigger_matches_planned_enemy_and_manhattan_radius(self):
+        index = conditional_sample()
+        row = index["attempts"][-1]
+        skill = row["actions"][-1]
+        for update in (
+            dict(enemy="enemy_other"), dict(uid=0), dict(uid=True), dict(col=10),
+            dict(row=True), dict(col=9.0), dict(frame=4761.0),
+        ):
+            row["actions"][-1] = dict(skill, trigger=dict(skill["trigger"], **update))
+            with self.subTest(update=update), self.assertRaisesRegex(ValueError, "invalid_trigger"):
+                load_sample(index, require_campaign=False)
+
+    def test_trigger_condition_must_match_the_plan(self):
+        index = conditional_sample()
+        skill = index["attempts"][-1]["actions"][-1]
+        skill["when_enemy"]["radius"] = 4
+        with self.assertRaisesRegex(ValueError, "wrong_condition"):
+            load_sample(index, require_campaign=False)
+        del skill["when_enemy"]
+        with self.assertRaisesRegex(ValueError, "wrong_condition"):
+            load_sample(index, require_campaign=False)
+
+    def test_trigger_requires_a_valid_skill_condition(self):
+        index = conditional_sample()
+        scene = index["scene"]
+        row = index["attempts"][0]
+        deploy, skill = row["actions"]
+        deploy["trigger"] = skill["trigger"]
+        with self.assertRaisesRegex(ValueError, "unexpected_trigger"):
+            s.validate_actions(scene, row)
+        del deploy["trigger"]
+        condition = skill["when_enemy"]
+        for update in (
+            dict(id=""), dict(row=False), dict(col=-1), dict(radius=129),
+            dict(radius=True), dict(interval=0), dict(interval=61),
+        ):
+            scene["battle"]["actions"][-1]["when_enemy"] = skill["when_enemy"] = dict(
+                condition, **update
+            )
+            with self.subTest(update=update), self.assertRaisesRegex(ValueError, "wrong_condition"):
+                s.validate_actions(scene, row)
+
+    def test_failed_conditional_skill_has_no_exported_trigger(self):
+        index = sample()
+        row = index["attempts"][1]
+        skill = row["actions"][-1]
+        condition = dict(id="enemy_target", row=3, col=7, radius=0)
+        index["fault"]["battle"]["actions"][-1]["when_enemy"] = skill["when_enemy"] = condition
+        row["raw"]["scene.json"]["sha256"] = row["config"] = s.digest(index["fault"])
+        self.assertTrue(load_sample(index)["reset_coverage"])
+        skill.update(state="unconfirmed", submitted=20, observed=38, source=7)
+        self.assertTrue(load_sample(index)["reset_coverage"])
+        skill["trigger"] = dict(frame=20, enemy="enemy_target", uid=9, row=3, col=7)
+        with self.assertRaisesRegex(ValueError, "unexpected_trigger"):
             load_sample(index)
 
     def test_only_submitted_operations_can_be_unconfirmed(self):
