@@ -39,8 +39,11 @@ public partial class MainWindow
                 invitation.ShowDialog();
                 state = invitation.FinishInvitation();
             }
-            ShowExperienceStatus(state);
-            if (!state.Enabled && !state.NeedsDelivery(store.Today)) return;
+            if (!state.Enabled && !state.NeedsDelivery(store.Today))
+            {
+                ShowExperienceStatus(state);
+                return;
+            }
             experience = new(store, new ExperienceDelivery(store, deployment.Origin));
             if (state.Enabled)
             {
@@ -57,7 +60,10 @@ public partial class MainWindow
                     };
                 experience.Begin(state, App.InstalledVersion ?? default,
                     prior || launch != "selected" ? "existing" : "new", launch);
+                // Begin can move interrupted sessions into the queue.
+                if (state.Running.Count != 0) state = store.Read();
             }
+            ShowExperienceStatus(state);
         }
         catch (Exception)
         {
@@ -69,7 +75,7 @@ public partial class MainWindow
     {
         string status = experienceStore!.LocalOnly
             ? (state.Enabled ? "本机预览已开启，不会上传。" : "本机预览已关闭。此版本不发送数据。")
-            : (state.Enabled ? $"已加入 · {state.Pending.Count} 份待发送" : "未加入，不发送体验报告。");
+            : (state.Enabled ? "已加入 · " + ExperienceWindow.ReportStatus(state, experienceStore.Today) : "未加入，不发送体验报告。");
         if (state.Erasures.Count != 0) status += " 旧数据删除请求将在退出时重试。";
         if (state.Feedback.Count > 0)
             status += experienceStore.LocalOnly ? $" 本机模拟反馈 {state.Feedback.Count} 份。" :

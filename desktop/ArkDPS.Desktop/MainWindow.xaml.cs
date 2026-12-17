@@ -2040,12 +2040,13 @@ public partial class MainWindow : Window
             else code=await cleanup;
         }
         catch(Exception ex){code=1;WriteQuitLog("退出流程异常："+ex);}
+        string? deliveryError = null;
         if (experience != null)
         {
-            try { await experience.Finish(App.StateDirectory, DesktopLog.RunId, code == 0 && bridge != null, forUpdate); }
-            catch (Exception) { /* Optional diagnostics never change the shutdown result. */ }
+            try { deliveryError = await experience.Finish(App.StateDirectory, DesktopLog.RunId, code == 0 && bridge != null, forUpdate); }
+            catch (Exception) { deliveryError = "local"; }
         }
-        WriteQuitLog($"event=desktop_shutdown code={code}");
+        WriteQuitLog($"event=desktop_shutdown code={code}" + (deliveryError == null ? "" : $" delivery_error={deliveryError}"));
         System.Windows.Application.Current.Shutdown(code);
     }
     private async Task<int> Release(int code,bool forUpdate)

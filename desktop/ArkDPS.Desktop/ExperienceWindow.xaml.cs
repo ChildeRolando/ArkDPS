@@ -58,12 +58,13 @@ internal partial class ExperienceWindow : Window
         {
             Preview.Header = "查看本机报告";
             PreviewLabel.Text = store.LocalOnly ? "最近一次汇总，未发送。" :
-                $"报告含您的随机标识。待发送 {profile.Pending.Count} 份，可逐份查看。";
+                ReportStatus(profile, store.Today) + "报告含您的随机标识。";
             localReports = profile.Pending.AsEnumerable().Reverse().Prepend(profile.Latest!)
                 .DistinctBy(r => r.ReportId).ToArray();
             foreach (var report in localReports)
             {
-                string status = profile.Pending.Any(r => r.ReportId == report.ReportId) ? "待发送" : "最近一次";
+                string status = store.LocalOnly ? "本机预览" :
+                    profile.Pending.Any(r => r.ReportId == report.ReportId) ? "待发送" : "已发送";
                 ReportPicker.Items.Add($"{status} · {report.Day:yyyy-MM-dd} · {report.Version} · #{ReportPicker.Items.Count + 1}");
             }
             ReportPicker.Visibility = localReports.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
@@ -78,6 +79,17 @@ internal partial class ExperienceWindow : Window
         demo.Add("history_saved", 2); demo.Add("pc_fps_high", 180); demo.Add("check_ok");
         demo.Label("theme", "babel");
         ShowReport(demo, new string('0', 64));
+    }
+
+    internal static string ReportStatus(ExperienceProfile state, DateOnly today)
+    {
+        bool sentToday = state.Sent == today;
+        string last = sentToday ? "今天已成功发送一批。" :
+            state.Sent is { } day ? $"上次成功发送于 {day:yyyy-MM-dd}。" : "";
+        if (state.Pending.Count == 0)
+            return last.Length == 0 ? "正常退出软件时自动发送报告。" : last;
+        string next = sentToday ? "明天起正常退出软件时再发送。" : "下次正常退出软件时尝试发送。";
+        return last + $"{state.Pending.Count} 份待发送，" + next;
     }
 
     private void ReportSelected(object sender, SelectionChangedEventArgs e)

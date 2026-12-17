@@ -40,11 +40,13 @@ internal static class ExperienceTests
         public HttpStatusCode Code = HttpStatusCode.NoContent;
         public readonly List<(string Path, string Body)> Sent = [];
         public bool Stall;
+        public int ResponseDelayMs;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             Check(request.Method == HttpMethod.Post && request.RequestUri!.Host == Sink.Host, "fixed destination");
             Sent.Add((request.RequestUri!.AbsolutePath, await request.Content!.ReadAsStringAsync(ct).ConfigureAwait(false)));
             if (Stall) await Task.Delay(Timeout.Infinite, ct).ConfigureAwait(false);
+            if (ResponseDelayMs > 0) await Task.Delay(ResponseDelayMs, ct).ConfigureAwait(false);
             return new(Code);
         }
     }
@@ -60,6 +62,7 @@ internal static class ExperienceTests
             DiagnosticSlice(root);
             Consent(root);
             Task.Run(() => Delivery(root)).GetAwaiter().GetResult();
+            Task.Run(() => DelayedAcknowledgement(root)).GetAwaiter().GetResult();
             Task.Run(() => Feedback(root)).GetAwaiter().GetResult();
             Ui(root);
             Console.WriteLine($"PASS_EXPERIENCE {checks} checks (synthetic fixtures, offscreen)");
@@ -244,7 +247,8 @@ internal static class ExperienceTests
         session.UpdateCheck(check, true, true);
         session.Stage("stage_fallback");
         Check(transport.Sent.Count == 0 && store.Read().Pending.Count == 0, "zero in-session upload");
-        await session.Finish(root, RunId, true, false).ConfigureAwait(false);
+        var failure = await session.Finish(root, RunId, true, false).ConfigureAwait(false);
+        Check(failure == "http_503", "only the HTTP status is available for the shutdown log");
         Check(store.Read().Pending.Count == 1 && transport.Sent.Count == 1, "offline backlog");
         using (var other = store.TryStartDelivery())
         {
@@ -264,6 +268,9 @@ internal static class ExperienceTests
         session.Begin(state, Version, "existing", "selected");
         await session.Finish(root, RunId, true, false).ConfigureAwait(false);
         Check(transport.Sent.Count == 3 && store.Read().Pending.Count == 1, "daily delivery cap");
+        Check(ExperienceWindow.ReportStatus(store.Read(), store.Today).Contains("今天已成功发送一批。1 份待发送，明天起") &&
+            ExperienceWindow.ReportStatus(store.Read(), store.Today.AddDays(1)).Contains("上次成功发送于 2026-11-30。1 份待发送，下次正常退出"),
+            "distinguish today's cap from an eligible backlog");
         var withdrawn = store.Configure(state.Revision, []);
         Check(!withdrawn.Enabled && withdrawn.Erasures.Count == 1 && withdrawn.Pending.Count == 0, "opt-out queues deletion only");
         await delivery.Flush(default);
@@ -293,9 +300,38 @@ internal static class ExperienceTests
         transport.Stall = true;
         session.Begin(next, Version, "existing", "selected");
         var watch = Stopwatch.StartNew();
-        await session.Finish(root, RunId, true, false).ConfigureAwait(false);
+        var timeout = await session.Finish(root, RunId, true, false).ConfigureAwait(false);
         Check(watch.Elapsed.TotalSeconds < 2 && store.Read().Pending.Count == 1, "stuck receiver cannot block exit");
+        Check(timeout == "timeout" && store.Read().Sent == null, "timeout preserves the retry and its daily allowance");
         Console.WriteLine($"Timeout fixture returned in {watch.Elapsed.TotalMilliseconds:F0} ms");
+    }
+
+    private static async Task DelayedAcknowledgement(string root)
+    {
+        var clock = new Clock();
+        var store = new ExperienceStore(Path.Combine(root, "delayed"), false, clock);
+        var state = store.Configure("", ExperienceContract.Groups);
+        using var transport = new Transport { Code = HttpStatusCode.ServiceUnavailable };
+        var session = new ExperienceSession(store, new ExperienceDelivery(store, Sink, transport));
+        session.Begin(state, Version, "new", "selected");
+        await session.Finish(root, RunId, true, false).ConfigureAwait(false);
+        var first = store.Read().Pending.Single();
+        Check(store.Read().Sent == null, "a failed request does not consume today's delivery");
+
+        clock.Now = Start.AddDays(1);
+        transport.Code = HttpStatusCode.NoContent;
+        transport.ResponseDelayMs = 650;
+        session.Begin(store.LoadForStartup(), Version, "existing", "selected");
+        Check(transport.Sent.Count == 1, "no automatic upload during startup");
+        var watch = Stopwatch.StartNew();
+        var result = await session.Finish(root, RunId, true, false).ConfigureAwait(false);
+        var after = store.Read();
+        Console.WriteLine($"Delayed 204 fixture returned in {watch.Elapsed.TotalMilliseconds:F0} ms, pending={after.Pending.Count}");
+        Check(result == null && transport.Sent.Count == 2 && transport.Sent.Last().Body.Contains(first.ReportId) &&
+            after.Pending.Count == 0 && after.Sent == store.Today,
+            "normal exit must accept a 650 ms acknowledgement and clear both days' reports");
+        Check(ExperienceWindow.ReportStatus(after, store.Today) == "今天已成功发送一批。",
+            "no pending label for a confirmed batch");
     }
 
     private static void CheckJournalRequests(Transport transport, string secret, string feedbackKey)
@@ -515,6 +551,8 @@ internal static class ExperienceTests
         Check(settings.Management.Visibility == Visibility.Visible && settings.DataList.Items.Count == 6 &&
             settings.SavePlan.Visibility == Visibility.Collapsed, "settings display consent");
         Render(settings,"settings",600,660);
+        Check(settings.PreviewLabel.Text.Contains("2 份待发送，下次正常退出") &&
+            !settings.PreviewLabel.Text.Contains("已成功"), "preview explains the first send opportunity");
         Check(settings.ReportPicker.Items.Count == 2 && settings.Payload.Text.Contains("\"pc_fps_mid\": 2") &&
             !settings.Payload.Text.Contains(state.Secret!), "queued report preview without deletion secret");
         settings.ReportPicker.SelectedIndex = 1;
