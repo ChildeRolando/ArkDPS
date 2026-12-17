@@ -213,8 +213,10 @@ class TestSession(TestCase):
             failures.append(failed_drill)
         failures.sort()
         first = failures[0] if failures else None
+        finished = 5 if fault else int(not partial)
         counts = dict(normal_completed=int(not partial and not failed), normal_planned=1,
-                      failed=len(failures), reclaimed=5 if fault else int(not partial))
+                      failed=len(failures), reclaimed=finished, dispatched=finished)
+        attempts = []
 
         def fake_controller(args, **options):
             self.assertIn("integration.scene_batch", args)
@@ -225,9 +227,9 @@ class TestSession(TestCase):
             if fault:
                 self.assertEqual(scene, self.out / "scene.json")
                 self.assertEqual(drill, self.out / "fault.json")
-            cases = ["baseline", "action_failure", "recovery", "external_timeout"] if fault else []
+            cases = (["baseline", "action_failure", "recovery", "external_timeout"] if fault else []) + ["normal"]
             api.write(self.session.batch / "batch-input.json",
-                      dict(batch=self.batch, cases=cases + ["normal"], client="2.8.01", count=1,
+                      dict(batch=self.batch, cases=cases, client="2.8.01", count=1,
                            scene=api.read(scene), fault=api.read(drill) if drill else None))
             closed = dict(schema="arkdps.scene-batch/2", batch=self.batch, first_failure=first, failures=failures,
                           all_normal_completed=not partial and not failed,
@@ -235,18 +237,29 @@ class TestSession(TestCase):
                           successful=counts["normal_completed"], reclaimed=counts["reclaimed"])
             scenes = [{"home": f"run-{slot:03}"} for slot in range(1, counts["reclaimed"] + 1)]
             api.write(self.session.batch / "batch.json", dict(closed, scenes=scenes))
+            for item, case in zip(scenes, cases):
+                home = item["home"]
+                timeout = case == "external_timeout"
+                execution = "scene_failed" if home in failures else "completed"
+                frame = None if timeout else 4377
+                fields = dict(case=case, run=str(uuid4()), pid=7620 + len(attempts),
+                              execution="external_not_ready" if timeout else execution,
+                              outcome=None if timeout else "victory")
+                result = dict(home=home, final_frame=frame, **fields)
+                options["stdout"].write(f"begin {home} {case}\n".encode() + json.dumps(result).encode() + b"\n")
+                attempts.append(dict(slot=home, frame=frame, **fields))
             if error:
                 line = dict(schema="arkdps.scene-batch-error/1", error=error, retry=False)
                 options["stdout"].write(json.dumps(line).encode() + b"\n")
             elif not partial:
-                options["stdout"].write(b"begin run-001\n" + json.dumps(closed).encode() + b"\n")
+                options["stdout"].write(json.dumps(closed).encode() + b"\n")
             return Mock(returncode=exit_code)
 
         def fake_reader(module, *args):
             if "--export" in args:
                 api.write(self.session.index, dict(
                     batch=self.batch, schema="arkdps.scene-series-" + ("partial/1" if partial else "index/1"),
-                    fault=api.read(fault) if fault else None, counts=counts, first_failure=first,
+                    fault=api.read(fault) if fault else None, attempts=attempts, counts=counts, first_failure=first,
                     report_sha256=api.sha(self.session.batch / "batch.json"),
                     product_validation="not_run",
                 ))
@@ -405,6 +418,53 @@ class TestSession(TestCase):
             with self.subTest(last=last), patch.object(self.session, "checked", return_value=pin.encode()):
                 with self.assertRaisesRegex(ValueError, "changed_execution"):
                     self.session.verify(pin)
+
+    def test_recheck_binds_each_result_to_its_slot_even_with_the_correct_final_summary(self):
+        report = self.check_closed_execution(False, 0, "completed")
+        pin = report["index_sha256"]
+        log = self.out / "execution.log"
+        begin, line, summary = log.read_bytes().splitlines(keepends=True)
+        result = api.decode(line)
+        with patch.object(self.session, "checked", return_value=pin.encode()):
+            self.assertEqual(self.session.verify(pin)["state"], "completed")
+            for field, value in dict(home="run-002", case="baseline", run=str(uuid4()), pid=22664,
+                                     execution="scene_failed", final_frame=4380, outcome="defeat").items():
+                foreign = dict(result, **{field: value})
+                log.write_bytes(begin + json.dumps(foreign).encode() + b"\n" + summary)
+                self.session.report.write_bytes(api.encode(dict(report, log_sha256=api.sha(log))))
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "changed_execution"):
+                    self.session.verify(pin)
+
+    def test_duplicate_run_key_cannot_hide_a_foreign_result_as_plain_text(self):
+        report = self.check_closed_execution(False, 0, "completed")
+        pin = report["index_sha256"]
+        log = self.out / "execution.log"
+        begin, line, summary = log.read_bytes().splitlines(keepends=True)
+        ambiguous = b'{"run":"' + str(uuid4()).encode() + b'",' + line[1:]
+        log.write_bytes(begin + ambiguous + summary)
+        self.session.report.write_bytes(api.encode(dict(report, log_sha256=api.sha(log))))
+        with patch.object(self.session, "checked", return_value=pin.encode()):
+            with self.assertRaisesRegex(ValueError, "changed_execution"):
+                self.session.verify(pin)
+
+    def test_undispatched_interruption_rejects_another_interrupted_log_without_a_summary(self):
+        report = self.check_closed_execution(True, 1, "interrupted", error="resource_busy")
+        self.assertEqual(report["counts"]["dispatched"], 0)
+        pin = report["index_sha256"]
+        log = self.out / "execution.log"
+        error = log.read_bytes()
+        foreign = dict(home="run-001", case="normal", run=str(uuid4()), pid=7620,
+                       execution="completed", final_frame=4377, outcome="victory")
+        with patch.object(self.session, "checked", return_value=pin.encode()):
+            self.assertEqual(self.session.verify(pin)["state"], "interrupted")
+            log.write_bytes(b"begin run-001 normal\n" + json.dumps(foreign).encode()
+                            + b"\nbegin run-002 normal\n" + error)
+            self.session.report.write_bytes(api.encode(dict(report, log_sha256=api.sha(log))))
+            with self.assertRaisesRegex(ValueError, "changed_execution"):
+                self.session.verify(pin)
+            self.session.report.unlink()
+            with self.assertRaisesRegex(ValueError, "changed_execution"):
+                self.session.verify(pin)
 
     def test_interrupted_rejects_foreign_summary_even_with_matching_log_digest(self):
         report = self.check_closed_execution(True, 1, "interrupted", error="resource_busy")

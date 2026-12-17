@@ -58,8 +58,12 @@ def error_code(code):
 def log_record(line):
     try:
         record = decode(line)
-    except ValueError:
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        # Progress messages and legacy tracebacks are plain text.
         return None
+    except ValueError as exc:
+        # An ambiguous object (e.g. two run IDs) must not disappear from verification.
+        raise ValueError("changed_execution") from exc
     return record if type(record) is dict else None
 
 
@@ -68,7 +72,10 @@ def controller_error(log):
     with log.open("rb") as stream:
         stream.seek(max(0, log.stat().st_size - 2048))
         lines = stream.read().splitlines()
-    last = log_record(lines[-1]) if lines else None
+    try:
+        last = log_record(lines[-1]) if lines else None
+    except ValueError:
+        return None
     if not last or last.get("schema") != "arkdps.scene-batch-error/1" or last.get("retry") is not False:
         return None
     return error_code(last.get("error"))
@@ -78,9 +85,15 @@ def encode(value):
     return (json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf8")
 
 
-def check_batch_log(log, closed, *, require_summary):
-    """An interruption can end in a traceback. No batch result may contradict the originals."""
+def check_batch_log(log, closed, attempts, *, require_summary):
+    """Check every reported result, even when a traceback replaces the final summary."""
     expected = encode({k: v for k, v in closed.items() if k != "scenes"})
+    # scene_batch prints each finished slot without a batch ID, including timeouts.
+    results = {
+        encode(dict(home=row["slot"], case=row["case"], run=row["run"], pid=row["pid"],
+                    execution=row["execution"], final_frame=row["frame"], outcome=row["outcome"]))
+        for row in attempts
+    }
     ends_in_summary = False
     with log.open("rb") as stream:
         for line in stream:
@@ -88,6 +101,8 @@ def check_batch_log(log, closed, *, require_summary):
             ends_in_summary = record is not None and "batch" in record
             if ends_in_summary:
                 require(encode(record) == expected, "changed_execution")
+            elif record is not None and ("home" in record or "run" in record):
+                require(encode(record) in results, "changed_execution")
     require(not require_summary or ends_in_summary, "changed_execution")
 
 
@@ -256,7 +271,7 @@ class Session:
         if exit_code is not None or log.is_file():
             closed = read_pinned(self.batch / "batch.json", data["report_sha256"], "changed_execution")
             require(log.is_file() and closed["batch"] == data["batch"], "changed_execution")
-            check_batch_log(log, closed, require_summary=not partial and exit_code == 0)
+            check_batch_log(log, closed, data["attempts"], require_summary=not partial and exit_code == 0)
             if not partial:
                 # series_index rebuilt both flags. drills_verified is also false without --fault.
                 failed = closed["all_normal_completed"] is False or (
