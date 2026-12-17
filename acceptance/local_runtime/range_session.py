@@ -39,6 +39,12 @@ def sha(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
+def error_code(code):
+    if type(code) is str and code.isascii() and code.isidentifier() and len(code) <= 100:
+        return code
+    return None
+
+
 def controller_error(log):
     """Accept only the controller's final structured reason, never arbitrary log text."""
     with log.open("rb") as stream:
@@ -53,10 +59,7 @@ def controller_error(log):
     if (type(last) is not dict or last.get("schema") != "arkdps.scene-batch-error/1"
             or last.get("retry") is not False):
         return None
-    code = last.get("error")
-    if type(code) is str and code.isascii() and code.isidentifier() and len(code) <= 100:
-        return code
-    return None
+    return error_code(last.get("error"))
 
 
 def write(path, value):
@@ -146,28 +149,49 @@ class Session:
                 export = self.checked("series_index", self.batch, "--export", self.index)
                 pin = export.decode("utf8").split()[0]
                 result["index_sha256"] = pin
-                summary = self.verify(pin)
+                summary = self._verify_index(pin, finished.returncode)
                 require(summary["batch"] == request["batch"], "wrong_export")
                 result.update(summary)
-                if finished.returncode and result["state"] == "completed":
-                    result["state"] = "controller_failed"
         finally:
             write(self.report, result)
         return result
 
     def verify(self, expected_sha256):
         """Compare an existing index with both a saved digest and local originals."""
+        # The controller can exit unsuccessfully after closing a complete index.
+        # An index alone can prove interruption, never successful execution.
+        if not self.report.exists():
+            summary = self._verify_index(expected_sha256, None)
+            require(summary["state"] == "interrupted", "missing_outcome")
+            return summary
+        report = read(self.report)
+        code = report.get("exit_code")
+        require(type(code) is int, "changed_execution")
+        summary = self._verify_index(expected_sha256, code)
+        request = read(self.batch / "batch-input.json")
+        log = self.output / "execution.log"
+        require(report.get("schema") == "arkdps.external-run/1" and report.get("retry") is False
+                and request["batch"] == summary["batch"] and request["client"] == report.get("client")
+                and type(report.get("requested")) is int and report["requested"] == request["count"]
+                and all(k in report and report[k] == v for k, v in summary.items())
+                and log.is_file() and report.get("log_sha256") == sha(log), "changed_execution")
+        return dict(summary, exit_code=code)
+
+    def _verify_index(self, expected_sha256, exit_code):
         require(sha(self.index) == expected_sha256, "changed_index")
         raw = self.checked("series_index", self.batch, "--verify", self.index)
         require(raw.decode("utf8").split()[0] == expected_sha256, "different_export")
         data = read(self.index)
+        require(data["schema"] in ("arkdps.scene-series-index/1", "arkdps.scene-series-partial/1"),
+                "different_export")
         partial = data["schema"] == "arkdps.scene-series-partial/1"
         if not partial:
             self.checked("scene_series", self.index, "--sha256", expected_sha256)
         require(sha(self.index) == expected_sha256 and data["product_validation"] == "not_run",
                 "different_export")
+        state = "controller_failed" if exit_code else "completed"
         return dict(batch=data["batch"], counts=data["counts"], first_failure=data["first_failure"],
-                    state="interrupted" if partial else "completed",
+                    state="interrupted" if partial else state,
                     index_sha256=expected_sha256, product_validation="not_run")
 
     def wait_batch(self, timeout=60):
@@ -210,6 +234,32 @@ class Session:
         slot = self.slot(batch, number)
         return decode(self.checked("scene_follow", "status", slot, "--batch", batch))["events"]
 
+    def lookup(self, batch, run, battle):
+        """Return one run's full timeline, including the zero-ID prefix before start."""
+        request = read(self.batch / "batch-input.json")
+        require(request["batch"] == batch, "wrong_dispatch")
+        require(type(run) is str and run, "wrong_run")
+        require(type(battle) is int and battle >= 0, "wrong_battle")
+        matches = []
+        for number in range(1, len(request["cases"]) + 1):
+            path = self.batch / f"run-{number:03}" / "dispatched.json"
+            if path.is_file():
+                dispatch = read(path)
+                require(dispatch["batch"] == batch, "wrong_dispatch")
+                if dispatch["run"] == run:
+                    matches.append(number)
+        require(len(matches) == 1, "wrong_run")
+        events = self.status(batch, matches[0])
+        current = 0
+        for event in events:
+            require(event["run"] == run, "wrong_run")
+            if event["state"] == "started":
+                require(current == 0 and battle > 0, "wrong_battle")
+                current = battle
+            require(type(event["battle"]) is int and event["battle"] == current, "wrong_battle")
+        require(current == battle, "wrong_battle")
+        return events
+
     def start(self, batch, number, ready, *, without_recorder=False):
         """Send a single request for a specific external readiness event, never retry."""
         slot = self.slot(batch, number)
@@ -242,8 +292,16 @@ def main():
     run.add_argument("--fault", type=Path)
     verify = commands.add_parser("verify")
     verify.add_argument("--sha256", required=True)
+    status = commands.add_parser("status")
+    status.add_argument("--batch", required=True)
+    status.add_argument("--run", required=True)
+    status.add_argument("--battle", type=int, required=True)
     args = parser.parse_args()
     session = Session(args.controller, args.output)
+    if args.command == "status":
+        events = session.lookup(args.batch, args.run, args.battle)
+        print(json.dumps(dict(events=events), ensure_ascii=False))
+        return
     if args.command == "verify":
         answer = session.verify(args.sha256)
     else:
@@ -253,4 +311,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as exc:
+        reason = error_code(str(exc)) if isinstance(exc, ValueError) else None
+        print(json.dumps(dict(error=reason or type(exc).__name__, retry=False)))
+        raise SystemExit(1)

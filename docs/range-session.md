@@ -2,18 +2,20 @@
 
 使用[场景运行入口](../acceptance/local_runtime/range_session.py)连接已经部署的离线靶场。需要两处目录，分别是可信的控制器根目录和本次运行的新目录。下文命令从本仓库根目录运行。示例使用本地 CN PC 2.8.01，替换场景、版本或次数前先检查对应控制器是否支持。
 
-游戏副本、测试服务和用户确认的专用窗口由靶场维护。外部运行入口使用普通权限，不申请管理员授权，不选择或启动采集器。窗口失效、资源忙、版本不匹配和配置错误都会保留失败原因，不会重发战斗命令。
+游戏副本、测试服务和用户确认的专用窗口由靶场维护。控制器须提供 `integration.scene_batch`、`integration.scene_follow`、`integration.series_index` 和 `integration.scene_series`。外部运行入口使用普通权限，不申请管理员授权，不选择或启动采集器。窗口失效、资源忙、版本不匹配和配置错误都会保留失败原因，不会重发战斗命令或改用 GUI。
 
 ## 发起运行
 
-令 `RANGE_ROOT` 指向控制器，`RANGE_OUTPUT` 指向尚未使用过的目录。调用进程选择已有测试窗口。第二个终端使用同一组目录。
+仅在允许实机测试、授权有效且专用副本空闲时运行。暂停实机期间只做下文的只读查询和复核。令 `RANGE_ROOT` 指向控制器，`RANGE_OUTPUT` 指向可写父目录下尚未使用过的目录。调用进程选择已有测试窗口。第二个终端使用同一组目录。
 
 ```powershell
 $Scene = Join-Path $env:RANGE_ROOT 'p0_sk5/realtime/ordinary-linked.json'
 python -B -X utf8 -m acceptance.local_runtime.range_session --controller $env:RANGE_ROOT --output $env:RANGE_OUTPUT run --scene $Scene --client 2.8.01 --count 1
 ```
 
-该命令等待整批回收后返回。使用 `ordinary.json` 可以自动开战。外部模式下，每次收到就绪事件时有 32 秒给出一次放行。批量执行会在每轮回收后以新身份启动下一轮。不同批次使用新目录。双倍速由实时场景的 `speed` 字段指定为 2。精确帧试验另走机制测试入口。
+该命令等待整批结束后返回。使用 `ordinary.json` 可以自动开战。外部模式下，控制器从发布就绪事件起给出 32 秒的放行窗口，以事件中的 `start_by_ns` 为准。普通场次 `--count` 为 1 至 30。控制器串行复位，确认上一轮进程、服务和通道已回收后才以新身份启动下一轮。无法确认回收时停批。资源冲突返回 `resource_busy`，不抢占运行中的任务。不同批次使用新目录。
+
+实时场景使用 `speed=1` 或 `speed=2`，以 `ended.natural=true` 和实际终局帧确认自然结束。主动离场、精确帧试验均不计入实时自然结束。精确帧试验另走机制测试入口。卫戍四人独立记录，本入口没有通过四人实战验收。
 
 ## 等待并按本局放行
 
@@ -25,6 +27,7 @@ from acceptance.local_runtime.range_session import Session
 
 session = Session(os.environ["RANGE_ROOT"], os.environ["RANGE_OUTPUT"])
 batch = session.wait_batch(timeout=90)
+print(batch, flush=True)
 slot = 1
 for event in session.follow(batch, slot, timeout=620):
     print(event["run"], event["battle"], event["seq"], event["state"], flush=True)
@@ -39,11 +42,31 @@ for event in session.follow(batch, slot, timeout=620):
 
 用 `session.status(batch, slot)` 回读状态。中断后使用 `session.follow(batch, slot, after=last_seq)` 续读。若放行结果未知，先查原请求与回执，不重新放行。订阅超时仅结束本次等待，正在执行的控制器仍由它自己的时限和回收流程负责。
 
+### 按运行号与战斗号查询
+
+从上面的输出取批号、运行号和当前战斗号，分别作为 `$BatchId`、`$RunId`、`$BattleId`。下列命令和 `session.lookup(batch, run, battle)` 都按本批的下发记录找到唯一的运行，返回从就绪到当前的事件。战斗号在不同客户端进程间可以重复。未开战或等待超时时用 0，开战后用 `started` 中的正整数，返回结果仍包含开战前的事件。
+
+```powershell
+python -B -X utf8 -m acceptance.local_runtime.range_session --controller $env:RANGE_ROOT --output $env:RANGE_OUTPUT status --batch $BatchId --run $RunId --battle $BattleId
+```
+
+运行号缺失或重复返回 `wrong_run`，战斗号不符返回 `wrong_battle`。命令失败时退出码非零，错误对象含 `retry=false`。查询成功仅代表已读到当前记录。即使最后一条是 `reclaimed`，也要查看整批首败和各轮动作结果。
+
 ## 留存并复核
 
 运行目录下的 `outcome.json` 是整批结果，`execution.log` 保留执行输出。`batch/run-NNN/` 内有本轮配置、动作、实际帧和生命周期原件。未进战斗时可以没有战斗结果。异常中止时保留 `batch/stopped.json`。批次关闭后导出 `index.json`，包括环境、逐轮文件摘要、首次失败和资源回收。输出目录和原始索引仅在本机保留。
 
-把首次导出的 `index_sha256` 单独保存为 `$OriginalDigest`。无需再开测试窗口即可复核留存原件。复核中断索引会返回 `interrupted` 和非零退出码。文件缺失或身份不符也会拒绝通过。
+完整索引的 `attempts` 逐轮记录下列独立事实。未完成轮次另看 `interruption` 和 `stopped.json`，缺失的终局或动作不能补作零值。
+
+| 字段 | 读法 |
+|---|---|
+| `execution` | `completed`、`scene_failed` 或 `external_not_ready`。动作失败和实际胜负分开看 |
+| `scenario_data`、`raw` | `recorded` 表示有场景记录，`no_battle` 表示未开战。原件缺失会导致复核失败 |
+| `external_capture` | `not_requested` 表示未请求采集，`not_started` 表示未开战，`unknown` 表示缺少独立采集证明。数据是否完整由外部脚本确认 |
+| `external_validation` | 保持 `not_run`。采集器选择、配置切换、战绩封存、账本、后端对照和性能判定均归调用方 |
+| `process_reclaimed`、`service_reclaimed`、`process_exit` | 分别核对进程、服务回收和退出方式，保留 SDK 晚退 |
+
+把首次导出的 `index_sha256` 单独保存为 `$OriginalDigest`。无需再开测试窗口即可复核留存原件。复核中断索引会返回 `interrupted` 和非零退出码。完整索引还要与 `outcome.json`、`execution.log` 及原请求核对。控制器非零退出仍返回 `controller_failed`。文件缺失或身份不符也会拒绝通过。
 
 ```powershell
 python -B -X utf8 -m acceptance.local_runtime.range_session --controller $env:RANGE_ROOT --output $env:RANGE_OUTPUT verify --sha256 $OriginalDigest
@@ -98,3 +121,7 @@ write(Path("skill-too-early.json"), fault)
 ```powershell
 python -B -X utf8 -m acceptance.local_runtime.range_session --controller $env:RANGE_ROOT --output $env:RANGE_OUTPUT run --scene ./ordinary-2x.json --client 2.8.01 --count 1 --fault ./skill-too-early.json
 ```
+
+## 2026-12-18 离线复核
+
+以上实机证据对应 12 月 17 日的外部入口（仓库提交 `0ea02bb`）。使用新增的按号查询、订阅续读和退出码复核重读同一批原件，正常速度 7 条、双倍速 31 条通知均与独立脚本记录相符。另核对关窗强停的 7 条通知，原索引仍为 `interrupted`，不计成功。未新增客户端启动。连续十轮与复位组的统计口径见[普通关连续运行复核](range-series.md)。

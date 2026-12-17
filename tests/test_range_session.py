@@ -4,6 +4,7 @@ from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -26,10 +27,10 @@ class TestSession(TestCase):
         self.session = api.Session(self.root, self.out)
         self.batch = str(uuid4())
 
-    def prepare(self):
+    def prepare(self, count=1):
         self.session.batch.mkdir(parents=True)
         api.write(self.session.batch / "batch-input.json",
-                  dict(batch=self.batch, cases=["normal"], client="2.8.01", count=1,
+                  dict(batch=self.batch, cases=["normal"] * count, client="2.8.01", count=count,
                        scene=api.read(self.scene), fault=None))
 
     def test_no_controller_or_unknown_count(self):
@@ -101,6 +102,73 @@ class TestSession(TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate_key"):
             api.decode(b'{"a":1,"a":2}')
 
+    def test_batch_wait_deadline_does_not_create_or_launch_anything(self):
+        with patch.object(api.time, "monotonic", side_effect=[10, 11]), patch.object(api.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "batch_wait_timeout"):
+                self.session.wait_batch(timeout=1)
+            run.assert_not_called()
+        self.assertFalse(self.out.exists())
+
+    def test_lookup_uses_run_even_when_battle_numbers_repeat(self):
+        self.prepare(count=2)
+        runs = [str(uuid4()), str(uuid4())]
+        for number, run in enumerate(runs, 1):
+            slot = self.session.slot(self.batch, number)
+            slot.mkdir()
+            api.write(slot / "dispatched.json", dict(batch=self.batch, run=run))
+        events = [dict(run=runs[1], state=state, battle=battle)
+                  for state, battle in (("ready", 0), ("requested", 0), ("started", 1), ("running", 1))]
+        with patch.object(self.session, "status", return_value=events) as status:
+            self.assertEqual(self.session.lookup(self.batch, runs[1], 1), events)
+            status.assert_called_once_with(self.batch, 2)
+            for wrong in (0, True, -1, 2):
+                with self.subTest(battle=wrong), self.assertRaisesRegex(ValueError, "wrong_battle"):
+                    self.session.lookup(self.batch, runs[1], wrong)
+            for wrong in (runs[0], str(uuid4())):
+                with self.assertRaisesRegex(ValueError, "wrong_run"):
+                    self.session.lookup(self.batch, wrong, 1)
+            status.return_value = events[:1] + [dict(run=runs[1], state="failed", battle=0)]
+            self.assertEqual(self.session.lookup(self.batch, runs[1], 0), status.return_value)
+            with self.assertRaisesRegex(ValueError, "wrong_battle"):
+                self.session.lookup(self.batch, runs[1], 1)
+
+    def test_lookup_rejects_mixed_or_wrong_dispatch(self):
+        self.prepare()
+        run = str(uuid4())
+        home = self.session.slot(self.batch, 1)
+        home.mkdir()
+        api.write(home / "dispatched.json", dict(batch=self.batch, run=run))
+        events = [dict(run=run, state="started", battle=1), dict(run=run, state="running", battle=2)]
+        with patch.object(self.session, "status", return_value=events):
+            with self.assertRaisesRegex(ValueError, "wrong_battle"):
+                self.session.lookup(self.batch, run, 1)
+            with self.assertRaisesRegex(ValueError, "wrong_dispatch"):
+                self.session.lookup(str(uuid4()), run, 1)
+
+    def test_duplicate_run_does_not_pick_the_first_slot(self):
+        self.prepare(count=2)
+        run = str(uuid4())
+        for number in (1, 2):
+            home = self.session.slot(self.batch, number)
+            home.mkdir()
+            api.write(home / "dispatched.json", dict(batch=self.batch, run=run))
+        with patch.object(self.session, "status") as status:
+            with self.assertRaisesRegex(ValueError, "wrong_run"):
+                self.session.lookup(self.batch, run, 0)
+            status.assert_not_called()
+
+    def test_cli_rejects_foreign_identity_with_a_machine_readable_error(self):
+        self.prepare()
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "acceptance.local_runtime.range_session",
+             "--controller", self.root, "--output", self.out, "status",
+             "--batch", self.batch, "--run", str(uuid4()), "--battle", "1"],
+            capture_output=True, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(api.decode(result.stdout), dict(error="wrong_run", retry=False))
+        self.assertFalse(self.session.report.exists())
+
     def test_start_once_only_for_matching_ready(self):
         self.prepare()
         event = dict(state="ready", pid=7, birth_filetime=20, run="new", battle=0, start_by_ns=100)
@@ -136,7 +204,7 @@ class TestSession(TestCase):
                 self.session.start(self.batch, 1, ready)
             self.assertEqual(call.call_count, 2)
 
-    def check_closed_execution(self, partial, exit_code, expected):
+    def check_closed_execution(self, partial, exit_code, expected, *, error=None):
         def fake_controller(args, **options):
             self.assertIn("integration.scene_batch", args)
             self.assertFalse(options["check"])
@@ -145,6 +213,9 @@ class TestSession(TestCase):
                       dict(batch=self.batch, cases=["normal"], client="2.8.01", count=1,
                            scene=api.read(self.scene), fault=None))
             api.write(self.session.batch / "batch.json", dict(batch=self.batch))
+            if error:
+                line = dict(schema="arkdps.scene-batch-error/1", error=error, retry=False)
+                options["stdout"].write(json.dumps(line).encode() + b"\n")
             return Mock(returncode=exit_code)
 
         def fake_reader(module, *args):
@@ -168,6 +239,7 @@ class TestSession(TestCase):
             self.assertEqual(answer["exit_code"], exit_code)
             self.assertEqual(answer["index_sha256"], api.sha(self.session.index))
             self.assertFalse(answer["retry"])
+            return answer
 
     def test_completed_export(self):
         self.check_closed_execution(False, 0, "completed")
@@ -177,6 +249,37 @@ class TestSession(TestCase):
 
     def test_complete_index_cannot_mask_controller_failure(self):
         self.check_closed_execution(False, 1, "controller_failed")
+        with patch.object(self.session, "checked", return_value=api.sha(self.session.index).encode()):
+            review = self.session.verify(api.sha(self.session.index))
+        self.assertEqual(review["state"], "controller_failed")
+        self.assertEqual(review["exit_code"], 1)
+
+    def test_recheck_rejects_missing_or_changed_execution_evidence(self):
+        self.check_closed_execution(False, 0, "completed")
+        pin = api.sha(self.session.index)
+        with patch.object(self.session, "checked", return_value=pin.encode()):
+            self.assertEqual(self.session.verify(pin)["state"], "completed")
+            (self.out / "execution.log").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "changed_execution"):
+                self.session.verify(pin)
+            self.session.report.unlink()
+            with self.assertRaisesRegex(ValueError, "missing_outcome"):
+                self.session.verify(pin)
+
+    def test_recheck_rejects_changed_client_or_count(self):
+        report = self.check_closed_execution(False, 0, "completed")
+        pin = report["index_sha256"]
+        for change in (dict(client="other"), dict(requested=2), dict(requested=True)):
+            self.session.report.write_text(json.dumps(dict(report, **change)), encoding="utf8")
+            with self.subTest(change=change), patch.object(self.session, "checked", return_value=pin.encode()):
+                with self.assertRaisesRegex(ValueError, "changed_execution"):
+                    self.session.verify(pin)
+
+    def test_resource_busy_never_falls_back_or_retries(self):
+        result = self.check_closed_execution(True, 1, "interrupted", error="resource_busy")
+        self.assertEqual(result["error"], "resource_busy")
+        self.assertEqual(result["first_failure"], "run-001")
+        self.assertFalse(self.session.slot(self.batch, 1).exists())
 
     def test_start_timeout_is_not_repeated(self):
         self.prepare()
