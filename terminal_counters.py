@@ -65,6 +65,58 @@ def terminal_counter_resolution(sample, fence, raw, drained):
              'undeclared controlled counter capability')
     _require(raw['atomic_hp_settlement_version'] == drained['atomic_hp_settlement_version'],
              'controlled counter capability changed')
+    result = _read_counter_packet(sample, fence, packet)
+    # Bound and validate the authoritative packet before comparing mirrors.
+    # A malformed large list/string must not drive unbounded recursive work.
+    for envelope in (raw, drained):
+        boundary = envelope.get('terminal_boundary')
+        _require(type(boundary) is dict
+                 and _same(boundary.get('terminal_counter_snapshot'), packet), 'certificate publication changed')
+    return result
+
+
+def archived_terminal_counters(sample, metadata, *, publication=None):
+    """Check the optional Destroy snapshot with the evidence preserved in the archive.
+
+    The watermarks are copies, not independent observations. The cached
+    sample can predate the Destroy counter revision.
+    """
+    if metadata.get('final_counter_status') != 'verified_at_final_watermark':
+        return None
+    fence = metadata.get('event_source_final_watermark')
+    mirror = metadata.get('native_counter_watermark')
+    _require(type(fence) is dict, 'missing event watermark')
+    packet = fence.get('terminal_counter_snapshot')
+    release = (publication or {}).get('terminal_boundary')
+    if (packet is None and 'terminal_counter_source' not in metadata
+            and not any(type(mark) is dict and mark.get('terminal_counter_snapshot') is not None
+                        for mark in (mirror, release))):
+        # An unchanged final sample can be verified without a Destroy packet.
+        return None
+    _require(metadata.get('terminal_counter_source') == 'BattleController.Destroy.leave'
+             and not metadata.get('terminal_counter_error'), 'unconfirmed archive counter source')
+    _require(type(sample) is dict and type(sample.get('battle_metadata')) is dict, 'missing source stage')
+    if publication is None:
+        result = _read_counter_packet(sample, fence, packet)
+    else:
+        # A full capture also has the original mark and the delivered tail.
+        # Never construct either view from the saved battle record.
+        raw, drain = publication.get('terminal_raw_mark'), publication.get('drain')
+        _require(type(publication.get('terminal_tail_version')) is int
+                 and publication['terminal_tail_version'] == 1
+                 and type(raw) is dict and type(drain) is dict,
+                 'missing or ambiguous terminal counter publication')
+        result = terminal_counter_resolution(sample, fence, raw, drain)
+        _require(result is not None and _same(publication.get('sequence'), result.sequence)
+                 and _same(drain.get('through'), result.sequence)
+                 and all(_same(publication.get(k), fence) for k in ('before', 'after', 'terminal_boundary'))
+                 and _same(drain.get('terminal_boundary'), fence),
+                 'terminal counter publication does not match archive')
+    _require(type(mirror) is dict and _same(mirror, fence), 'archive counter watermark changed')
+    return result
+
+
+def _read_counter_packet(sample, fence, packet):
     _require(not sample.get('autochess_context') and sample.get('native_counter_scope') != 'events_only',
              'CID counters cannot certify player totals')
     metadata = sample.get('battle_metadata') or {}
@@ -99,11 +151,5 @@ def terminal_counter_resolution(sample, fence, raw, drained):
                  and row['damage'] == sum(row[field] for field in ('physical', 'arts', 'true', 'elemental')),
                  'typed counter sum changed')
         converted.append(tuple(row[field] for field in ROW_FIELDS))
-    # Bound and validate the authoritative packet before comparing mirrors.
-    # A malformed large list/string must not drive unbounded recursive work.
-    for envelope in (raw, drained):
-        boundary = envelope.get('terminal_boundary')
-        _require(type(boundary) is dict
-                 and _same(boundary.get('terminal_counter_snapshot'), packet), 'certificate publication changed')
     return TerminalCounterResolution(tuple(converted), packet['global_total'], packet['global_heal'],
                                      packet['frame'], packet['game_time'], packet['sequence'], packet['epoch'])

@@ -22,6 +22,7 @@ from atomic_components import UnappliedModifier
 from atomic_resources import replay_resources, resource_journal
 from atomic_hp import preflight_settlements
 from boss_catalog import valid_rank_catalog
+from terminal_counters import ROW_FIELDS, archived_terminal_counters
 
 
 
@@ -128,6 +129,7 @@ class LedgerAudit:
     def __init__(self):
         self.cursor = self.batches = self.notes = 0
         self.identity = self.coverage = None
+        self.counter_publication = None
         self.total = Counter({key: 0 for key in (
             'hits', 'hp', 'hp_hits', 'shield', 'shield_hits', 'observed_shield', 'observed_shield_hits',
             'nominal', 'nominal_hits', 'effective', 'effective_hits', 'effective_lower_bound',
@@ -155,6 +157,24 @@ class LedgerAudit:
         self.zero_resource = Counter()
         self.rank_bound = False
         self.rank_catalog = None
+
+    def observe_publication(self, window):
+        """Keep only the counter envelopes. Never retain an entire drained event list."""
+        if self.counter_publication is None:
+            self.counter_publication = {}
+        if 'terminal_tail_version' not in window and 'terminal_raw_mark' not in window:
+            return
+        if self.counter_publication:
+            self.counter_publication = {'ambiguous': True}
+            return
+        for key in ('sequence', 'before', 'after', 'terminal_boundary', 'terminal_tail_version'):
+            self.counter_publication[key] = window.get(key)
+        for key in ('terminal_raw_mark', 'drain'):
+            envelope = window.get(key)
+            if type(envelope) is dict:
+                self.counter_publication[key] = {k: envelope.get(k) for k in (
+                    'through', 'terminal_boundary', 'partial_damage_version',
+                    'atomic_hp_settlement_version', 'terminal_counter_snapshot_version')}
 
     def observe_catalog(self, window):
         rank = window.get('enemy_rank_catalog')
@@ -585,16 +605,23 @@ def compare_history(audit, data):
             transfers[key] = delta
     # Native totals can include friendly damage. A difference is a comparison
     # of domains, never an authorization to pay the difference to an actor.
-    native = None
-    snapshot = watermark.get('terminal_counter_snapshot') or {}
-    if metadata.get('final_counter_status') == 'verified_at_final_watermark' and snapshot.get('sequence') == audit.cursor:
-        native = dict(global_total=snapshot['global_total'], by_source={
-            row['id']: dict(native_damage=row['damage'], ledger_hp=audit.sources.get(row['id'], {}).get('hp', 0))
-            for row in snapshot['rows']})
-    return dict(battle_id=data['battle_id'], final_ack=confirmed, assigned=totals,
-                assigned_minus_original=differences(totals, audit.total), assigned_by_owner=assigned,
-                owner_minus_direct_source=transfers, incomplete_by_owner=incomplete,
-                unassigned=stats.get('settlement_unassigned'), native_counters=native)
+    result = dict(battle_id=data['battle_id'], final_ack=confirmed, assigned=totals,
+                  assigned_minus_original=differences(totals, audit.total), assigned_by_owner=assigned,
+                  owner_minus_direct_source=transfers, incomplete_by_owner=incomplete,
+                  unassigned=stats.get('settlement_unassigned'), native_counters=None)
+    try:
+        counters = archived_terminal_counters(data.get('last_sample'), metadata,
+                                              publication=audit.counter_publication)
+    except (ValueError, OverflowError) as error:
+        # Report a contradictory comparison without erasing valid payments.
+        result['native_counter_issue'] = str(error)
+    else:
+        if counters is not None:
+            rows = (dict(zip(ROW_FIELDS, values)) for values in counters.rows)
+            result['native_counters'] = dict(global_total=counters.global_total, by_source={
+                r['id']: dict(native_damage=r['damage'], ledger_hp=audit.sources.get(r['id'], {}).get('hp', 0))
+                for r in rows})
+    return result
 
 
 def has_native_opening(window):
@@ -775,6 +802,7 @@ def audit_capture(files, history=None, *, expected_head=None, history_dir=None):
                     continue
                 require('scope_successor_tail' not in window and 'scope_successor_head' not in window,
                         'expected one continuous scope')
+                audit.observe_publication(window)
                 drain = window.get('drain')
                 if drain is not None:
                     require(drain['through'] == window['sequence'], 'window bound mismatch')
@@ -803,7 +831,8 @@ def reconciled(report):
     history = report['history']
     return bool(report['totals']['hits'] and not report['diagnostic_totals']['orphan_targets']
                 and not report['issues'] and (not history or (
-                    history['final_ack'] and not history['assigned_minus_original']
+                    history['final_ack'] and not history.get('native_counter_issue')
+                    and not history['assigned_minus_original']
                     and not (history['unassigned'] or {}).get('hits'))))
 
 
