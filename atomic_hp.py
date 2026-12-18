@@ -309,24 +309,17 @@ def _retirement_reference(check, target, hit, observations, remaining):
     return sequence, remaining
 
 
-def _verify_transfers(record, body, nodes, hits, observed_events, observations, fresh_floor):
+def _resolve_transfers(record, body, nodes, hits, observed_events, observations, fresh_floor, resolutions):
     from atomic_resources import replay_transfers
 
     subjects = {}
-    for node in nodes.values():
-        index = node['target_index']
-        if body['targets'][index]['verified'] and node['event_sequence'] is not None:
-            cid = hits[node['event_sequence']].get('target')
-            _require(isinstance(cid, str) and 0 < len(cid) <= 128 and subjects.setdefault(index, cid) == cid,
-                     'target identity changed across owners')
 
     def bind_window(window, node):
         # Only stream provenance belongs here. The resource journal has no
         # damage classification or original event payloads of its own.
         if window['version'] == 5:
             _require(node['damage_type'] == 0, 'invalid observation-only window')
-        cid = subjects.get(node['target_index'])
-        _require(cid is None or cid == window['target_cid'], 'hit outside target window')
+        subjects.setdefault(node['target_index'], window['target_cid'])
 
     def bind(reference, node, kind, before, after):
         observed = observed_events.get(reference)
@@ -357,8 +350,23 @@ def _verify_transfers(record, body, nodes, hits, observed_events, observations, 
         return _retirement_reference(reference, target, hits.get(node['event_sequence']),
                                      observations.get(target['target_uid']), remaining)
 
-    return replay_transfers(body, nodes, fresh_floor, record['sequence'], bind, retire,
-                            bind_window=bind_window)
+    movements = replay_transfers(body, nodes, fresh_floor, record['sequence'], bind, retire,
+                                 bind_window=bind_window)
+    # Only after all windows, endpoints and allocations have been checked
+    # can a registered original receive its own replayed amount, including
+    # a certified zero. Unknowns retain their raw writes without a payment.
+    for owner, node in nodes.items():
+        index, number = node['target_index'], node['event_sequence']
+        if number is None:
+            continue
+        if not body['targets'][index]['verified']:
+            resolutions[number] = None
+            continue
+        cid = hits[number].get('target')
+        _require(isinstance(cid, str) and 0 < len(cid) <= 128 and subjects.setdefault(index, cid) == cid,
+                 'target identity changed across owners')
+        resolutions[number] = movements.observed_amount(owner)
+    return movements
 
 
 def _commit(record, pending, batch, version, observed_events, target_observations,
@@ -456,7 +464,8 @@ def _commit(record, pending, batch, version, observed_events, target_observation
         _require(marker['frame_id'] == node['frame_id'], 'frame reference changed')
         if target['verified']:
             _verify_hit_identity(original, node, target)
-        resolutions[number] = hp if target['verified'] else None
+        if version != 8:
+            resolutions[number] = hp if target['verified'] else None
     _require(referenced == hits.keys(), 'receipt omits pending hits')
     for index, target in enumerate(targets):
         if target['verified']:
@@ -469,8 +478,8 @@ def _commit(record, pending, batch, version, observed_events, target_observation
                      'frame sum does not conserve')
     movement_evidence = None
     if version == 8:
-        movement_evidence = _verify_transfers(record, body, nodes, hits, observed_events,
-                                              target_observations, fresh_floor)
+        movement_evidence = _resolve_transfers(record, body, nodes, hits, observed_events,
+                                               target_observations, fresh_floor, resolutions)
         _require(used_finishes.isdisjoint(movement_evidence.linked), 'observation reused by another root')
     elif version in (2, 3, 4, 5, 6, 7):
         _resolve_intervals(record, body, nodes, hits, observed_events, target_observations, used_finishes, resolutions,

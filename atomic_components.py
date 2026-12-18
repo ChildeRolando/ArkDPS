@@ -288,19 +288,19 @@ def _closed_target_amount(body, fact, node, hit, target, debit, nodes):
     return amount
 
 
-def _transfer_terminal(body, node, terminal, debit, stationary):
+def _transfer_terminal(body, node, terminal, debit, stationary, resolved_hp):
     """The last positive debit belongs to this frame even if a child ran between writes."""
     from atomic_hp import _integer, _require
 
     index = terminal['transfer_index']
     if debit is None:
-        _require(index is None and node['hp_loss'] == 0 and node['frame_id'] in stationary
+        _require(index is None and resolved_hp == 0 and node['frame_id'] in stationary
                  and terminal['state'] == 'alive', 'terminal lacks an owned debit')
         return node['hp_endpoints'][1]
     _require(_integer(index, zero=True) and index == debit.last, 'terminal borrows another debit')
     _, kind, _, after, observation = body['transfers'][index]
     if terminal['state'] == 'finished':
-        # _verify_transfers has already checked the complete reference.
+        # The transfer replay has already checked the complete reference.
         if type(observation) is dict:
             observation = observation['sequence']
         _require(debit.lethal == 1 and kind == 'finish' and observation == terminal['finish_sequence'],
@@ -334,7 +334,6 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
     ledger_only = body['version'] == 8
     if ledger_only:
         _require(movement_evidence is not None, 'missing movement preflight')
-        debits = movement_evidence.debits
         linked = movement_evidence.linked
         stationary = movement_evidence.stationary
     else:
@@ -388,7 +387,8 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             resources.observe(target, layers)
             if total is not None:
                 _require(status in ('instance', 'explicit_null'), 'unbound accumulator')
-                resources.reconcile(total, layers, node['hp_loss'])
+                resources.reconcile(total, layers, movement_evidence.observed_amount(owner),
+                                    reported_hp=node['hp_loss'])
     for fact in facts:
         _require(type(fact) is dict, 'invalid component fields')
         fact_version = fact.get('version')
@@ -425,6 +425,11 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                  and fact['target_cid'] == hit.get('target'), 'component identity changed')
         _verify_reference(fact, node, hit)
 
+        resolved_hp = hp[node['event_sequence']]
+        # Observed deductions can disprove a receipt on a rejected target.
+        # Only a settled debit may serve as HP evidence for a formula or terminal.
+        paid_debit = (movement_evidence.observed_debits.get(owner)
+                      if ledger_only and resolved_hp is not None else None)
         if unapplied:
             _require(body['complete'], 'unapplied modifier on incomplete transaction')
             if dependents is None:
@@ -470,12 +475,12 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                          'invalid formula match component')
             _verify_formula_identity(match, fact, node, target)
             if fact_version in (7, 8, 9) and not through_shield:
-                _require(target['verified'] and node['hp_loss'] > 0, 'nominal offer without HP payment')
+                _require(paid_debit is not None, 'nominal offer without HP payment')
             elif fact_version in (6, 7, 8, 9):
-                _require(fact['hit_accumulator'] is not None or target['verified'] and node['hp_loss'] > 0,
+                _require(fact['hit_accumulator'] is not None or paid_debit is not None,
                          'nominal offer without settlement evidence')
             if adjusted:
-                _verify_unit_transition(match, node, debits.get(owner), fact['hit_accumulator'], through_shield)
+                _verify_unit_transition(match, node, paid_debit, fact['hit_accumulator'], through_shield)
         elif nominal is not None:
             if fact_version >= 8:
                 _require(shield and type(nominal) is dict and nominal.get('method') == 'shield_incoming',
@@ -529,7 +534,6 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             _require(raw_sum <= (1 << 63) - 1 and raw_sum == int(total['return_bits']),
                      'shield total contradicts closed numeric layers')
             native_total = total['amount']
-        resolved_hp = hp[node['event_sequence']]
         if ledger_only:
             total = fact['hit_accumulator']
             shield_complete = total is not None
@@ -538,7 +542,8 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                 if fact_version < 8:
                     _require(node['source'] is not None and node['damage_type'] in (1, 2, 3),
                              'invalid historical accumulator')
-                selected_shield = resources.reconcile(total, shield, resolved_hp)
+                selected_shield = resources.reconcile(total, shield, movement_evidence.observed_amount(owner),
+                                                      reported_hp=node['hp_loss'])
                 if nominal is not None:
                     incoming = (min(shield, key=lambda layer: layer['entry_order'])['incoming']
                                 if shield else total['unit_output'])
@@ -589,7 +594,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                      and terminal['state'] in ('alive', 'finished') and body['complete']
                      and resolved_hp is not None, 'invalid terminal component')
             if ledger_only:
-                after = _transfer_terminal(body, node, terminal, debits.get(owner), stationary)
+                after = _transfer_terminal(body, node, terminal, paid_debit, stationary, resolved_hp)
             else:
                 if adjusted:
                     _verify_rebase_close(body, fact, hit, target, resolved_hp, observed_events, observations)

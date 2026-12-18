@@ -50,11 +50,16 @@ class ComponentLoss:
 
 @dataclass
 class _MovementEvidence:
-    debits: dict
+    observed_debits: dict
     linked: dict
     stationary: set
     entry_bounds: dict
     hp_gap: bool
+
+    def observed_amount(self, owner):
+        """Sum of observed deductions only. Zero observations do not certify zero damage."""
+        debit = self.observed_debits.get(owner)
+        return debit.total if debit is not None else 0
 
 
 def component_loss(body, nodes):
@@ -455,11 +460,12 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
                 # represented by any original, even on a rejected target.
                 if node['event_sequence'] is None:
                     hp_gap = True
-                if target['verified']:
-                    state = debits.setdefault(owner, _OwnedDebits(cursor, cursor))
-                    state.total += before - after
-                    state.last = cursor
-                    state.lethal += int(after == 0)
+                # A bad target cannot pay, but the actual writes still
+                # constrain every receipt claiming this frame's resources.
+                state = debits.setdefault(owner, _OwnedDebits(cursor, cursor))
+                state.total += before - after
+                state.last = cursor
+                state.lethal += int(after == 0)
             if reference is not None:
                 _require(_integer(reference) and order[-1] < reference < stop_sequence
                          and reference not in linked, 'invalid transfer observation order')
@@ -705,8 +711,12 @@ class ShieldLedger:
             _require(observed_shield is None or _number(observed_shield, positive=True), 'shield sum overflow')
         return observed_shield
 
-    def reconcile(self, total, layers, hp):
-        value = _hit_accumulator(total, layers, hp)
+    def reconcile(self, total, layers, observed_hp, *, reported_hp=None):
+        value = _hit_accumulator(total, layers, observed_hp)
+        # A declaration can contradict the Unit output. It cannot reduce
+        # the independently replayed debit, even on a denied target.
+        _require(reported_hp is None or reported_hp <= total['unit_output'],
+                 'reported HP contradicts accumulator')
         self.total_blocks += len(total['blocks'])
         _require(self.total_blocks <= MAX_FRAMES, 'root block budget exceeded')
         return value
@@ -796,8 +806,7 @@ def replay_resources(body):
             value = ledger.observe(target, layers)
             total = item.get('hit_accumulator')
             if total is not None:
-                debit = moves.debits.get(owner)
-                value = ledger.reconcile(total, layers, debit.total if debit else None)
+                value = ledger.reconcile(total, layers, moves.observed_amount(owner))
                 trace.complete_shields.add(owner)
             if value is not None:
                 trace.absorption[owner] = value
