@@ -321,12 +321,14 @@ def _resolve_transfers(record, body, nodes, hits, observed_events, observations,
             _require(node['damage_type'] == 0, 'invalid observation-only window')
         subjects.setdefault(node['target_index'], window['target_cid'])
 
-    def bind(reference, node, kind, before, after):
+    def bind(reference, node, kind, before, after, witness):
         observed = observed_events.get(reference)
-        hit = hits.get(node['event_sequence'])
+        hit = hits.get(node['event_sequence']) if node is not None else None
+        uid = witness['target_uid'] if witness is not None else node['target_uid']
         _require(observed is not None and _same_clock_scope(observed, record)
-                 and observed.get('target_instance') == node['target_uid']
-                 and observed.get('target_uid', node['target_uid']) == node['target_uid']
+                 and observed.get('target_instance') == uid
+                 and observed.get('target_uid', uid) == uid
+                 and (witness is None or observed.get('target') == witness['target_cid'])
                  and (hit is None or observed.get('target') == hit.get('target'))
                  and observed.get('source', False) is None
                  and type(observed.get('amount')) is int and observed['amount'] == 0
@@ -400,10 +402,11 @@ def _commit(record, pending, batch, version, observed_events, target_observation
              and body.keys() == fields and type(body['version']) is int and body['version'] == version
              and _integer(body['root_frame_id']) and type(body['complete']) is bool, 'invalid root receipt')
     root = body['root_frame_id']
-    # A resource-only commit may lose all optional payloads. References
-    # must identify real, distinct frames and all targets remain withheld.
-    _require(root in pending or 'observations' in body or 'omitted_frames' in body,
-             'receipt has no pending original hits')
+    # Raw writes survive a missing or ineligible component payload. Each
+    # such commit still needs a nonempty, valid journal or an observation.
+    _require(root in pending or version == 8 and (
+        body['transfers'] or 'observations' in body or 'omitted_frames' in body),
+        'receipt has no pending original hits')
     hits = pending[root][0] if root in pending else {}
     targets, frames = body['targets'], body['frames']
     _require(type(targets) is list and 0 < len(targets) <= MAX_TARGETS
@@ -495,7 +498,9 @@ def _commit(record, pending, batch, version, observed_events, target_observation
         # resolve_components already verified every layer has a positive
         # absorption, is uniquely owned and does not belong to an original.
         # A lower bound alone is enough to disprove complete allocation.
-        hp_gap = movement_evidence.hp_gap or allocation_gap
+        # A truncated write suffix can balance exactly. It has no authority
+        # to close HP coverage, even if the retained prefix is stationary.
+        hp_gap = not body['complete'] or movement_evidence.hp_gap or allocation_gap
         shield_gap = any(item['shield_layers'] for item in body.get('observations', ()))
         loss = component_loss(body, nodes)
         if loss is not None:

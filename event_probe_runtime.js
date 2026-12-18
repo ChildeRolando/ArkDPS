@@ -3756,6 +3756,12 @@ function atomicBeginHpWriter(write){
  if(!open)return;
  write.atomicTx=open.tx;
  write.atomicOwnerId=atomicTopFrameForTarget(open.tx,write.key)?.frameId??0;
+ // The target can first appear inside a setter wrapper. Establish the
+ // opening before its leaves run, without fabricating an Apply frame.
+ if(atomicHitEvidence&&!write.atomicOwnerId&&write.enemyTarget&&!atomicFindTarget(open.tx,write.key)){
+  const ledger=atomicTouchTarget(open.tx,write.key,write.hpBefore,NaN);
+  if(ledger)ledger.writerPending=true;
+ }
 }
 // C8 books the owned leaf once. A setter wrapper is a balance check,
 // never a second debit. Even unchanged writes have two observed endpoints.
@@ -3780,9 +3786,36 @@ function recordHpTransfer(tx,ledger,write,hp,lifecycle){
   if(owned)frame.atomicHpDebit-=delta;
   else ledger.unattributedHpDebit-=delta;
  }
- if(!owned){ledger.hpDiscontinuity??='unowned_transfer';return;}
  const index=tx.transfers.length;
- if(index>=ATOMIC_MAX_FRAMES){ledger.hpDiscontinuity??='transfer_capacity';return;}
+ if(index>=ATOMIC_MAX_FRAMES){
+  // The prefix cannot certify the transaction, even if the lost write
+  // was stationary and all visible totals still balance.
+  ledger.hpDiscontinuity??='transfer_capacity';
+  tx.incompleteCause??='transfer_capacity';
+  return;
+ }
+ if(!owned){
+  ledger.hpDiscontinuity??='unowned_transfer';
+  if(!write.enemyTarget)return;
+  // A real setter can run between calls on this target, or without any
+  // matching Apply. Keep its own identity and cursor, never a surrogate hit.
+  const root=tx.stack[0];
+  if(!root||!sameMitigationTime(root.scope.when,write.when)||
+     !write.deferScope&&!matchesOpeningAutoChessScope(root.scope,write.when)){
+   fatal??='atomic HP writer crossed its root clock';return;
+  }
+  const uid=String(write.uid),subjects=tx.detachedTargets??=new Map();
+  const prior=subjects.get(write.uid);
+  if(prior&&prior!==ledger)prior.consistentUid=ledger.consistentUid=false;
+  else subjects.set(write.uid,ledger);
+  ledger.uid??=uid;
+  if(ledger.uid!==uid)ledger.consistentUid=false;
+  const witness={version:1,target_index:ledger.index,target_instance:write.key,
+   target_uid:uid,target_cid:write.evidence.target,sequence:null};
+  write.atomicTransfer=[null,kind,before,hp,witness];
+  tx.transfers.push(write.atomicTransfer);
+  return;
+ }
  const transfer=[frame.frameId,kind,before,hp,null];
  tx.transfers.push(transfer);write.atomicTransfer=transfer;frame.hasResourceWrite=true;
  if(frame.targetIntervalOpening)frame.targetIntervalOpening.hasOwnTransfer=true;
@@ -4585,9 +4618,15 @@ function atomicResourceObservation(tx,frame){
  return {frame_id:frame.frameId,source_status:ledgerSourceStatus(frame.scope),
   shield_layers:layers,hit_accumulator:accumulator};
 }
+// The physical write is sufficient to retain a root. Eligibility for
+// a component payload (including one stable UID) is a separate question.
+function atomicUnassignedWrite(frame){
+ return !frame.atomicHpEvent&&frame.hasResourceWrite&&ledgerResourceTarget(frame.scope);
+}
 function atomicRootNeedsReceipt(tx){
+ if(tx.detachedTargets)return true;
  for(const frame of tx.frames.values())
-  if(frame.atomicHpEvent||atomicResourceObservation(tx,frame))return true;
+  if(frame.atomicHpEvent||atomicUnassignedWrite(frame)||atomicResourceObservation(tx,frame))return true;
  return false;
 }
 function atomicEmitHpCommit(tx,scope,end){
@@ -4595,24 +4634,25 @@ function atomicEmitHpCommit(tx,scope,end){
  const pending=Array.from(tx.frames.values()).filter(frame=>frame.atomicHpEvent);
  // Retain observed transfers even when this root has no payable original.
  // Empty calls and unrelated targets must not manufacture a control event.
- let observations;
+ let observations,unassigned=false,changedClock=false;
  if(atomicHitEvidence&&pending.length!==tx.frames.size){
   for(const frame of tx.frames.values()){
    const observation=atomicResourceObservation(tx,frame);
+   if(!observation&&!atomicUnassignedWrite(frame))continue;
+   unassigned=true;
+   if(!end||!sameMitigationTime(frame.scope.when,end)||!matchesOpeningAutoChessScope(frame.scope,end))
+    changedClock=true;
    if(observation)(observations??=[]).push(observation);
   }
  }
- if(!pending.length&&!observations){
+ if(!pending.length&&!unassigned&&!tx.detachedTargets){
   if(atomicShieldTotal)for(const frame of tx.frames.values())atomicShieldTotalFail(frame,'unbound_original','emit');
   return;
  }
- if(!end||!sameMitigationTime(scope.when,end)||
+ if(!end||changedClock||!sameMitigationTime(scope.when,end)||
     atomicHitEvidence&&!matchesOpeningAutoChessScope(scope,end)||pending.some(frame=>
     frame.atomicHpEvent.frame!==end.frame||frame.atomicHpEvent.game_time!==end.game_time||
-    !sameNativeEventScope(frame.atomicHpEvent,end))||observations?.some(item=>{
-     const owner=tx.frames.get(item.frame_id).scope;
-     return !sameMitigationTime(owner.when,end)||!matchesOpeningAutoChessScope(owner,end);
-    })){
+     !sameNativeEventScope(frame.atomicHpEvent,end))){
   if(atomicShieldTotal)for(const frame of tx.frames.values())atomicShieldTotalFail(frame,'clock_changed','emit');
   fatal='atomic HP root crossed its clock or scope';return;
  }
@@ -4984,7 +5024,7 @@ function atomicFrameExit(scope,end){
    frame.atomicEventMatched=frame.atomicEventBound=false;
   }else boundFramesBySequence.set(eventSequence,frame);
  }
- const targetUids=atomicHitEvidence&&tx.targets.size>1?new Map():null;
+ const targetUids=atomicHitEvidence&&tx.targets.size>1?(tx.detachedTargets??new Map()):null;
  for(const frame of tx.frames.values()){
   const ledger=atomicFindTarget(tx,frame.targetId);
   if(!ledger)continue;
@@ -5757,7 +5797,9 @@ function recordEnemyFinish(when,label,evidence,atomicWriter){
   if(atomicHitEvidence){
    const tx=atomicWriter.atomicTx,owner=tx?.frames.get(atomicWriter.atomicOwnerId);
    const ledger=atomicFindTarget(tx,atomicWriter.key),transfer=atomicWriter.atomicTransfer;
-   if(ledger&&owner&&transfer?.[1]==='finish'&&tx.transfers[owner.lastDebit]===transfer){
+   if(ledger&&transfer?.[0]===null&&transfer[1]==='finish'){
+    transfer[4].sequence=event.sequence;
+   }else if(ledger&&owner&&transfer?.[1]==='finish'&&tx.transfers[owner.lastDebit]===transfer){
     transfer[4]=event.sequence;
     atomicWriter.atomicFinishSequence=event.sequence;
     ledger.retirement={owner:owner.frameId,index:owner.lastDebit,method:label,
@@ -6739,7 +6781,10 @@ function applyHpLeave(receiver,io,label){
   const priorSequence=sequence;
   const recorded=recordEnemyHp(write,end,label,hp,maxHp);
   if(write.atomicTransfer){
-   if(recorded&&sequence>priorSequence)write.atomicTransfer[4]=sequence;
+   if(recorded&&sequence>priorSequence){
+    if(write.atomicTransfer[0]===null)write.atomicTransfer[4].sequence=sequence;
+    else write.atomicTransfer[4]=sequence;
+   }
    else if(hp!==hpBefore)atomicFindTarget(write.atomicTx,key).hpDiscontinuity??='unobserved_max_hp_change';
   }
   return recorded;

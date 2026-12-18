@@ -217,11 +217,17 @@ class ResourceTrace:
     complete_shields: set
     write_windows: dict
     owner_steps: dict = field(default_factory=dict, repr=False)
+    detached: dict = field(default_factory=dict)
 
-    def observe(self, cursor, owner, index, kind, before, after, reference):
+    def observe(self, cursor, owner, index, kind, before, after, reference, witness=None):
         self.writes.append((owner, index, kind, before, after, reference))
+        if witness is not None:
+            self.detached[cursor] = witness
         if before == after:
             self.unchanged.add(cursor)
+        elif owner is None:
+            # No shared bucket for writers on unrelated instances.
+            return
         elif kind == 'rebase':
             self.rebases[owner] = self.rebases.get(owner, 0) + (after - before)
         elif before > after:
@@ -338,6 +344,21 @@ def _target_windows(body, nodes, primary, floor, stop, bind_window):
     return by_owner
 
 
+def _detached_writer(witness, targets):
+    """A valid setter pair with no matching Apply frame. Never a payment reference."""
+    _require(type(witness) is dict and witness.keys() == {
+        'version', 'target_index', 'target_instance', 'target_uid', 'target_cid', 'sequence'}
+        and type(witness['version']) is int and witness['version'] == 1, 'invalid detached writer')
+    index, uid = witness['target_index'], witness['target_uid']
+    _require(_integer(index, zero=True) and index < len(targets)
+             and not targets[index]['verified'] and witness['target_instance'] == targets[index]['target_instance']
+             and type(uid) is str and re.fullmatch(r'[1-9][0-9]{0,9}', uid) and int(uid) <= 0xffffffff
+             and type(witness['target_cid']) is str and 0 < len(witness['target_cid']) <= 128
+             and (witness['sequence'] is None or _integer(witness['sequence'])),
+             'unbound detached writer')
+    return index
+
+
 def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=None, trace=None, *, bind_window=None):
     """Replay each actual change under the innermost owner for that target.
 
@@ -393,19 +414,23 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
     cursor, remaining = 0, MAX_FRAMES
     hp_gap = False
     instances = {}
-    for index, target in enumerate(targets):
-        uid = target['target_uid']
+
+    def index_identity(index, uid):
+        # A second UID at a recycled address is evidence too. It cannot
+        # belong to a paid target at another address in this transaction.
         if uid is None:
             if trace is not None:
-                trace.interrupt(index, 0, 'missing_identity')
-            continue
+                trace.interrupt(index, cursor, 'missing_identity')
+            return
         previous = instances.setdefault(uid, index)
         if previous != index:
-            _require(not (target['verified'] or targets[previous]['verified']), 'ambiguous resource instance')
+            _require(not (targets[index]['verified'] or targets[previous]['verified']), 'ambiguous resource instance')
             if trace is not None:
-                trace.interrupt(index, 0, 'ambiguous_instance')
-                trace.interrupt(previous, 0, 'ambiguous_instance')
+                trace.interrupt(index, cursor, 'ambiguous_instance')
+                trace.interrupt(previous, cursor, 'ambiguous_instance')
 
+    for index, target in enumerate(targets):
+        index_identity(index, target['target_uid'])
 
     def advance(stop):
         nonlocal cursor, remaining, hp_gap
@@ -414,14 +439,25 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             item = flow[cursor]
             _require(type(item) is list and len(item) == 5, 'invalid transfer')
             owner, kind, before, after, reference = item
-            _require(_integer(owner) and owner in nodes and kind in ('hp', 'rebase', 'finish', 'fake_death')
+            _require(kind in ('hp', 'rebase', 'finish', 'fake_death')
                      and _number(before, positive=True) and _number(after, positive=True)
                      and (kind not in ('finish', 'fake_death') or before > 0 and after == 0),
                      'invalid transfer movement')
-            node = nodes[owner]
-            index = node['target_index']
-            _require(active.get(index) and active[index][-1] == owner, 'transfer outside its owner')
-            _require(owner not in windows or windows[owner]['version'] in (4, 6), 'observation window owns a transfer')
+            witness = None
+            if owner is None:
+                witness, node = reference, None
+                index = _detached_writer(witness, targets)
+                reference = witness['sequence']
+                if witness['target_uid'] != targets[index]['target_uid']:
+                    index_identity(index, witness['target_uid'])
+                    if trace is not None:
+                        trace.interrupt(index, cursor, 'identity')
+            else:
+                _require(_integer(owner) and owner in nodes, 'invalid transfer owner')
+                node = nodes[owner]
+                index = node['target_index']
+                _require(active.get(index) and active[index][-1] == owner, 'transfer outside its owner')
+                _require(owner not in windows or windows[owner]['version'] in (4, 6), 'observation window owns a transfer')
             if last_write is not None:
                 last_write[index] = cursor
             target = targets[index]
@@ -437,7 +473,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
                     trace.interrupt(index, cursor, 'write_after_finish' if index in retired else 'opening')
                 if reference is None and (kind == 'finish' or kind == 'rebase' and before != after):
                     trace.interrupt(index, cursor, 'missing_observation')
-                trace.observe(cursor, owner, index, kind, before, after, reference)
+                trace.observe(cursor, owner, index, kind, before, after, reference, witness)
             if target['verified']:
                 _require(connected, 'disconnected HP transfer')
                 if kind == 'finish':
@@ -458,19 +494,20 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
                 balance[1] += before - after
                 # A real deduction on an observation-only frame cannot be
                 # represented by any original, even on a rejected target.
-                if node['event_sequence'] is None:
+                if node is None or node['event_sequence'] is None:
                     hp_gap = True
                 # A bad target cannot pay, but the actual writes still
                 # constrain every receipt claiming this frame's resources.
-                state = debits.setdefault(owner, _OwnedDebits(cursor, cursor))
-                state.total += before - after
-                state.last = cursor
-                state.lethal += int(after == 0)
+                if owner is not None:
+                    state = debits.setdefault(owner, _OwnedDebits(cursor, cursor))
+                    state.total += before - after
+                    state.last = cursor
+                    state.lethal += int(after == 0)
             if reference is not None:
                 _require(_integer(reference) and order[-1] < reference < stop_sequence
                          and reference not in linked, 'invalid transfer observation order')
                 if bind is not None:
-                    bind(reference, node, kind, before, after)
+                    bind(reference, node, kind, before, after, witness)
                 order.append(reference)
                 linked[reference] = owner
             cursor += 1
@@ -541,6 +578,11 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
         same_instance = node['target_uid'] == targets[index]['target_uid']
         if targets[index]['verified']:
             _require(same_instance, 'transfer frame changed target')
+        elif not same_instance:
+            uid = node['target_uid']
+            _require(uid is None or type(uid) is str and re.fullmatch(r'[1-9][0-9]{0,9}', uid)
+                     and int(uid) <= 0xffffffff, 'invalid resource UID')
+            index_identity(index, uid)
         if trace is not None:
             if not same_instance:
                 trace.interrupt(index, cursor, 'identity')

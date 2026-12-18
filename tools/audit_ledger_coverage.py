@@ -237,8 +237,9 @@ class LedgerAudit:
                                                target_uid=body['targets'][index]['target_uid']))
             if body.get('observations'):
                 self.total['unassigned_observations'] += len(body['observations'])
-                unpaid = {item['frame_id'] for item in body['observations']}
-                self.total['unassigned_writes'] += sum(owner in unpaid for owner, *_ in journal.writes)
+                self.total.setdefault('unassigned_writes', 0)
+            if journal.detached:
+                self.total['detached_writes'] += len(journal.detached)
             self.total['roots'] += 1
             self.total['targets'] += len(body['targets'])
             self.total['omitted'] += body['component_omitted']
@@ -258,13 +259,14 @@ class LedgerAudit:
             debits = Counter()
             for owner, kind, before, after, reference in body['transfers']:
                 self.total['writes'] += 1
-                if kind == 'finish' and type(reference) is dict:
+                if owner is not None and kind == 'finish' and type(reference) is dict:
                     self.total['retirement_writers'] += 1
                     self.total['retirement_notifications'] += len(reference['endpoints'])
                 if kind == 'rebase':
                     self.total['rebases'] += 1
                 elif after < before:
-                    debits[owner] += before - after
+                    if owner is not None:
+                        debits[owner] += before - after
                 elif after == before:
                     self.total['unchanged'] += 1
                 else:
@@ -405,9 +407,13 @@ class LedgerAudit:
         amounts = [Counter() for _ in body['targets']]
         first = {}
         for cursor, (owner, index, kind, before, after, _) in enumerate(journal.writes):
+            # Count actual writes independently of optional payloads. An
+            # empty frame alone is not an observation of zero writes.
+            seq = numbers[owner] if owner is not None else None
+            if seq is None:
+                self.total['unassigned_writes'] += 1
             if kind == 'rebase' or after >= before:
                 continue
-            seq = numbers[owner]
             if seq is None:
                 part = 'without_original'
                 first.setdefault(index, (cursor, owner))
@@ -442,10 +448,12 @@ class LedgerAudit:
             self.issues.update(faults)
             if len(self.debit_examples) < 32:
                 cursor, owner = first.get(index, (None, None))
-                self.debit_examples.append(dict(commit=commit, target=index, target_uid=target['target_uid'],
-                                                first_unlinked_write=cursor, frame=owner, observed=dict(seen),
-                                                reported_total=target['total_hp_debit'],
-                                                reported_unassigned=reported, issues=faults))
+                example = dict(commit=commit, target=index, target_uid=target['target_uid'],
+                               first_unlinked_write=cursor, frame=owner, observed=dict(seen),
+                               reported_total=target['total_hp_debit'], reported_unassigned=reported, issues=faults)
+                if cursor in journal.detached:
+                    example['writer'] = journal.detached[cursor]
+                self.debit_examples.append(example)
 
     def _audit_unassigned_shields(self, commit, body, journal):
         """Count each positive observation once, whether or not HP moved.
