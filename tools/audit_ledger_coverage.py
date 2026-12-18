@@ -27,6 +27,8 @@ from terminal_counters import ROW_FIELDS, archived_terminal_counters
 # The bundled collector also owns a top-level package named tools.
 # Load this offline sibling without claiming that package name.
 ObservationAudit = run_path(str(Path(__file__).with_name('ledger_samples.py')))['ObservationAudit']
+_boundaries = run_path(str(Path(__file__).with_name('ledger_boundaries.py')))
+BoundaryAudit, BoundaryBatch = _boundaries['BoundaryAudit'], _boundaries['BoundaryBatch']
 AXES = ('hp', 'shield', 'nominal', 'terminal', 'mitigation')
 IDENTITY = ('native_session', 'native_generation', 'source_build', 'native_stage_id', 'damage_settlement_scope')
 
@@ -140,6 +142,7 @@ class LedgerAudit:
         self.gaps = Counter()
         self.sampled = Counter()
         self.observations = ObservationAudit()
+        self.boundaries = BoundaryAudit()
         self.non_enemy = []
         self.retired_writes = []
         self.write_windows = []
@@ -203,11 +206,13 @@ class LedgerAudit:
         require(hp.keys() == originals.keys(), 'original coverage mismatch')
         annotated = {}
         first_writes = {}
+        bindings = BoundaryBatch()
         for event in events:
             if event['kind'] != 'atomic_hp_commit':
                 continue
             body = event['proof']['atomic_hp_commit']
             journal = replay_resources(resource_journal(body))
+            bindings.bind(event['sequence'], body, journal)
             # The sampled retry is the first HP setter, whereas an
             # interruption is the first activity of any kind after finish.
             # They share an observation only when those are the same event.
@@ -357,6 +362,7 @@ class LedgerAudit:
         self.cursor = end
         self.batches += int(bool(events))
         self._verify_coverage(batch)
+        self.boundaries.add(events, bindings)
 
     def _retired_write(self, note, body, hp, first_writes):
         """Tie the diagnostic to a denied finish. Never credit either endpoint."""
@@ -544,6 +550,8 @@ class LedgerAudit:
         outside = {'observed_debits': dict(self.debits, examples=self.debit_examples)}
         if include_observations or self.observations.conflicts:
             outside['observation_checks'] = self.observations.report(self.coverage['gaps'])
+        if include_observations:
+            outside['observed_boundaries'] = self.boundaries.report()
         if self.unassigned_shields['targets']:
             outside['unassigned_shields'] = dict(self.unassigned_shields, examples=self.shield_examples)
         if self.loss_examples:
