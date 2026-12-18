@@ -73,8 +73,9 @@ def test_missing_or_contradictory_owned_counter_never_authorizes_a_snapshot(prod
     assert 0<len(diagnostics['last_rejection'])<=160
 
 
-def test_v7_has_no_extra_counter_plan_or_certificate(producers):
-    report=producers['v7']
+def test_v7_has_no_extra_counter_plan_or_certificate():
+    # Frozen from 9272b92, native_terminal_counters_fixture.run('valid', {main:false}).
+    report=json.loads((ROOT/'tests/fixtures/terminal_counters_v7.json').read_bytes())
     assert 'terminal_counter_snapshot' not in report['boundary']
     assert not any(field['name'].startswith('terminal.counter_') for field in report['plan']['fields'])
     assert report['quality']=={}

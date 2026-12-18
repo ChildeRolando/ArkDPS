@@ -16,7 +16,7 @@ from terminal_counters import terminal_counter_resolution
 from multiplayer_battle import MultiplayerBattleStatistics
 import test_terminal_counters as counters
 from test_terminal_counters import producers
-from test_native_pc_repeated_battle_start import (producer, envelope, Observer,
+from test_native_pc_repeated_battle_start import (c4_producer as producer, envelope, Observer,
     test_two_actual_ordinary_transitions_share_one_observer_and_roundtrip_history as run_ordinary_roundtrip)
 from test_atomic_hp_main_integration import producer as main_producer, ordinary
 from test_multiplayer_native_context import consume

@@ -1,13 +1,13 @@
 'use strict';
 // Actual Destroy callback and projection plans over self-owned typed objects.
 const vm=require('node:vm');
-const {world}=require('./native_pc_autochess_context_fixture.js');
+const {harness}=require('./event_probe_atomic_ledger_fixture.js');
 const {ownedFields}=require('./native_pc_owned_field_fixture.js');
 const json=value=>JSON.parse(JSON.stringify(value));
 
-function run(fault='valid',{main=true,owned=true}={}){
- const f=world({fixtureOptions:{settlement:true,enemyHpState:true,researchHpReference:false,
-  globals:{arkdpsAtomicHpMain:main}}});
+function run(fault='valid',{owned=true}={}){
+ const main=true;
+ const {f}=harness({main,hitEvidence:true});
  f.write(f.level.add(0x18),f.text('owned-stage'));f.clock(30,10n*4294967296n);f.mark();
  const binding=vm.runInContext('nativeBinding()',f.context);
  const logger=f.controller.add(0xe0).readPointer(),stats=logger.add(0x30).readPointer();
@@ -26,7 +26,7 @@ function run(fault='valid',{main=true,owned=true}={}){
  const metadata={clock:vm.runInContext('clock',f.context),string_class:classes.String,classes,immutable_class_parents:true,
   skill_offsets:vm.runInContext('({...skillF})',f.context),
   ...(fault==='metadata_missing'?{terminal_counter_setup_rejection:'owned_missing_counter_layout'}:{}),
-  ...(main&&fault!=='metadata_missing'?{terminal_counter_types:{stats:stats.readPointer().toString(),logger:logger.readPointer().toString(),
+  ...(fault!=='metadata_missing'?{terminal_counter_types:{stats:stats.readPointer().toString(),logger:logger.readPointer().toString(),
    summary:summaryClass.toString(),rows:rows.toString(),types:types.toString()}}:{})};
  const helper=owned?ownedFields(f,metadata):null;
  if(!owned){f.context.fixtureMetadata=metadata;vm.runInContext('nativeCaptureMetadata=fixtureMetadata',f.context);}
@@ -114,4 +114,4 @@ function run(fault='valid',{main=true,owned=true}={}){
 module.exports={run};
 if(require.main===module)process.stdout.write(JSON.stringify(Object.fromEntries([
  'valid','null_singleton','replacement_singleton','cleared_logger','replaced_stats','negative_typed','missing_counter','same_count_array','metadata_missing','empty_rows'
-].map(mode=>[mode,run(mode)]).concat([['v7',run('valid',{main:false})]]))));
+].map(mode=>[mode,run(mode)]))));

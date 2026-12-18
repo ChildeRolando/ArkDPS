@@ -206,7 +206,7 @@ def test_payload_rejects_stale_or_unpinned_inputs(tmp_path, monkeypatch, fault):
     'python/Lib/site-packages/frida/__init__.py', 'python/Lib/site-packages/_frida.pyd',
     'python/Lib/site-packages/frida-17.dist-info/METADATA',
     'collector/vendor/frida/17/FridaGadget.dll', 'collector/frida-server/frida-server.xz',
-    'collector/native_pc/frida_runtime.py',
+    'collector/native_pc/frida_runtime.py', 'collector/native_pc/live_event_source.py',
 ])
 def test_no_frida_payload_assertion(name):
     with pytest.raises(RuntimeError, match='Frida'):
@@ -244,6 +244,7 @@ def test_safe_candidate_check_runs_only_embedded_python_offline(tmp_path, monkey
     monkeypatch.setattr(package.subprocess, 'run', run)
     result = package.verify_native_hooks_candidate(bundle, inputs, {})
     assert len(calls) == 2  # imports/manifest, then worker hello/snapshot/quit
+    assert 'prepare_native_hook_material(root)' in calls[0][0][calls[0][0].index('-c') + 1]
     assert '--offline' in calls[1][0]
     assert 'runpy.run_path' in calls[1][0][calls[1][0].index('-c') + 1]
     for command, kwargs in calls:
@@ -311,7 +312,8 @@ def fake_build_environment(tmp_path, monkeypatch):
         (root / directory).mkdir()
     # Copytree must not leak local caches, the alternative backend or old host.
     for name in ('native_hook_source.py', 'native_hook_runtime.py', 'internal_event_source.py',
-                 'internal_capture.py', 'frida_runtime.py', 'live_event_bridge.py', 'live_event_producer.py', '__init__.py'):
+                 'internal_capture.py', 'frida_runtime.py', 'live_event_bridge.py', 'live_event_producer.py',
+                 'live_event_source.py', 'legacy_profiles.py', '__init__.py'):
         (root / 'native_pc' / name).write_text('# owned-test ' + name)
     for directory in ('native_pc/arkframework', 'native_pc/internal_event_host', 'vendor/frida'):
         (root / directory).mkdir(parents=True)
@@ -388,7 +390,8 @@ def test_native_hooks_build_integrates_payload_metadata_and_safe_clean_extract(t
                  'native_pc/native_hook_source.py', 'native_pc/native_hook_runtime.py', 'native_pc/internal_event_source.py'):
         assert 'collector/' + name in files
     assert all('cache-secret' not in name and 'cached.dll' not in name for name in files)
-    for name in ('internal_capture.py', 'frida_runtime.py', 'live_event_bridge.py', 'live_event_producer.py'):
+    for name in ('internal_capture.py', 'frida_runtime.py', 'live_event_bridge.py', 'live_event_producer.py',
+                 'live_event_source.py', 'legacy_profiles.py'):
         assert 'collector/native_pc/' + name not in files
     package.assert_no_frida_payload(files)
     assert all('MetaPathFinder' in cmd[cmd.index('-c') + 1] for cmd, _ in env.runs[1:])

@@ -12,9 +12,10 @@ const fixed=v=>BigInt(Math.round(v*4294967296));
 
 const MLYNAR='char_4064_mlynar', BLAZE='char_1040_blaze2', QIU='char_4082_qiubai';
 
-function harness({platform='native_pc',wire=true,main=false,sourceCid=QIU,explicitCid=BLAZE,nativePcLayout,shieldExecute=false,hitEvidence=false,outputObserver=true}={}){
-  const f=world({platform,fixtureOptions:{settlement:true,enemyHpState:true,researchHpReference:false,
-    shieldExecute,outputObserver,nativeSourceCallbacks:hitEvidence,globals:{
+function harness({platform='native_pc',wire=true,main=false,sourceCid=QIU,explicitCid=BLAZE,nativePcLayout,
+                  shieldExecute=false,hitEvidence=false,outputObserver=true,roundResetMethod=false,markHooks={},token=false}={}){
+  const f=world({platform,token,fixtureOptions:{settlement:true,enemyHpState:true,researchHpReference:false,
+    shieldExecute,outputObserver,roundResetMethod,nativeSourceCallbacks:hitEvidence,globals:{...markHooks,
       ...(hitEvidence?{arkdpsAtomicNominalResult:true,arkdpsNativeAsyncCapture:true,arkdpsAtomicHitEvidence:true,
         __arkdpsReplayActive:()=>false,__arkdpsReplayDisallowQueueRecovery:()=>{},__arkdpsReplayRecordFailed:()=>false,__publishCaptureScope:()=>{},__publishCapturePublication:()=>{}}:{}),
       arkdpsAtomicLedgerWire:wire,arkdpsAtomicHpMain:main,arkdpsNativePcEventLayout:nativePcLayout}}});

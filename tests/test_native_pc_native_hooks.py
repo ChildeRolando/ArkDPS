@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from connection import VersionStatus
-from event_observer import ObserverStatus
+from event_probe import ObserverStatus
 from event_probe import ObserverReadRetry
 from native_pc import native_hook_source as module
 from native_pc import event_source
@@ -330,8 +330,13 @@ def setup_probe(tmp_path, monkeypatch):
     source_root = tmp_path / 'source-root'
     source_root.mkdir()
     for name in ('event_probe_store.js', 'event_probe_native_pc.js', 'event_probe_runtime.js',
-                 'event_probe_autochess.js', 'event_probe_legacy.js'):
+                 'event_probe_autochess.js'):
         (source_root / name).write_bytes((ROOT / name).read_bytes())
+    from native_pc import internal_entry
+    manifest = dict(dev_build_label='61', atomic_ledger_wire=True, atomic_hp_main=True,
+                    atomic_hp_core=True, atomic_nominal_result=True, atomic_hit_evidence=True)
+    monkeypatch.setattr(internal_entry, 'portable_manifest',
+                        lambda root: manifest if root == source_root else None)
     binary = source_root / 'source.dll'
     binary.write_bytes(b'controlled-not-an-executable')
     binary.with_suffix('.build.json').write_text(json.dumps(dict(sha256=sha256(binary.read_bytes()).hexdigest())))
@@ -497,7 +502,7 @@ def test_prevalidated_material_binding_errors_never_create_or_load_a_process_own
     elif fault == 'root':
         material = replace(material, root=tmp_path / 'different-owner')
     elif fault == 'environment':
-        material = replace(material, effective_env=(material.effective_env[0], material.effective_env[1], not material.effective_env[2]))
+        material = replace(material, effective_env=(not material.effective_env[0], False))
     elif fault == 'untyped_environment':
         material = replace(material, effective_env=tuple(int(value) for value in material.effective_env))
     elif fault == 'mutable_bytes':
@@ -516,7 +521,7 @@ def test_material_keeps_claim_time_source_and_environment_change_gate(prepared_s
     material = module.prepare_native_hook_material(setup_probe[0].source_root)
     prepared = prepare(material=material)
     prepared.prepare((42, 100))
-    monkeypatch.setenv('ARKDPS_COALESCE_ENEMY_HP', '0' if material.effective_env[2] else '1')
+    monkeypatch.setenv('ARKDPS_TRACE_HP_CONTEXT', '0' if material.effective_env[0] else '1')
     with pytest.raises(RuntimeError, match='源码或采集参数已变化'):
         make_probe(prepared).start()
     assert not prepared.claimed
@@ -786,7 +791,8 @@ def prepared_setup(tmp_path, monkeypatch, setup_probe):
 def test_preparation_loads_without_vm_or_pipe_then_adopts_after_vm_gate(prepared_setup, monkeypatch, source_build):
     prepare, make_probe, state, loaders, pipes = prepared_setup
     state.build = source_build
-    monkeypatch.setenv('ARKDPS_COALESCE_ENEMY_HP', '0')
+    monkeypatch.setenv('ARKDPS_TRACE_HP_CONTEXT', '1')
+    monkeypatch.delenv('ARKDPS_TRACE_NESTED_PARENT', raising=False)
     prepared = prepare().prepare((42, 100))
     assert len(loaders) == 1 and loaders[0].loaded and not pipes
     assert prepared.hook_disable_confirmed and not prepared.claimed
@@ -794,7 +800,7 @@ def test_preparation_loads_without_vm_or_pipe_then_adopts_after_vm_gate(prepared
     assert prepared.diagnostics()['prepared'] is True
     assert prepared.diagnostics()['source_build'] == source_build
     config = loaders[0].config
-    expected_prefix = module.native_pc_event_source('globalThis.arkdpsCoalesceEnemyHp = false;\n', source_build)
+    expected_prefix = module.native_pc_event_source('globalThis.arkdpsTraceHpContext = true;\n', source_build)
     assert config['source'].startswith(expected_prefix)
     assert config['token'] not in json.dumps(prepared.diagnostics())
     not_ready = make_probe(prepared, initialized=False, build=source_build)
@@ -1030,7 +1036,7 @@ def test_prepared_ui_preference_uses_initial_then_dynamic_mark_without_rewriting
     prepare, make_probe, _, loaders, pipes = prepared_setup
     prepared = prepare().prepare((42, 100))
     source = loaders[0].config['source']
-    assert source == module._native_source(ROOT, None)[1]
+    assert source == module._native_source(prepare.source_root, None)[1]
     assert 'globalThis.arkdpsAutoChessMode = ' not in source
     selected = [enabled]
     probe = make_probe(prepared)

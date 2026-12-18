@@ -26,6 +26,15 @@ def producer():
     return json.loads(process.stdout)
 
 
+@pytest.fixture(scope='module')
+def c4_producer():
+    # 9272b92, native_pc_repeated_boundary_fixture.run(null), four consumed
+    # fields per battle. C5/C6 fixtures may upgrade C4, never relabel C8.
+    valid=json.loads((ROOT/'tests/fixtures/repeated_start_c4.json').read_bytes())
+    assert all(entry['mark']['atomic_hp_settlement_version']==4 for entry in valid.values())
+    return dict(valid=valid)
+
+
 class Observer:
     contract=NATIVE_PC_CONTRACT
 
@@ -78,6 +87,10 @@ def envelope(report,generation):
     terminal=dict(deepcopy(report['terminal_mark']),**bindings)
     roster=RosterSnapshot(mark['frame'],(CharacterEntry(cid,uid,False,False,None,None,0),),frozenset({uid}),True,0)
     return sample,batch,mark,terminal,roster
+
+
+def test_recorded_c4_roundtrips_without_schema_conversion(c4_producer, tmp_path):
+    test_two_actual_ordinary_transitions_share_one_observer_and_roundtrip_history(c4_producer, tmp_path)
 
 
 def test_two_actual_ordinary_transitions_share_one_observer_and_roundtrip_history(producer,tmp_path):

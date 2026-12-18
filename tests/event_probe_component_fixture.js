@@ -5,6 +5,16 @@ const vm = require('node:vm');
 const {harness} = require('./event_probe_atomic_ledger_fixture.js');
 const fixed = value => BigInt(Math.round(value * 4294967296));
 
+function recordFormula(f, source, target, amount, before) {
+  const plan = f.context.syntheticMitigationPlan, attack = f.alloc();
+  f.write(attack.add(plan.damageType), 1);
+  const outer = f.hookAt(plan.outer), final = f.hookAt(plan.final);
+  const a = {threadId: 1}, b = {threadId: 1};
+  outer.onEnter.call(a, [target, source, f.ptr(1), f.ptr(0), attack]);
+  final.onEnter.call(b, [attack]); final.onLeave.call(b, f.ptr(fixed(before)));
+  outer.onLeave.call(a, f.ptr(fixed(amount)));
+}
+
 function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owned = platform === 'native_pc', terminalFault = null, main = true, hitEvidence = false} = {}) {
   const {f, source, explicit, enemy} = harness({main, platform, hitEvidence,
     shieldExecute: hitEvidence && terminalFault !== 'during_finish_no_copy',
@@ -23,23 +33,14 @@ function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owne
   const apply = f.callback('ApplyModifier', f.entity), hp = f.callback('SetHpInternal', f.entity);
   const take = f.callback('OnTakeDamage', f.unitClass), finish = f.callback('OnFinish', f.enemyClass);
   const formulaBefore = mode === 'healing_write' ? 200 : 80;
-  const formula = (amount, before = formulaBefore) => {
-    const plan = f.context.syntheticMitigationPlan, attack = f.alloc();
-    f.write(attack.add(plan.damageType), 1);
-    const outer = f.hookAt(plan.outer), final = f.hookAt(plan.final);
-    const a = {threadId: 1}, b = {threadId: 1};
-    outer.onEnter.call(a, [target, source, f.ptr(1), f.ptr(0), attack]);
-    final.onEnter.call(b, [attack]); final.onLeave.call(b, f.ptr(fixed(before)));
-    outer.onLeave.call(a, f.ptr(fixed(amount)));
-  };
   const skill = kind => vm.runInContext(
     "record('char_4082_qiubai'," + JSON.stringify(kind) + ",1,time()," +
     "{method:'Character.OnSkillCastSucceed'},{skill_key:'component-skill',source_instance_uid:10},301)", f.context);
   skill('skill_start');
   const hasFormula = terminalFault !== 'during_finish_no_formula' && !shielded && !['no_formula', 'bare_final', 'zero_without_layer'].includes(mode);
   const amount = mode === 'nominal_below_hp' ? 20 : mode === 'healing_write' ? 150 : 40;
-  if (hasFormula) formula(amount);
-  if (mode === 'formula_ambiguous') formula(amount);
+  if (hasFormula) recordFormula(f, source, target, amount, formulaBefore);
+  if (mode === 'formula_ambiguous') recordFormula(f, source, target, amount, formulaBefore);
   const modifier = f.modifier(source, target, amount, 0, 1), outer = {threadId: 1};
   if (terminalFault === 'inherited') f.write(modifier.add(0x50), fixed(3));
   apply.onEnter.call(outer, [target, modifier]);
@@ -180,7 +181,7 @@ function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owne
       shield: shielded ? fullShield ? 40 : mode === 'multi_shield' ? 30 : 10 : null}};
 }
 
-module.exports = {run};
+module.exports = {run, recordFormula};
 if (require.main === module) {
   const nativePcLayout = process.argv[2] ? JSON.parse(process.argv[2]) : undefined;
   const modes = ['formula_gap', 'parent_gap', 'no_formula', 'bare_final', 'partial_shield', 'full_shield',

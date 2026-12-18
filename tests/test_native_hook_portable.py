@@ -12,7 +12,7 @@ from native_pc import native_hook_source as module
 FIXTURE_REQUIRED = (
     'app.py', 'desktop_bridge.py', 'desktop_launcher.py', 'capture_cli.py',
     'collection_session.py', 'collector.py', 'battle_lifecycle.py', 'event_capture.py',
-    'event_probe.py', 'event_observer.py', 'event_stream.py', 'snapshot_adapter.py',
+    'event_probe.py', 'event_stream.py', 'snapshot_adapter.py',
     'stats_core.py', 'multiplayer_battle.py', 'autochess_context.py',
     'source_classification.py', 'native_pc_collector.py',
     'native_pc/__init__.py', 'native_pc/event_source.py', 'native_pc/internal_entry.py',
@@ -21,8 +21,11 @@ FIXTURE_REQUIRED = (
     'native_pc/pc_runtime_layout.py', 'native_pc/probe_native_pc.py', 'native_pc/probe_native_pc_battle.py',
     'native_pc/probe_native_pc_rows.py',
     'event_probe_store.js', 'event_probe_native_pc.js', 'event_probe_runtime.js', 'event_probe_autochess.js',
-    'event_probe_legacy.js',
+    'atomic_hp.py', 'atomic_components.py', 'atomic_resources.py', 'damage_settlement.py',
+    'terminal_counters.py', 'boss_catalog.py',
 )
+C8 = dict(dev_build_label='61', atomic_ledger_wire=True, atomic_hp_main=True,
+          atomic_hp_core=True, atomic_nominal_result=True, atomic_hit_evidence=True)
 
 
 def hashed(path):
@@ -44,7 +47,6 @@ def portable(tmp_path, monkeypatch):
     (root / 'event_probe_store.js').write_bytes((Path(__file__).parents[1] / 'event_probe_store.js').read_bytes())
     (root / 'event_probe_native_pc.js').write_bytes(b'// ArkDPS event probe adapter v1; loaded with event_probe_runtime.js.\n// owned adapter\n')
     (root / 'event_probe_runtime.js').write_bytes(b'// owned runtime\n')
-    (root / 'event_probe_legacy.js').write_bytes(b'// ArkDPS legacy settlement writer. Fixture\n')
     (root / 'event_probe_autochess.js').write_bytes(b'// owned AutoChess\n')
     binary = source_dir / module.DLL_NAME
     binary.write_bytes(b'controlled-not-a-DLL-never-executed')
@@ -68,7 +70,7 @@ def portable(tmp_path, monkeypatch):
         experimental=True, default_platform='native_pc', default_backend='native',
         supported_source_builds=list(module.access.KNOWN_BUILDS), performance_verified=False, autochess_handoff_verified=False)
     manifest = dict(format=2, protocol=1, head='a' * 40, frida=None, frida_wheel_sha256=None,
-        native_pc_gadget=None, native_pc_native_hooks=component,
+        native_pc_gadget=None, native_pc_native_hooks=component, **C8,
         files={p.relative_to(bundle).as_posix(): hashed(p) for p in bundle.rglob('*') if p.is_file()})
     release_path = bundle / 'metadata/release.json'
     release_path.parent.mkdir()
@@ -105,7 +107,8 @@ def test_material_uses_exact_validated_payload_and_js_not_post_validation_disk_r
         result = original(root, **kwargs)
         portable['binary'].write_bytes(b'changed after validation')
         (root / 'event_probe_runtime.js').write_bytes(b'// changed after validation\n')
-        (root / 'event_probe_legacy.js').write_bytes(b'// changed after validation\n')
+        (root / 'event_probe_native_pc.js').write_bytes(b'// changed after validation\n')
+        (root / 'event_probe_autochess.js').write_bytes(b'// changed after validation\n')
         (root / 'event_probe_store.js').write_bytes(b'// changed store after validation\n')
         return result
     monkeypatch.setattr(module, 'native_hook_binary', changed_after_validation)
@@ -126,14 +129,18 @@ def test_material_is_frozen_and_assembly_provenance_comes_from_the_verified_js(p
     assert material.assembled.adapter_sha256 == hashed(portable['root'] / 'event_probe_native_pc.js')
     assert material.assembled.context_sha256 == hashed(portable['root'] / 'event_probe_autochess.js')
     assert material.assembled.store_sha256 == hashed(portable['root'] / 'event_probe_store.js')
-    assert material.assembled.legacy_sha256 == hashed(portable['root'] / 'event_probe_legacy.js')
-    assert material.assembled.audit()['assembly_version'] == 4
+    assert not (portable['root'] / 'event_probe_legacy.js').exists()
+    assert set(FIXTURE_REQUIRED) == set(module.NATIVE_HOOK_REQUIRED_SOURCES)
+    assert material.assembled.audit()['assembly_version'] == 5
+    assert material.assembled.audit()['settlement_writer'] == 'ledger'
     with pytest.raises(FrozenInstanceError):
         material.image = b'forbidden mutation'
     assert 'controlled-not-a-DLL' not in repr(material) and '// owned runtime' not in repr(material)
 
 
-@pytest.mark.parametrize('file', ['event_probe_store.js', 'event_probe_runtime.js', 'event_probe_legacy.js',
+@pytest.mark.parametrize('file', ['event_probe_store.js', 'event_probe_runtime.js',
+                                  'event_probe_native_pc.js', 'event_probe_autochess.js',
+                                  'atomic_hp.py', 'atomic_components.py', 'atomic_resources.py',
                                   'native_pc/native_event_runtime/engine.cpp'])
 def test_material_does_not_skip_existing_portable_full_inventory_hashes(portable, file):
     (portable['root'] / file).write_bytes(b'changed before preflight')
@@ -157,7 +164,7 @@ def test_material_rejects_effective_environment_change_during_validation(portabl
     before = module._effective_native_environment()
     def changed(root, **kwargs):
         result = original(root, **kwargs)
-        monkeypatch.setenv('ARKDPS_COALESCE_ENEMY_HP', '0' if before[2] else '1')
+        monkeypatch.setenv('ARKDPS_TRACE_HP_CONTEXT', '0' if before[0] else '1')
         return result
     monkeypatch.setattr(module, 'native_hook_binary', changed)
     with pytest.raises(RuntimeError, match='环境参数在完整校验期间改变'):
@@ -380,6 +387,8 @@ def test_required_source_link_cannot_escape_the_package(portable, tmp_path):
 
 
 def release_profile(portable):
+    for key in C8:
+        del portable['manifest'][key]
     portable['component'].update(scope='official-pc', experimental=False,
         performance_verified=True, autochess_handoff_verified=True)
     portable['manifest'].update(frida='17.26.1', frida_wheel_sha256='a' * 64,

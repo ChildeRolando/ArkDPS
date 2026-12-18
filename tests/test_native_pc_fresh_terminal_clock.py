@@ -240,7 +240,9 @@ def test_actual_later_destroy_packet_is_not_resigned_by_the_host(tmp_path):
     assert report['complete']==[True,True] and report['late_live_reads']==0
     boundary=deepcopy(report['boundary'])
     original_packet=deepcopy(boundary['terminal_counter_snapshot'])
-    current,runtime,observer,_,calls,closed=owned_battle(atomic_hp_version=4)
+    capability=report['initial']['atomic_hp_settlement_version']
+    assert capability==8 and report['initial']['partial_damage_version']==8
+    current,runtime,observer,_,calls,closed=owned_battle(atomic_hp_version=capability)
     current.process.pid=boundary['native_process_pid']
     current.process.process_instance=(boundary['native_process_pid'],100)
     key=original_packet['rows'][0]['id']
@@ -258,7 +260,7 @@ def test_actual_later_destroy_packet_is_not_resigned_by_the_host(tmp_path):
             return result
         result=deepcopy(boundary)
         result.update(terminal_boundary=deepcopy(boundary),retry=operation=='mark',active_hooks=[],
-            error=None,stopped=False,terminal_read_version=1,partial_damage_version=8,atomic_hp_settlement_version=4,
+            error=None,stopped=False,terminal_read_version=1,partial_damage_version=8,atomic_hp_settlement_version=capability,
             **report['quality'])
         if operation=='terminal_read':
             after,through=arguments['after'],arguments['through']

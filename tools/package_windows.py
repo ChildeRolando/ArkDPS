@@ -204,14 +204,20 @@ def build_update_archive(path, bundle, manifest):
         layered_manifest_paths(manifest, {name[len(prefix):] for name in names if name != metadata_name})
 
 
+EXCLUDED_EVENT_MODULES = (
+    'frida_runtime.py', 'internal_capture.py', 'legacy_profiles.py',
+    'live_event_bridge.py', 'live_event_producer.py', 'live_event_source.py',
+)
+
+
 def assert_no_frida_payload(names):
     """Source provisioning helpers are not a client, Gadget or server payload."""
     forbidden = ('python/lib/site-packages/frida', 'python/lib/site-packages/_frida',
                  'collector/vendor/frida/', 'collector/frida-server/')
-    bad = sorted(name for name in names if name.lower().startswith(forbidden)
-                 or name.lower() in ('collector/native_pc/frida_runtime.py', 'collector/native_pc/legacy_profiles.py',
-                                     'collector/event_observer.py',
-                                     'collector/event_probe_legacy.js', 'collector/event_probe_android2791.js'))
+    excluded = {'collector/native_pc/' + item for item in EXCLUDED_EVENT_MODULES}
+    excluded.update(('collector/event_observer.py', 'collector/event_probe_legacy.js',
+                     'collector/event_probe_android2791.js'))
+    bad = sorted(name for name in names if name.lower().startswith(forbidden) or name.lower() in excluded)
     if bad:
         raise RuntimeError('Unexpected writer or Frida payload in PC ledger package: ' + ', '.join(bad))
 
@@ -302,12 +308,11 @@ def verify_native_hooks_candidate(bundle, inputs, environment):
     guard = _no_frida_import_guard()
     script = (guard + 'import app, desktop_launcher, desktop_bridge, native_pc_collector\n'
               'from pathlib import Path\n'
-              'from native_pc.native_hook_source import native_hook_binary, _native_source\n'
+              'from native_pc.native_hook_source import prepare_native_hook_material\n'
               'import native_pc.native_hook_runtime\n'
               'root = Path.cwd() / "collector"\n'
-              'native_hook_binary(root)\n'
-              'assembled, _ = _native_source(root)\n'
-              'assert assembled.audit()["settlement_writer"] == "ledger"\n'
+              'material = prepare_native_hook_material(root)\n'
+              'assert material.release_sha256 and material.assembled.audit()["settlement_writer"] == "ledger"\n'
               'assert "tkinter" not in sys.modules\n')
     subprocess.run([python, '-I', '-B', '-c', script], cwd=bundle, env=environment,
                    check=True, capture_output=True, encoding='utf-8', timeout=30)
@@ -512,8 +517,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, native_hook_dll=N
         ignored = ('__pycache__', '*.pyc')
         if name == 'native_pc':
             ignored += ('arkframework', 'internal_event_host', 'native_event_runtime')
-            ignored += ('frida_runtime.py', 'internal_capture.py', 'live_event_bridge.py',
-                        'live_event_producer.py', 'legacy_profiles.py', 'atomic_support_catalog.json')
+            ignored += EXCLUDED_EVENT_MODULES + ('atomic_support_catalog.json',)
         if name == 'vendor':
             ignored += ('frida',)
         shutil.copytree(ROOT / name, collector / name, ignore=shutil.ignore_patterns(*ignored))

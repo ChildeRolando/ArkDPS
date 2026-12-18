@@ -353,8 +353,12 @@ def source_baseline(mode):
     """Actual adapter/runtime packets from owned memory; no game connection."""
     script = r"""
 const vm=require('node:vm');
-const {world}=require('./tests/native_pc_autochess_context_fixture.js');
-const mode=process.argv[1],w=world({token:mode==='token'});
+const {harness}=require('./tests/event_probe_atomic_ledger_fixture.js');
+const mode=process.argv[1];
+const {f:w,enemy,spawn,apply,writeHp}=harness({token:mode==='token',main:true,hitEvidence:true,
+  shieldExecute:true,sourceCid:'char_shared',explicitCid:'char_shared'});
+w.installSyntheticMitigation();
+w.clock(0,0n);
 for(const [index,p]of w.players)w.write(p.add(0x18),w.text(String(910000000+index)));
 w.mark();
 if(mode==='old_epoch')w.clock(5400,180n*4294967296n);
@@ -367,8 +371,16 @@ const original=JSON.parse(vm.runInContext('JSON.stringify(queue[0])',w.context))
 if(mode==='old_epoch')w.clock(0,0n);
 if(mode==='foreign_phase')w.write(w.machine.add(0x5c),4);
 const mark=w.mark(),baseline=w.context.rpc.exports.readEvents(mark.sequence,mark.sequence);
-w.clock(30,4294967296n);w.context.damageUid=mode==='token'?101:103;
-vm.runInContext("record('char_shared','damage_settlement',100,time(),{method:'Entity.ApplyModifier'},{nominal_amount:100,target:'enemy_1007_slime',target_uid:'500',target_instance:'target-500',damage_type:1,shield_absorbed:0,settlement_complete:true,killed:false},damageUid)",w.context);
+w.clock(30,4294967296n);
+const actor=w.unit('char_shared',23),target=enemy('enemy_1007_slime',500);
+w.write(actor.add(0x538).readPointer().add(0x6c),mode==='token'?101:103);
+w.write(actor.add(0x10),w.alloc());
+w.write(target.add(0x40),200n<<32n);
+require('./tests/event_probe_component_fixture').recordFormula(w,actor,target,100,120);
+const mod=w.modifier(actor,target,100,0,1),owner=spawn(mod,target);
+const take=w.callback('OnTakeDamage',w.unitClass),call={threadId:1};
+take.onEnter.call(call,[target,mod,w.ptr(0)]);take.onLeave.call(call);
+writeHp(target,100);w.write(mod.add(0x48),-100n<<32n);apply.onLeave.call(owner);
 const after=w.mark(),next=w.context.rpc.exports.readEvents(mark.sequence,after.sequence);
 console.log(JSON.stringify({original,mark,baseline,after,next}));
 """
@@ -380,7 +392,9 @@ console.log(JSON.stringify({original,mark,baseline,after,next}));
 @pytest.mark.parametrize('mode,unknown', [('unknown', True), ('old_epoch', True),
                                         ('foreign_phase', False), ('missing_uid', False), ('token', False)])
 def test_actual_source_baseline_summary_flows_through_binding_and_uid_local_skill_uncertainty(mode, unknown):
+    from test_atomic_hp_main_integration import quality as c8_quality
     packet = source_baseline(mode)
+    assert [e['kind'] for e in packet['next']['events']] == ['damage_settlement', 'atomic_hp_commit']
     original = deepcopy(packet)
     meter = MultiplayerBattleStatistics()
     for mark, batch in ((packet['mark'], packet['baseline']), (packet['after'], packet['next'])):
@@ -389,7 +403,7 @@ def test_actual_source_baseline_summary_flows_through_binding_and_uid_local_skil
             battle_metadata=dict(platform='native_pc', source_build='owned-world-fixture',
                                  stage_id='ACT3AUTOCHESS'))
         bind_native_autochess_pair(sample, mark, deepcopy(mark))
-        quality = dict(QUALITY)
+        quality = c8_quality(dict(batch=batch), capability=8)
         for key in ('baseline_discarded_skill_events', 'baseline_discarded_skill_events_complete'):
             if key in batch:
                 quality[key] = batch[key]
@@ -397,6 +411,7 @@ def test_actual_source_baseline_summary_flows_through_binding_and_uid_local_skil
             dict(quality, events=batch['events']), mark=quality)
     slot = 1 if mode == 'token' else 3
     observed = lane(result, slot)
+    assert observed['known_hp_damage'] == observed['effective_damage'] == 100
     assert observed['observed_damage'] == 100
     assert observed['skill_split_complete'] is (not unknown)
     assert observed['skill_damage_unverified_share'] == (1 if unknown else 0)

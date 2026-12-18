@@ -9,7 +9,7 @@ import pytest
 from atomic_hp import atomic_settlement_resolutions
 from event_probe import atomic_hp_settlement_capability
 from test_atomic_component_integration import reports, root_fact
-from test_native_pc_repeated_battle_start import producer, envelope, Observer
+from test_native_pc_repeated_battle_start import c4_producer as producer, envelope, Observer
 
 
 def upgraded(report):

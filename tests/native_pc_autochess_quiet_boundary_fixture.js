@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const {world} = require('./native_pc_autochess_context_fixture.js');
+const {harness} = require('./event_probe_atomic_ledger_fixture.js');
 
 const bridge = fs.readFileSync(path.join(__dirname, '..', 'native_pc', 'native_event_runtime', 'bridge.js'), 'utf8');
 
@@ -23,10 +23,10 @@ for(const active of [0,1,3]){
 }
 
 let nativeActive = 0, latched = null;
-const actual = world({fixtureOptions: {globals: {
+const {f: actual} = harness({main: true, hitEvidence: true, markHooks: {
     __nativeActive: () => nativeActive,
     __arkdpsMarkEntryActive: () => latched ?? nativeActive,
-}}});
+}});
 assert.equal(actual.mark().native_battle_state, 2);
 nativeActive = 1;
 assert.equal(actual.mark().mark_retry_reason, 'callback_pending_at_start');
@@ -39,10 +39,10 @@ assert.equal(actual.mark().native_battle_state, 3);
 
 // A recursive reset hook still uses the live counter during a marked request.
 for (const pending of [1, 2]) {
-    const reset = world({fixtureOptions: {roundResetMethod: true, globals: {
+    const {f: reset} = harness({main: true, hitEvidence: true, roundResetMethod: true, markHooks: {
         __nativeActive: () => pending,
         __arkdpsMarkEntryActive: () => 0,
-    }}});
+    }});
     reset.clock(60, 2n << 32n);
     reset.mark();
     const invocation = {threadId: 1};
