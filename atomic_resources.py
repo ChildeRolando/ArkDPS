@@ -40,6 +40,14 @@ class _OwnedDebits:
     lethal: int = 0
 
 
+@dataclass(frozen=True)
+class ComponentLoss:
+    """Missing optional detail. An old count cannot identify individual owners."""
+    count: int
+    owners: tuple | None
+    may_hide_observation: bool
+
+
 @dataclass
 class _MovementEvidence:
     debits: dict
@@ -47,6 +55,39 @@ class _MovementEvidence:
     stationary: set
     entry_bounds: dict
     hp_gap: bool
+
+
+def component_loss(body, nodes):
+    """A dropped payload occupies a frame slot, never a payment or a write."""
+    count = body.get('component_omitted', 0)
+    _require(_integer(count, zero=True) and count <= len(nodes), 'invalid component bound')
+    if not count:
+        _require('omitted_frames' not in body, 'unexpected omission references')
+        return None
+    available = set(nodes)
+    for group in (body['components'], body.get('observations', [])):
+        _require(type(group) is list and len(group) + count <= len(available), 'invalid component bound')
+        for row in group:
+            owner = row.get('frame_id') if type(row) is dict else None
+            _require(_integer(owner) and owner in available, 'invalid or repeated component owner')
+            available.remove(owner)
+    if 'omitted_frames' not in body:
+        # A legacy count may have included observations. Even when only
+        # one slot is possible, the archive supplies no owner reference.
+        return ComponentLoss(count, None, any(nodes[key]['event_sequence'] is None for key in available))
+    owners = body['omitted_frames']
+    _require(type(owners) is list and len(owners) == count, 'invalid omission references')
+    observation = False
+    for key in owners:
+        _require(_integer(key) and key in available, 'invalid or reused omitted frame')
+        available.remove(key)
+        node = nodes[key]
+        if node['event_sequence'] is None:
+            target = body['targets'][node['target_index']]
+            _require(node['target_uid'] is not None and node['target_uid'] == target['target_uid'],
+                     'omitted observation changed target')
+            observation = True
+    return ComponentLoss(count, tuple(owners), observation)
 
 
 def _detached_finish(check, target, remaining):
@@ -692,7 +733,8 @@ def resource_journal(body):
     def select(rows, fields):
         return [{key: row[key] for key in fields if key in row} for row in rows]
 
-    journal = {k: body[k] for k in ('root_frame_id', 'transfers', 'intervals', 'interruptions', 'write_windows') if k in body}
+    journal = {k: body[k] for k in ('root_frame_id', 'transfers', 'intervals', 'interruptions',
+                                     'write_windows', 'component_omitted', 'omitted_frames') if k in body}
     journal['frames'] = select(body['frames'], ('frame_id', 'parent_frame_id', 'target_index',
                                               'event_sequence', 'target_uid', 'hp_endpoints', 'hp_span'))
     journal['targets'] = select(body['targets'], ('target_instance', 'target_uid', 'verified', 'hp_before',
@@ -737,6 +779,9 @@ def replay_resources(body):
     trace = ResourceTrace(write_windows={}, writes=[], breaks={}, absorption={}, debits={}, recoveries={}, rebases={},
                           unchanged=set(), complete_shields=set(),
                           withheld={i for i, t in enumerate(targets) if not t['verified']})
+    # Reject an invalid publication manifest, but keep it out of physical
+    # movements. The complete stream preflight owns the loss report.
+    component_loss(body, nodes)
     moves = replay_transfers(body, nodes, 0, MAX_SAFE + 1, trace=trace)
     ledger = ShieldLedger()
     seen = set()

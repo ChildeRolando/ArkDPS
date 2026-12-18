@@ -7,8 +7,16 @@ const {applyBlocks}=require('./ledger_resource_flow_fixture');
 const fixed=x=>BigInt(x)*(1n<<32n);
 
 function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=true,output=false,
-              early=false,unit=true,write=true,friendly=false}={}){
+              early=false,unit=true,write=true,friendly=false,keyPrefix}={}){
   const {f,source,explicit,enemy}=harness({main:true,hitEvidence:true,shieldExecute:true});
+  if(['omit_observation','omit_hit','omit_all'].includes(fault)){
+    f.context.dropPart=fault;
+    require('node:vm').runInContext(`
+      const normalCost=atomicComponentBudgetAfter;
+      atomicComponentBudgetAfter=(fact,used,sole)=>
+        dropPart==='omit_all'||('source_status' in fact)===(dropPart==='omit_observation')
+          ?atomicComponentLimit+1:normalCost(fact,used,sole);`,f.context);
+  }
   const npc=enemy('enemy_attacker',803), target=friendly?explicit:enemy('enemy_target',801);
   const parentTarget=outer==='cross'?enemy('enemy_other',802):target;
   const nil=f.ptr(0), who=actor==='npc'?npc:explicit;
@@ -46,7 +54,7 @@ function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=t
   const child=enter(target,mod);
   if(unit){
     const c=call();take.onEnter.call(c,[target,mod,nil]);
-    if(layers.length)applyBlocks(f,{source:who,explicit:source,target,mod,incoming,layers,type});
+    if(layers.length)applyBlocks(f,{source:who,explicit:source,target,mod,incoming,layers,type,keyPrefix});
     if(fault==='unit')f.write(mod,source);
     take.onLeave.call(c);
     if(fault==='unit')f.write(mod,who);

@@ -20,7 +20,7 @@ if __name__ == '__main__' and not __package__:
 
 from atomic_components import UnappliedModifier
 from atomic_resources import replay_resources, resource_journal
-from atomic_hp import atomic_settlement_resolutions
+from atomic_hp import preflight_settlements
 from boss_catalog import valid_rank_catalog
 
 
@@ -151,6 +151,7 @@ class LedgerAudit:
         self.unassigned_shields = Counter(complete_frames=0, complete_amount=0,
                                           lower_bound_frames=0, lower_bound_amount=0, targets=0)
         self.shield_examples = []
+        self.loss_examples = []
         self.zero_resource = Counter()
         self.rank_bound = False
         self.rank_catalog = None
@@ -174,7 +175,8 @@ class LedgerAudit:
                         for i, e in enumerate(events, self.cursor + 1)), 'noncontiguous release')
         require(not batch.get('error') and batch.get('atomic_hp_pending_frames') == 0
                 and batch.get('transactions_open') == 0, 'unclosed release')
-        hp, parts = atomic_settlement_resolutions(events, 8, 8, baseline_sequence=self.cursor)
+        decisions = preflight_settlements(events, 8, 8, baseline_sequence=self.cursor)
+        hp, parts = decisions.hp, decisions.components
         originals = {e['sequence']: e for e in events if e['kind'] == 'damage_settlement'}
         require(hp.keys() == originals.keys(), 'original coverage mismatch')
         annotated = {}
@@ -220,6 +222,15 @@ class LedgerAudit:
             self.total['roots'] += 1
             self.total['targets'] += len(body['targets'])
             self.total['omitted'] += body['component_omitted']
+            loss = decisions.losses.get(event['sequence'])
+            if loss is not None:
+                self.issues['omitted_component_frames'] += loss.count
+                if loss.may_hide_observation:
+                    self.total['roots_with_possible_observation_loss'] += 1
+                if len(self.loss_examples) < 32:
+                    self.loss_examples.append(dict(commit=event['sequence'], count=loss.count,
+                                                   frames=list(loss.owners[:32]) if loss.owners else None,
+                                                   may_hide_observation=loss.may_hide_observation))
             self.total['windows'] += len(body['intervals'])
             if not body['complete']:
                 self.issues['incomplete_roots'] += 1
@@ -495,6 +506,8 @@ class LedgerAudit:
         outside = {'observed_debits': dict(self.debits, examples=self.debit_examples)}
         if self.unassigned_shields['targets']:
             outside['unassigned_shields'] = dict(self.unassigned_shields, examples=self.shield_examples)
+        if self.loss_examples:
+            outside['component_loss_examples'] = self.loss_examples
         if self.coverage.get('non_enemy_calls'):
             queued = self.coverage['non_enemy_samples']
             outside['non_enemy'] = dict(samples=self.non_enemy, undelivered=queued - len(self.non_enemy),

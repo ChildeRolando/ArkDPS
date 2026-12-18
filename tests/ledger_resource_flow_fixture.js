@@ -133,7 +133,7 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, p
   const ack=f.context.rpc.exports.ackEvents(mark.sequence);
   return {events,mark,batch,ack,replay,observations};
 }
-function applyBlocks(f, {source,explicit,target,mod,incoming,layers,fault,type=1}) {
+function applyBlocks(f, {source,explicit,target,mod,incoming,layers,fault,type=1,keyPrefix='flow'}) {
   const call = () => ({threadId:1});
   const buffTake = f.callback('OnTakeDamage', f.buffClass);
   const block = f.callback('Execute', f.blockDamage), assign = f.callback('_AssignDynamicVar', f.blockDamage);
@@ -152,7 +152,7 @@ function applyBlocks(f, {source,explicit,target,mod,incoming,layers,fault,type=1
     assert(oracle.final);
     const buff=f.alloc(),bb=f.alloc(),slots=f.alloc(),node=f.alloc(),snapshot=f.alloc();
     f.write(buff,f.buffClass); f.write(buff.add(0x18),source.isNull()?explicit:source); f.write(buff.add(0xb8),bb);
-    f.write(buff.add(0x208),f.text('flow'+i)); f.write(buff.add(0x218),700+i); f.write(buff.add(0x27c),1);
+    f.write(buff.add(0x208),f.text(keyPrefix+i)); f.write(buff.add(0x218),700+i); f.write(buff.add(0x27c),1);
     f.write(bb.add(0x18),1); f.write(bb.add(0x10),slots); f.write(slots.add(0x20),f.text('dynamic'));
     f.write(slots.add(0x28),resource);
     f.write(node,f.blockDamage); f.write(node.add(0x18),1); f.write(node.add(0x19),0); f.write(node.add(0x1a),0);

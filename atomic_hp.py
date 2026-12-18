@@ -8,7 +8,8 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 import re
 
-from atomic_resources import _detached_finish, MAX_FRAMES, MAX_SAFE, MAX_TARGETS, _integer, _number, _require
+from atomic_resources import (_detached_finish, MAX_FRAMES, MAX_SAFE, MAX_TARGETS,
+                              _integer, _number, _require, component_loss)
 
 MAX_EVENTS = 100000
 MAX_ROOTS = 8
@@ -27,6 +28,7 @@ class ResourceGap:
     sequence: int
     hp: bool
     shield: bool
+    missing_observation: bool = False
 
 
 @dataclass
@@ -35,6 +37,7 @@ class SettlementBatch:
     hp: dict = field(default_factory=dict)
     components: dict = field(default_factory=dict)
     gaps: dict = field(default_factory=dict)
+    losses: dict = field(default_factory=dict)
 
     def decision(self, event):
         table = self.gaps if event['kind'] == COMMIT else self.components
@@ -374,6 +377,8 @@ def _commit(record, pending, batch, version, observed_events, target_observation
         fields.update(('components', 'component_omitted'))
     if version == 8:
         fields.add('transfers')
+        if isinstance(body, dict) and 'omitted_frames' in body:
+            fields.add('omitted_frames')
         if isinstance(body, dict) and 'interruptions' in body:
             fields.add('interruptions')
             if 'write_windows' in body:
@@ -387,7 +392,10 @@ def _commit(record, pending, batch, version, observed_events, target_observation
              and body.keys() == fields and type(body['version']) is int and body['version'] == version
              and _integer(body['root_frame_id']) and type(body['complete']) is bool, 'invalid root receipt')
     root = body['root_frame_id']
-    _require(root in pending or 'observations' in body, 'receipt has no pending original hits')
+    # A resource-only commit may lose all optional payloads. References
+    # must identify real, distinct frames and all targets remain withheld.
+    _require(root in pending or 'observations' in body or 'omitted_frames' in body,
+             'receipt has no pending original hits')
     hits = pending[root][0] if root in pending else {}
     targets, frames = body['targets'], body['frames']
     _require(type(targets) is list and 0 < len(targets) <= MAX_TARGETS
@@ -480,9 +488,13 @@ def _commit(record, pending, batch, version, observed_events, target_observation
         # A lower bound alone is enough to disprove complete allocation.
         hp_gap = movement_evidence.hp_gap or allocation_gap
         shield_gap = any(item['shield_layers'] for item in body.get('observations', ()))
-        if hp_gap or shield_gap:
+        loss = component_loss(body, nodes)
+        if loss is not None:
+            batch.losses[record['sequence']] = loss
+        missing = loss is not None and loss.may_hide_observation
+        if hp_gap or shield_gap or missing:
             seq = record['sequence']
-            batch.gaps[seq] = ResourceGap(seq, hp_gap, shield_gap)
+            batch.gaps[seq] = ResourceGap(seq, hp_gap, shield_gap, missing)
     pending.pop(root, None)
 
 

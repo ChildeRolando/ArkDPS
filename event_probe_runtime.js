@@ -4649,7 +4649,7 @@ function atomicEmitHpCommit(tx,scope,end){
    hp_debit:interval.hp_debit,zero_child_frame_ids:frame.targetIntervalZeroFrames});
  }
  const components=[],intervalOwners=new Set(intervals.map(interval=>interval.frame_id));
- let componentBytes=2,componentOmitted=0;
+ let componentBytes=2,componentOmitted=0,omittedFrames;
  if(atomicShieldTotal&&!complete)for(const frame of tx.frames.values())atomicShieldTotalFail(frame,'capacity','emit');
  if(complete)for(const frame of tx.frames.values()){
   if(!frame.componentFact||!frame.atomicEventBound){
@@ -4695,7 +4695,12 @@ function atomicEmitHpCommit(tx,scope,end){
    if(!fact.nominal&&!fact.shield_layers?.length&&!fact.terminal&&!fact.shield_total&&!fact.hit_accumulator)continue;
   }
   const next=atomicComponentBudgetAfter(fact,componentBytes+(components.length?1:0),tx.frames.size===1);
-  if(next>atomicComponentLimit){componentOmitted++;frame.componentOmitted=true;if(atomicShieldTotal)atomicShieldTotalFail(frame,'capacity','emit');continue;}
+  if(next>atomicComponentLimit){
+   componentOmitted++;frame.componentOmitted=true;
+   if(atomicHitEvidence)(omittedFrames??=[]).push(frame.frameId);
+   if(atomicShieldTotal)atomicShieldTotalFail(frame,'capacity','emit');
+   continue;
+  }
   components.push(fact);componentBytes=next;
   if(atomicHitEvidence)frame.publishedFact=fact;
  }
@@ -4703,17 +4708,23 @@ function atomicEmitHpCommit(tx,scope,end){
   const retained=[];
   for(const observation of observations){
    const next=atomicComponentBudgetAfter(observation,componentBytes+1,false);
-   if(next>atomicComponentLimit){componentOmitted++;continue;}
+   if(next>atomicComponentLimit){
+    componentOmitted++;
+    (omittedFrames??=[]).push(observation.frame_id);
+    continue;
+   }
    retained.push(observation);componentBytes=next;
   }
   observations=retained.length?retained:null;
-  if(!pending.length&&!observations)return;
+  // Capacity can drop optional detail, never the root and its HP journal.
+  // The frame references are negative evidence only, including when no
+  // original was present. One reference per omitted payload at most.
  }
  const receipt=record(null,'atomic_hp_commit',0,end,{method:'atomic_hp_commit',atomic_hp_commit:{
   version:atomicCommitVersion,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals,components,
   ...(atomicHitEvidence?{transfers:tx.transfers}:{}),...(observations?{observations}:{}),
   ...(interruptions?{interruptions}:{}),...(writeWindows?{write_windows:writeWindows}:{}),
-  component_omitted:componentOmitted}});
+  ...(omittedFrames?{omitted_frames:omittedFrames}:{}),component_omitted:componentOmitted}});
  if(!Number.isSafeInteger(receipt?.sequence)){
   // A native retention failure already blocks publication until the worker
   // discards this entire queue generation. Other omissions remain fatal.
