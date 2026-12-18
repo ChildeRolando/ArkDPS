@@ -25,13 +25,14 @@ audit = run_path(str(Path(__file__).resolve().parents[1] / 'tools/audit_ledger_c
 @pytest.fixture(scope='module')
 def records():
     # Same named player, separate target. No extra observations supplied by the test.
-    return node("""
+    cases = node("""
 const {run,tree}=require('./tests/ledger_owner_roles_fixture');
 const cases={};
 for (const [key,options] of Object.entries({
   hp:{}, shield:{move:0,layers:[3,4]}, bound:{move:0,layers:[3,4],fault:'source'},
   both:{move:6,layers:[3,4]}, recovery:{move:-5,type:4,unit:false}, zero:{move:0},
   no_setter:{move:0,write:false,layers:[3,4]}, unknown:{type:71,move:0,layers:[3,4]},
+  no_debit:{move:0,write:false},
 })) cases[key]=run({...options,outer:'cross'});
 cases.single=run({move:0,write:false,layers:[3,4]});
 cases.deduction=run({});
@@ -39,6 +40,12 @@ cases.heal=run({move:-5,type:4,unit:false});
 cases.withheld=tree([0,true,1,10,[1,false,71,[0,true,1,10]],[1,true,1,10]]);
 console.log(JSON.stringify(cases));
 """)
+    conflicting = cases['inconsistent'] = deepcopy(cases['no_debit'])
+    for rows in (conflicting['events'], conflicting['batch']['events']):
+        target = rows[-1]['proof']['atomic_hp_commit']['targets'][1]
+        assert not target['verified'] and target['event_bound_hp_debit'] == 0
+        target['event_bound_hp_debit'] = 17
+    return cases
 
 
 def silent(report, *, clear_target=False):
@@ -81,7 +88,7 @@ def test_silent_summaries_cannot_upgrade_coverage_or_move_money(records, case, h
     assert capture.sample() == result and raw == original
 
 
-@pytest.mark.parametrize('case', ['hp', 'shield', 'bound', 'both', 'single', 'recovery', 'withheld'])
+@pytest.mark.parametrize('case', ['hp', 'shield', 'bound', 'both', 'single', 'recovery', 'withheld', 'inconsistent'])
 def test_scoped_commit_affects_coverage_once_and_never_counts_a_hit(records, case):
     report = silent(records[case])
     events = report['events']
@@ -106,7 +113,7 @@ def test_scoped_commit_affects_coverage_once_and_never_counts_a_hit(records, cas
     assert consume(meter, 1, deepcopy(events), native=native(1), quality=declared) == result
 
 
-@pytest.mark.parametrize('case', ['hp', 'shield', 'bound', 'recovery'])
+@pytest.mark.parametrize('case', ['hp', 'shield', 'bound', 'recovery', 'inconsistent'])
 def test_tail_and_saved_history_agree_with_open_capture(records, case, tmp_path):
     report = silent(records[case])
     saved = terminal_history_roundtrip(report, tmp_path, capability=8)
@@ -217,3 +224,39 @@ def test_counter_conflict_can_withhold_coverage_but_cannot_create_a_debit(record
     after = preflight_settlements(events, 8, 8)
     assert after.hp == before.hp and after.components == before.components
     assert after.gaps == {len(events): ResourceGap(len(events), True, False)}
+
+
+@pytest.mark.parametrize('field', ['attributed_hp_debit', 'event_bound_hp_debit', 'hp_loss'])
+@pytest.mark.parametrize('amount', [None, 17, 0.000001])
+def test_unverified_claim_cannot_close_coverage_or_suppress_another_target(records, field, amount):
+    report = silent(records['no_debit'])
+    events = report['events']
+    body = events[-1]['proof']['atomic_hp_commit']
+    target = body['targets'][1]
+    assert not target['verified'] and target['total_hp_debit'] == 0
+    baseline = preflight_settlements(events, 8, 8)
+    assert not baseline.gaps and baseline.hp == {1: 10}
+    if field == 'hp_loss':
+        body['frames'][1][field] = amount
+    else:
+        target[field] = amount
+    changed = preflight_settlements(events, 8, 8)
+    assert changed.hp == baseline.hp and changed.components == baseline.components
+    assert changed.gaps == {2: ResourceGap(2, True, False)}
+    _, observer, capture, raw = ordinary(report, 'native_pc', capability=8)
+    result = capture.sample()
+    assert observer.acknowledged == len(raw)
+    assert not result['enemy_damage']['complete']
+    lane = result['rows'][ROOT_CID]['settled_damage']
+    assert lane['known_hp_damage'] == 10 and lane['observed_hits'] == 1
+    assert not lane['effective_evidence']['stream_complete']
+    assert result['settlement_unassigned']['hits'] == 0
+
+
+def test_clean_unverified_zero_still_does_not_block_coverage(records):
+    report = silent(records['no_debit'])
+    _, observer, capture, raw = ordinary(report, 'native_pc', capability=8)
+    result = capture.sample()
+    assert observer.acknowledged == len(raw) and result['enemy_damage']['complete']
+    lane = result['rows'][ROOT_CID]['settled_damage']
+    assert lane['known_hp_damage'] == 10 and lane['effective_evidence']['stream_complete']

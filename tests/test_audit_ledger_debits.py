@@ -4,7 +4,7 @@ from runpy import run_path
 
 import pytest
 
-from atomic_hp import atomic_settlement_resolutions
+from atomic_hp import atomic_settlement_resolutions, unverified_debit_conflicts
 from test_atomic_accumulator import ROOT, node
 
 
@@ -101,6 +101,12 @@ def test_cleared_summaries_cannot_hide_a_writer(samples, case):
     ('unattributed_hp_debit', 2, 'unassigned_debit_targets'),
     ('unbound_hp_debit', -1, 'missing_debit_allocation'),
     ('unbound_hp_debit', None, 'missing_debit_allocation'),
+    ('attributed_hp_debit', None, 'owner_debit_mismatch'),
+    ('attributed_hp_debit', 9.999999, 'owner_debit_mismatch'),
+    ('event_bound_hp_debit', 0, 'bound_debit_mismatch'),
+    ('event_bound_hp_debit', 10.000001, 'bound_debit_mismatch'),
+    ('event_bound_hp_debit', -1, 'bound_debit_mismatch'),
+    ('event_bound_hp_debit', None, 'bound_debit_mismatch'),
 ])
 def test_summary_cannot_generate_a_write_or_hide_a_discrepancy(samples, key, value, issue):
     batch = deepcopy(samples['withheld'])
@@ -118,3 +124,47 @@ def test_summary_cannot_generate_a_write_or_hide_a_discrepancy(samples, key, val
     assert report['issues'][issue] == 1
     assert not tool['reconciled'](report)
     assert atomic_settlement_resolutions(batch['events'], 8, 8) == original
+
+
+def test_exchanging_denied_frame_claims_cannot_preserve_an_apparent_reconciliation(samples):
+    batch = deepcopy(samples['withheld'])
+    silence(batch)
+    before = review(batch)
+    body = batch['events'][-1]['proof']['atomic_hp_commit']
+    frames = [f for f in body['frames'] if not body['targets'][f['target_index']]['verified']]
+    assert [f['hp_loss'] for f in frames] == [0, 10]
+    frames[0]['hp_loss'], frames[1]['hp_loss'] = 10, 0
+    changed = review(batch)
+    assert changed['totals'] == before['totals']
+    assert changed['observed_debits']['withheld'] == 10
+    assert changed['issues']['frame_debit_mismatch'] == 1
+    assert not tool['reconciled'](changed)
+
+
+def test_missing_original_limits_what_can_have_been_bound(samples):
+    batch = deepcopy(samples['mixed'])
+    before = review(batch)
+    body = batch['events'][-1]['proof']['atomic_hp_commit']
+    target, = [t for t in body['targets'] if not t['verified']]
+    assert target['attributed_hp_debit'] == 12 and target['event_bound_hp_debit'] == 10
+    assert not before['issues']['bound_debit_mismatch']
+    target.update(event_bound_hp_debit=12, unbound_hp_debit=0)
+    r = review(batch)
+    assert r['totals'] == before['totals']
+    assert r['issues']['bound_debit_mismatch'] == 1
+    assert r['observed_debits']['without_original'] == 2
+
+
+def test_owner_order_is_distinct_from_transfer_order_and_binding_may_be_denied():
+    small = 2.0 ** -32
+    amounts = {2: small, 3: small, 1: 2.0 ** 21}
+    owners = [dict(frame_id=k, event_sequence=k, hp_loss=amounts[k], target_index=0) for k in (1, 2, 3)]
+    owned = 0.0
+    for frame in owners:
+        owned += frame['hp_loss']
+    assert (small + small) + amounts[1] != owned
+    denied = dict(verified=False, attributed_hp_debit=owned, event_bound_hp_debit=owned, unbound_hp_debit=0)
+    body = dict(targets=[denied], frames=owners)
+    assert not unverified_debit_conflicts(body, amounts.__getitem__)
+    denied.update(event_bound_hp_debit=0, unbound_hp_debit=owned)
+    assert not unverified_debit_conflicts(body, amounts.__getitem__)

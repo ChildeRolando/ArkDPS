@@ -309,6 +309,49 @@ def _retirement_reference(check, target, hit, observations, remaining):
     return sequence, remaining
 
 
+@dataclass
+class _ObservedAllocation:
+    owned: float = 0
+    bindable: float = 0
+    changed_frame: bool = False
+
+
+def unverified_debit_conflicts(body, amount_for):
+    """Compare denied C8 declarations to physical debits. Never authorize a payment.
+
+    The producer adds frame amounts in entry order, independently of transfer
+    order. A reference is necessary, but not sufficient, for event binding.
+    An acknowledged binding failure can lower that subset, never increase it.
+    """
+    denied = {i: _ObservedAllocation() for i, target in enumerate(body['targets']) if not target['verified']}
+    if not denied:
+        return {}
+    for frame in body['frames']:
+        seen = denied.get(frame['target_index'])
+        if seen is None:
+            continue
+        value = amount_for(frame['frame_id'])
+        seen.changed_frame |= frame['hp_loss'] != value
+        seen.owned += value
+        if frame['event_sequence'] is not None:
+            seen.bindable += value
+    conflicts = {}
+    for index, seen in denied.items():
+        target = body['targets'][index]
+        reasons = []
+        if seen.changed_frame:
+            reasons.append('frame_debit_mismatch')
+        if target['attributed_hp_debit'] != seen.owned:
+            reasons.append('owner_debit_mismatch')
+        bound = target['event_bound_hp_debit']
+        if (bound is None or not 0 <= bound <= seen.bindable
+                or target['unbound_hp_debit'] == 0 and bound != seen.owned):
+            reasons.append('bound_debit_mismatch')
+        if reasons:
+            conflicts[index] = reasons
+    return conflicts
+
+
 def _resolve_transfers(record, body, nodes, hits, observed_events, observations, fresh_floor, resolutions):
     from atomic_resources import replay_transfers
 
@@ -411,12 +454,13 @@ def _commit(record, pending, batch, version, observed_events, target_observation
     targets, frames = body['targets'], body['frames']
     _require(type(targets) is list and 0 < len(targets) <= MAX_TARGETS
              and type(frames) is list and 0 < len(frames) <= MAX_FRAMES, 'receipt exceeds bounds')
-    allocation_gap = False
+    has_denied = allocation_gap = False
     for target in targets:
         _target(target, body['complete'])
         _require(hits or not target['verified'], 'observation cannot authorize a payment')
         if version == 8 and not target['verified']:
             # Negative evidence only. A reported shortfall is never a write.
+            has_denied = True
             allocation_gap |= target['unattributed_hp_debit'] != 0 or target['unbound_hp_debit'] != 0
     _require(len({t['target_instance'] for t in targets}) == len(targets), 'duplicate target')
     nodes = {}
@@ -501,6 +545,8 @@ def _commit(record, pending, batch, version, observed_events, target_observation
         # A truncated write suffix can balance exactly. It has no authority
         # to close HP coverage, even if the retained prefix is stationary.
         hp_gap = not body['complete'] or movement_evidence.hp_gap or allocation_gap
+        if has_denied and not hp_gap:
+            hp_gap = bool(unverified_debit_conflicts(body, movement_evidence.observed_amount))
         shield_gap = any(item['shield_layers'] for item in body.get('observations', ()))
         loss = component_loss(body, nodes)
         if loss is not None:

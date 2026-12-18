@@ -20,7 +20,7 @@ if __name__ == '__main__' and not __package__:
 
 from atomic_components import UnappliedModifier
 from atomic_resources import replay_resources, resource_journal
-from atomic_hp import preflight_settlements
+from atomic_hp import preflight_settlements, unverified_debit_conflicts
 from boss_catalog import valid_rank_catalog
 from terminal_counters import ROW_FIELDS, archived_terminal_counters
 
@@ -281,7 +281,7 @@ class LedgerAudit:
                 else:
                     self.total['recoveries'] += 1
             require(journal.debits == debits, 'resource replay disagrees with HP writers')
-            self._audit_debits(event['sequence'], body, journal, hp)
+            self._audit_debits(event['sequence'], body, journal, hp, debits)
             self._audit_unassigned_shields(event['sequence'], body, journal)
             for _, cause in journal.breaks.values():
                 if cause.startswith('post_finish_'):
@@ -412,7 +412,7 @@ class LedgerAudit:
                 'invalid non-enemy observation')
         self.non_enemy.append(note)
 
-    def _audit_debits(self, commit, body, journal, hp):
+    def _audit_debits(self, commit, body, journal, hp, debits):
         """Partition actual debits independently of all cumulative diagnostics.
 
         The presence of an original is weaker than authority to pay it. An
@@ -440,6 +440,7 @@ class LedgerAudit:
             amounts[index][part] += loss
             self.debits[part] += loss
             self.debits[part + '_writes'] += 1
+        conflicts = unverified_debit_conflicts(body, debits.__getitem__)
         for index, target in enumerate(body['targets']):
             seen = amounts[index]
             # A target may be outside the payment domain or its evidence
@@ -447,7 +448,7 @@ class LedgerAudit:
             fields = (target['unbound_hp_debit'], target['unattributed_hp_debit'])
             invalid = any(v is None or v < 0 for v in fields)
             reported = None if invalid else sum(fields)
-            faults = []
+            faults = conflicts.get(index, [])
             if target['total_hp_debit'] != seen['total']:
                 faults.append('target_debit_mismatch')
             if invalid:
