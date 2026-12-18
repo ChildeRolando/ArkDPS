@@ -462,18 +462,23 @@ def _replay_terminal_ack(sessions, decision, delivered):
     sessions.terminal_acknowledged(decision['confirmed'])
 
 
-def replay_product(lines):
-    """Verify the GUI/CLI journal, including event drains, publications and handoffs."""
-    reader = DesktopAuditReader()
-    sessions = None
-    pending = []
-    samples = archives = 0
-    delivered = set()
-    finished = False
-    failures = 0
-    seen_feeds = set()
-    for line in lines:
-        record = reader.restore(json.loads(line))
+class ProductReplay:
+    """One offline lifecycle consumer, shared by product replay and ledger audits."""
+
+    def __init__(self):
+        self.reader = DesktopAuditReader()
+        self.sessions = None
+        self.pending = []
+        self.samples = self.archives = 0
+        self.delivered = set()
+        self.finished = False
+        self.failures = 0
+        self.seen_feeds = set()
+
+    def ingest(self, record):
+        """Return the computed archive only after its recorded handoff agrees."""
+        record = self.reader.restore(record)
+        sessions = self.sessions
         kind, data = record['kind'], record['data']
         if ((kind == 'log_header' and data.get('debug_mode') is False)
                 or (kind == 'debug_mode' and data.get('enabled') is False)):
@@ -481,34 +486,34 @@ def replay_product(lines):
         if kind == 'lifecycle_header':
             if sessions is not None:
                 raise ValueError('duplicate lifecycle header')
-            sessions = BattleSessions(data['feed'])
-            seen_feeds.add(sessions.feed_id)
+            self.sessions = BattleSessions(data['feed'])
+            self.seen_feeds.add(self.sessions.feed_id)
         elif kind == 'event_capture_segment':
-            if finished or failures:
+            if self.finished or self.failures:
                 raise ValueError('capture segment outside a valid lifecycle journal')
-            sessions = _replay_capture_segment(sessions, data, seen_feeds)
+            self.sessions = _replay_capture_segment(sessions, data, self.seen_feeds)
         elif kind == 'terminal_ack_decision':
-            if failures or finished:
+            if self.failures or self.finished:
                 raise ValueError('terminal ACK outside an accepted lifecycle')
-            _replay_terminal_ack(sessions, data, delivered)
+            _replay_terminal_ack(sessions, data, self.delivered)
         elif kind == 'lifecycle_observation':
-            if sessions is None or finished:
+            if sessions is None or self.finished:
                 raise ValueError('observation outside lifecycle journal')
             observation = observation_from_json(data)
             try:
                 sessions.consume(observation)
             except MappingUnavailable:
-                continue
+                return
             except (AdapterError, ValueError):
                 # The following recorded gap must close the failed read. It
                 # cannot publish a value or silently erase an archive signal.
-                failures += 1
-                continue
+                self.failures += 1
+                return
             if observation.kind == 'gap':
-                failures = 0
+                self.failures = 0
                 if observation.reason == 'capture_stopped':
                     sessions.connection = 'disconnected'
-            samples += int(observation.kind == 'sample')
+            self.samples += int(observation.kind == 'sample')
         elif kind == 'archive_ready':
             # Live ownership lasts through terminal confirmation or retry.
             # A journal can record the decision after the last observation.
@@ -517,23 +522,35 @@ def replay_product(lines):
                 if (sessions.battle_id != data.get('battle_id')
                         and sessions.metadata.get('terminal_ack_status') == 'pending'):
                     hold = (sessions.battle_id, sessions.metadata['event_source_final_watermark'])
-                pending.extend(sessions.pop_archives(pending_terminal=hold))
-            if not pending or not same_archive(pending.pop(0), data):
+                self.pending.extend(sessions.pop_archives(pending_terminal=hold))
+            if not self.pending or not same_archive(self.pending[0], data):
                 raise ValueError('archive differs from replayed lifecycle/events')
-            delivered.add(data['battle_id'])
-            archives += 1
+            self.delivered.add(data['battle_id'])
+            self.archives += 1
+            return self.pending.pop(0)
         elif kind == 'published':
-            if sessions is None or failures or not _same_statistics(sessions.adapter.result(), data['statistics']):
+            if sessions is None or self.failures or not _same_statistics(sessions.adapter.result(), data['statistics']):
                 raise ValueError('published statistics differ from replay')
             if data['session'] != sessions.battle_id:
                 raise ValueError('published battle ID differs from lifecycle')
         elif kind == 'lifecycle_summary':
             if sessions is None or not _same_lifecycle_state(sessions.live(), data):
                 raise ValueError('summary differs from replay')
-            finished = True
-    if sessions is None or pending or sessions.pop_archives() or not finished or failures:
-        raise ValueError('missing lifecycle header, summary or archive handoff')
-    return dict(samples=samples, archives=archives, last_state=sessions.live())
+            self.finished = True
+
+    def finish(self):
+        if (self.sessions is None or self.pending or self.sessions.pop_archives()
+                or not self.finished or self.failures):
+            raise ValueError('missing lifecycle header, summary or archive handoff')
+        return dict(samples=self.samples, archives=self.archives, last_state=self.sessions.live())
+
+
+def replay_product(lines):
+    """Verify the GUI/CLI journal, including event drains, publications and handoffs."""
+    replay = ProductReplay()
+    for line in lines:
+        replay.ingest(json.loads(line))
+    return replay.finish()
 
 
 def main():

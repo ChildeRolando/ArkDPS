@@ -560,7 +560,69 @@ def differences(assigned, raw):
             if not isclose(assigned.get(key, 0), raw.get(key, 0), rel_tol=1e-12, abs_tol=1e-8)}
 
 
-def compare_history(audit, data):
+def _archive_signatures(archive):
+    """Only fields sent to history. Storage timestamps and policy metadata are not replay inputs."""
+    def fingerprint(value):
+        encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+        return sha256(encoded.encode('utf-8')).hexdigest()
+
+    names = ('battle_id', 'generation', 'reason', 'metadata', 'statistics', 'last_sample',
+             'event_status', 'event_error', 'snapshot_intervals')
+    fields = {k: fingerprint(archive[k]) for k in names if k in archive}
+    owners = {k: fingerprint(row) for k, row in archive['statistics']['rows'].items()}
+    return fields, owners
+
+
+class HistoryReplay:
+    """Verify payment routing by replay, never by assuming direct source == final owner."""
+
+    def __init__(self):
+        from capture_battles import ProductReplay
+
+        self.product = ProductReplay()
+        self.signatures = {}
+        self.issue = None
+        self.closed = False
+
+    def ingest(self, record, part, line):
+        if self.issue:
+            return
+        try:
+            actual = self.product.ingest(record)
+            if actual is not None:
+                key = actual['battle_id']
+                require(key not in self.signatures, 'replayed battle ID reused')
+                self.signatures[key] = _archive_signatures(actual)
+        except (KeyError, TypeError, ValueError, OverflowError, AttributeError) as error:
+            # Keep the independent ledger and delivery results available even
+            # when the product evidence cannot establish a historical owner.
+            self.issue = f'{part}:{line}: {error}'
+
+    def finish(self, expected):
+        if self.issue:
+            return
+        try:
+            result = self.product.finish()
+            require(result['archives'] == len(self.signatures) == expected, 'replay archive count differs')
+            self.closed = True
+        except (KeyError, TypeError, ValueError, OverflowError, AttributeError) as error:
+            self.issue = str(error)
+
+    def compare(self, saved):
+        if self.issue or not self.closed:
+            return dict(verified=False, issue=self.issue or 'incomplete lifecycle replay')
+        key = saved['battle_id']
+        if key not in self.signatures:
+            return dict(verified=False, issue='history has no replayed handoff')
+        fields, owners = self.signatures[key]
+        observed, rows = _archive_signatures(saved)
+        changed = sorted(k for k in fields.keys() | observed.keys() if fields.get(k) != observed.get(k))
+        moved = sorted(k for k in owners.keys() | rows.keys() if owners.get(k) != rows.get(k))
+        return dict(verified=not changed and not moved, changed_fields=changed, changed_owners=moved,
+                    replayed_owners=len(owners), replayed_statistics_sha256=fields['statistics'])
+
+
+def compare_history(audit, data, *, replay=None):
     from battle_history import BattleRecord
 
     stats = BattleRecord.from_dict(data).statistics
@@ -609,6 +671,8 @@ def compare_history(audit, data):
                   assigned_minus_original=differences(totals, audit.total), assigned_by_owner=assigned,
                   owner_minus_direct_source=transfers, incomplete_by_owner=incomplete,
                   unassigned=stats.get('settlement_unassigned'), native_counters=None)
+    if replay is not None:
+        result['archive_replay'] = replay.compare(data)
     try:
         counters = archived_terminal_counters(data.get('last_sample'), metadata,
                                               publication=audit.counter_publication)
@@ -721,7 +785,7 @@ class BattleSeries:
             row = dict(row, events=dict(window, drain=dict(drain, after=start, events=prefix)))
         return audit, row
 
-    def report(self, receipts, directory):
+    def report(self, receipts, directory, *, replay=None):
         delivery = receipts.report()
         require(self.scopes and list(self.scopes) == list(receipts.generations)
                 and delivery['status'] == 'observed_prefix_confirmed', 'incomplete series delivery')
@@ -742,7 +806,7 @@ class BattleSeries:
                     'missing or mismatched terminal receipt')
             require(audit.identity and all(v is not None for v in audit.identity.values()), 'missing capture identity')
             record, digest = archives[g]
-            history = compare_history(audit, record)
+            history = compare_history(audit, record, replay=replay)
             report = audit.report()
             report.update(generation=g, after=self.after[g], retained_opening_events=self.opening_events[g],
                           history=dict(history, sha256=digest), zero_resource=audit.zero_resource)
@@ -755,6 +819,7 @@ class BattleSeries:
 def audit_capture(files, history=None, *, expected_head=None, history_dir=None):
     require(history is None or history_dir is None, 'select a single record or a directory')
     series = BattleSeries() if history_dir is not None else None
+    replay = HistoryReplay() if history is not None or history_dir is not None else None
     delivery_tools = run_path(str(Path(__file__).with_name('audit_event_receipts.py')))
     audit, receipts, sources = LedgerAudit(), delivery_tools['EventReceipts'](), {}
     run = None
@@ -767,6 +832,10 @@ def audit_capture(files, history=None, *, expected_head=None, history_dir=None):
                 digest.update(raw)
                 row = json.loads(raw)
                 kind, data = row['kind'], row['data']
+                if replay is not None:
+                    # Feed the original observation, before a retained opening
+                    # is projected into an ordinary batch for the resource audit.
+                    replay.ingest(row, path.name, line)
                 if line == 1:
                     require(kind == 'log_header' and data.get('source') == 'desktop_capture', 'missing log header')
                     head = data['build']['head']
@@ -813,8 +882,10 @@ def audit_capture(files, history=None, *, expected_head=None, history_dir=None):
                     require(audit.cursor == window['sequence'], 'missing drain')
         require(path.stat().st_size > 0, 'empty part')
         sources[path.name] = digest.hexdigest()
+    if replay is not None:
+        replay.finish(len(series.scopes) if history_dir is not None else 1)
     if history_dir is not None:
-        result = series.report(receipts, history_dir)
+        result = series.report(receipts, history_dir, replay=replay)
         return dict(result, desktop_run_id=run[0], head=run[1], sources=sources)
     result = audit.report()
     delivery = receipts.report()
@@ -822,18 +893,26 @@ def audit_capture(files, history=None, *, expected_head=None, history_dir=None):
     result.update(desktop_run_id=run[0], head=run[1], sources=sources, delivery=delivery, history=None)
     if history is not None:
         raw = history.read_bytes()
-        result['history'] = compare_history(audit, json.loads(raw))
+        result['history'] = compare_history(audit, json.loads(raw), replay=replay)
         result['history']['sha256'] = sha256(raw).hexdigest()
     return result
 
 
-def reconciled(report):
+def totals_reconciled(report):
+    """Aggregate and diagnostic checks alone cannot establish who received a payment."""
     history = report['history']
     return bool(report['totals']['hits'] and not report['diagnostic_totals']['orphan_targets']
                 and not report['issues'] and (not history or (
                     history['final_ack'] and not history.get('native_counter_issue')
                     and not history['assigned_minus_original']
                     and not (history['unassigned'] or {}).get('hits'))))
+
+
+def reconciled(report):
+    """A supplied history also needs a closed, matching product replay."""
+    history = report['history']
+    return totals_reconciled(report) and (
+        history is None or (history.get('archive_replay') or {}).get('verified') is True)
 
 
 def main():

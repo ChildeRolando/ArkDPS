@@ -247,9 +247,10 @@ def test_archive_matching_requires_the_same_feed_scope_and_confirmed_terminal(re
         series.report(receipts, tmp_path)
     receipts.ingest('terminal_ack_decision', dict(decision, confirmed=True), 4)
     battle, = series.report(receipts, tmp_path)['battles']
-    assert tool['reconciled'](battle) and not battle['zero_resource']
+    assert tool['totals_reconciled'](battle) and not battle['zero_resource']
+    assert not tool['reconciled'](battle)  # Receipts alone cannot prove the archive routing.
     assert battle['history']['sha256'] == sha256(saved).hexdigest()
-    assert not tool['reconciled'](dict(battle, history=dict(battle['history'], unassigned={'hits': 1})))
+    assert not tool['totals_reconciled'](dict(battle, history=dict(battle['history'], unassigned={'hits': 1})))
     with pytest.raises(ValueError, match='missing series history'):
         series.report(receipts, tmp_path / 'empty')
     path.write_text(json.dumps(dict(record, battle_id='different:1')), encoding='utf-8')

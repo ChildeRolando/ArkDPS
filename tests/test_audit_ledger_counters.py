@@ -102,7 +102,10 @@ def test_malformed_terminal_claim_only_withdraws_counter_comparison(evidence, de
     assert {k:v for k,v in compared.items() if k != 'native_counter_issue'} == dict(baseline, native_counters=None)
     assert compared['assigned']['hp'] == 25 and compared['final_ack']
     result = dict(totals={'hits':1}, diagnostic_totals={'orphan_targets':0}, issues={})
-    assert api['reconciled'](dict(result, history=baseline))
+    assert api['totals_reconciled'](dict(result, history=baseline))
+    assert not api['totals_reconciled'](dict(result, history=compared))
+    # The two counter packets alone provide no product replay.
+    assert not api['reconciled'](dict(result, history=baseline))
     assert not api['reconciled'](dict(result, history=compared))
 
 
