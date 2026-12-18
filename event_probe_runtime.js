@@ -2735,7 +2735,9 @@ function resetDamageSettlementScope(){
  if(atomicHitEvidence)hitReferenceSamples=newHitReferenceSamples();
  // Atomic root transactions are keyed by the settlement scope; a new round
  // must not inherit an open ledger from the previous one.
- if(atomicHpMain&&atomicHpPendingFrames>0)fatal='atomic HP scope reset before root commit';
+ if(atomicHpMain&&(atomicHpPendingFrames>0||atomicHitEvidence&&
+    Array.from(atomicTransactions.values()).some(atomicRootNeedsReceipt)))
+  fatal??='atomic HP scope reset before root commit';
  atomicTransactions.clear();
  // A new battle begins here. Ambiguous source ids named by the previous battle
  // are not evidence about this one, whose ids are renumbered from scratch.
@@ -3263,7 +3265,7 @@ function atomicReclaimStaleTransaction(when,thread){
  const started=tx.enteredAt;
  if(!Number.isFinite(started)||!Number.isFinite(when?.game_time))return;
  if(when.game_time-started<=ATOMIC_TX_STALE_SECONDS)return;
- if(atomicHpMain&&Array.from(tx.frames.values()).some(frame=>frame.atomicHpEvent))
+ if(atomicHpMain&&atomicRootNeedsReceipt(tx))
   fatal='atomic HP root did not close';
  atomicLedgerOverflowed++;
  atomicTransactions.delete(atomicTxKey(when,thread));
@@ -4570,6 +4572,24 @@ function atomicComponentBudgetAfter(fact,used,soleFrame){
  if(soleFrame&&upper<=atomicComponentLimit)return upper;
  return used+atomicComponentUtf8Bytes(encoded);
 }
+// A physical write can require a root receipt before a payable original
+// exists. Use the same evidence for emission and for abandoned transactions.
+function atomicResourceObservation(tx,frame){
+ if(frame.atomicHpEvent||!ledgerResourceTarget(frame.scope))return null;
+ const ledger=atomicFindTarget(tx,frame.targetId);
+ if(!ledger?.consistentUid||!ledger.uid||ledger.uid!==String(frame.uid)||ledger.outsideEnemyDomain)return null;
+ const layers=atomicShieldComponentFacts(frame);
+ const accumulator=!frame.shieldComponentIssue&&!frame.shieldCopyPending&&
+  (layers?.length??0)===frame.scope.hitReference?.assignments?frame.observedAccumulator??null:null;
+ if(!frame.hasResourceWrite&&!layers?.length&&!accumulator)return null;
+ return {frame_id:frame.frameId,source_status:ledgerSourceStatus(frame.scope),
+  shield_layers:layers,hit_accumulator:accumulator};
+}
+function atomicRootNeedsReceipt(tx){
+ for(const frame of tx.frames.values())
+  if(frame.atomicHpEvent||atomicResourceObservation(tx,frame))return true;
+ return false;
+}
 function atomicEmitHpCommit(tx,scope,end){
  if(!atomicHpMain)return;
  const pending=Array.from(tx.frames.values()).filter(frame=>frame.atomicHpEvent);
@@ -4578,21 +4598,21 @@ function atomicEmitHpCommit(tx,scope,end){
  let observations;
  if(atomicHitEvidence&&pending.length!==tx.frames.size){
   for(const frame of tx.frames.values()){
-   if(frame.atomicHpEvent||frame.scope.settlementDomainEntry?.kind!=='potential')continue;
-   const ledger=atomicFindTarget(tx,frame.targetId);
-   if(!ledger?.consistentUid||!ledger.uid||ledger.uid!==String(frame.uid)||ledger.outsideEnemyDomain)continue;
-   const layers=atomicShieldComponentFacts(frame);
-   const accumulator=!frame.shieldComponentIssue&&!frame.shieldCopyPending&&
-    (layers?.length??0)===frame.scope.hitReference?.assignments?frame.observedAccumulator??null:null;
-   if(!frame.hasResourceWrite&&!layers?.length&&!accumulator)continue;
-   (observations??=[]).push({frame_id:frame.frameId,source_status:ledgerSourceStatus(frame.scope),
-    shield_layers:layers,hit_accumulator:accumulator});
+   const observation=atomicResourceObservation(tx,frame);
+   if(observation)(observations??=[]).push(observation);
   }
  }
- if(!pending.length&&(!observations||!end||!sameMitigationTime(scope.when,end))){if(atomicShieldTotal)for(const frame of tx.frames.values())atomicShieldTotalFail(frame,'unbound_original','emit');return;}
- if(!end||!sameMitigationTime(scope.when,end)||pending.some(frame=>
+ if(!pending.length&&!observations){
+  if(atomicShieldTotal)for(const frame of tx.frames.values())atomicShieldTotalFail(frame,'unbound_original','emit');
+  return;
+ }
+ if(!end||!sameMitigationTime(scope.when,end)||
+    atomicHitEvidence&&!matchesOpeningAutoChessScope(scope,end)||pending.some(frame=>
     frame.atomicHpEvent.frame!==end.frame||frame.atomicHpEvent.game_time!==end.game_time||
-    !sameNativeEventScope(frame.atomicHpEvent,end))){
+    !sameNativeEventScope(frame.atomicHpEvent,end))||observations?.some(item=>{
+     const owner=tx.frames.get(item.frame_id).scope;
+     return !sameMitigationTime(owner.when,end)||!matchesOpeningAutoChessScope(owner,end);
+    })){
   if(atomicShieldTotal)for(const frame of tx.frames.values())atomicShieldTotalFail(frame,'clock_changed','emit');
   fatal='atomic HP root crossed its clock or scope';return;
  }
@@ -7759,6 +7779,9 @@ function __arkdpsResetCaptureQueue(){
  // removes their uncommitted hits without ACK. No ordinary scope change or
  // pause may clear this count while pending hits are still retained.
  atomicHpPendingFrames=0;
+ // This explicit discard is also the only non-commit release of a
+ // resource-only transaction. A regular scope reset must still detect it.
+ atomicTransactions.clear();
  resetCaptureContexts('native_queue_reset');
  active=0;captureCallbacks=0;activeHooks.clear();
  queueRecoveryPending=false;
