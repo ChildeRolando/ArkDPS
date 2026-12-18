@@ -6,7 +6,7 @@ const {installOwnedShield}=require('./event_probe_atomic_shield_layers_fixture')
 const {applyBlocks}=require('./ledger_resource_flow_fixture');
 const fixed=x=>BigInt(x)*(1n<<32n);
 
-function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=true,output=false,
+function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=true,output=false,missingOperation,
               early=false,unit=true,write=true,friendly=false,keyPrefix}={}){
   const {f,source,explicit,enemy}=harness({main:true,hitEvidence:true,shieldExecute:true});
   if(['omit_observation','omit_hit','omit_all'].includes(fault)){
@@ -51,7 +51,13 @@ function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=t
   if(fault==='interpreter'){
     f.context.captureSettlementAnchor=()=>{throw new Error('unavailable interpretation');};
   }
+  // Omit one field only on the requested edge. The target, owner and HP
+  // callbacks remain readable in both direct and held-record executions.
+  const operationField=missingOperation&&mod.add(missingOperation.field==='type'?0x68:0x60);
+  const unreadable=owned?undefined:{valueOf(){throw Error('unavailable operation');}};
+  if(missingOperation?.entry)f.write(operationField,unreadable);
   const child=enter(target,mod);
+  if(missingOperation?.entry)f.write(operationField,missingOperation.field==='type'?type:0);
   if(unit){
     const c=call();take.onEnter.call(c,[target,mod,nil]);
     if(layers.length)applyBlocks(f,{source:who,explicit:source,target,mod,incoming,layers,type,keyPrefix});
@@ -68,6 +74,7 @@ function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=t
   if(fault==='source')f.write(mod,source);
   if(fault==='uid')f.write(target.add(0x18),806);
   if(fault==='balance')f.write(target.add(0x40),fixed(end+1));
+  if(missingOperation?.exit)f.write(operationField,unreadable);
   apply.onLeave.call(child);
   if(parent){
     if(!early)parentWrite();

@@ -386,7 +386,10 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             _require(owner in writers or layers or total is not None, 'empty resource observation')
             resources.observe(target, layers, owner=owner)
             if total is not None:
-                _require(status in ('instance', 'explicit_null'), 'unbound accumulator')
+                # The writer compares the opening and closing modifier before
+                # reporting this accumulator, even without a payable original.
+                _require(node['damage_type'] is not None and status in ('instance', 'explicit_null'),
+                         'unbound accumulator')
                 resources.reconcile(total, layers, movement_evidence.observed_amount(owner),
                                     reported_hp=node['hp_loss'])
     for fact in facts:

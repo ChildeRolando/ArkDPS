@@ -360,6 +360,7 @@ def _resolve_transfers(record, body, nodes, hits, observed_events, observations,
     def bind_window(window, node):
         # Only stream provenance belongs here. The resource journal has no
         # damage classification or original event payloads of its own.
+        _require(node['damage_type'] is not None, 'target window lacks its opening operation')
         if window['version'] == 5:
             _require(node['damage_type'] == 0, 'invalid observation-only window')
         subjects.setdefault(node['target_index'], window['target_cid'])
@@ -490,7 +491,10 @@ def _commit(record, pending, batch, version, observed_events, target_observation
         _require(node['target_uid'] is None or isinstance(node['target_uid'], str)
                  and re.fullmatch(r'[1-9][0-9]{0,9}', node['target_uid'])
                  and int(node['target_uid']) <= 0xffffffff, 'invalid frame target UID')
-        _require(type(node['damage_type']) is int and -(1 << 31) <= node['damage_type'] < (1 << 31),
+        # A C8 writer can own resource transfers without a readable operation.
+        # Missing classification is never an original (including a zero hit).
+        _require(version == 8 and node['event_sequence'] is None and node['damage_type'] is None
+                 or type(node['damage_type']) is int and -(1 << 31) <= node['damage_type'] < (1 << 31),
                  'invalid damage type')
         hp = node['hp_loss']
         _require(hp is None or _number(hp, positive=True), 'invalid frame HP')

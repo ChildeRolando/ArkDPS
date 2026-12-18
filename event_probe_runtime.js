@@ -2814,14 +2814,22 @@ function readSettlementDomain(target,modifier,when){
  const point={kind:'unknown',target,modifier,when};
  try{
   const raw=typeof __arkdpsOwnedModifierFacts==='function'?__arkdpsOwnedModifierFacts(modifier,null,target):null;
-  point.type=raw?raw.type:modifier.add(0x68).readS32();point.targetType=raw?raw.targetType:modifier.add(0x60).readS32();
+  // The operation needs both fields. C8 can still identify a target when
+  // this pair is unreadable. A later callback cannot supply the opening.
+  try{
+   point.type=raw?raw.type:modifier.add(0x68).readS32();
+   point.targetType=raw?raw.targetType:modifier.add(0x60).readS32();
+  }catch(e){
+   if(!atomicHitEvidence)return point;
+   point.type=point.targetType=null;
+  }
   if(!target||target.isNull())return point;
   point.id=targetKey(target);point.klass=raw?ptr(raw.targetClass):target.readPointer();
   point.uid=raw?raw.targetUid:target.add(0x18).readU32();
   if(!point.id||point.klass.isNull()||!Number.isInteger(point.uid)||point.uid<0||point.uid>0xffffffff||
      !enemyEntryConfig?.assignable(enemyEntryConfig.bObject,point.klass))return point;
   if(point.id.startsWith('enemy_')||point.id.startsWith('trap_'))point.kind='potential';
-  else if(!enemyEntryConfig.assignable(enemyEntryConfig.enemy,point.klass)){
+  else if(point.type!==null&&!enemyEntryConfig.assignable(enemyEntryConfig.enemy,point.klass)){
    if(point.id.startsWith('token_'))point.kind='unrelated';
    else if(point.id.startsWith('char_')&&settlementCharacterClass&&
            enemyEntryConfig.assignable(settlementCharacterClass,point.klass)){
@@ -2909,7 +2917,7 @@ function observeSettlementDomain(scope,point){
  if(settlementDamageOperation(point)&&point.kind==='potential')scope.settlementDomainPotential=true;
  // Keep unknown/cross-domain history sticky. A proved non-enemy Character
  // may change UID during its own lifecycle without entering the enemy ledger.
- if(point.kind==='unknown'){
+ if(point.kind==='unknown'||point.type===null){
   scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,point);
  }
  else if(entry&&(scope.tokenRetired||!sameSettlementDomain(entry,point))&&!sameNonEnemyCharacterDomain(entry,point)){
@@ -7247,8 +7255,12 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      if(resourceTarget||settlementSource){
       if(!settlementSource)this.resourceOnly=true;
       enterModifier(this);
-      const type=this.mod.add(0x68).readS32();
+      const type=resourceTarget?this.settlementDomainEntry.type:this.mod.add(0x68).readS32();
       try{
+       if(type===null){
+        if(settlementSource)markDamageSettlementUnknown(this.when,'unreadable modifier operation',this);
+        return;
+       }
        if(settlementSource&&probeAdapter.directHealingProof&&type===4&&this.target&&!this.target.isNull())
         this.healingTarget={id:targetKey(this.target),uid:damageTargetUid(this.target)};
        if(enemyDamageReady&&(atomicHitEvidence||[1,2,3,5].includes(type)))this.settlementTargetUid=damageTargetUid(this.target);
@@ -7420,6 +7432,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      return;
     }
     if(this.name==='Entity.ApplyModifier'){
+     if(this.settlementDomainEntry?.type===null)return;
      const targetType=this.mod.add(0x60).readS32(),type=this.mod.add(0x68).readS32();
      const owned=this.source&&own(this.source);
      if([1,2,3,5].includes(type)){
