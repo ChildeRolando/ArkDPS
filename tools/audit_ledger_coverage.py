@@ -24,8 +24,9 @@ from atomic_hp import preflight_settlements
 from boss_catalog import valid_rank_catalog
 from terminal_counters import ROW_FIELDS, archived_terminal_counters
 
-
-
+# The bundled collector also owns a top-level package named tools.
+# Load this offline sibling without claiming that package name.
+ObservationAudit = run_path(str(Path(__file__).with_name('ledger_samples.py')))['ObservationAudit']
 AXES = ('hp', 'shield', 'nominal', 'terminal', 'mitigation')
 IDENTITY = ('native_session', 'native_generation', 'source_build', 'native_stage_id', 'damage_settlement_scope')
 
@@ -138,6 +139,7 @@ class LedgerAudit:
         self.targets = defaultdict(Counter)
         self.gaps = Counter()
         self.sampled = Counter()
+        self.observations = ObservationAudit()
         self.non_enemy = []
         self.retired_writes = []
         self.write_windows = []
@@ -257,7 +259,8 @@ class LedgerAudit:
                 self.issues['incomplete_roots'] += 1
             # Recompute the leaves by owner independently of the reader.
             debits = Counter()
-            for owner, kind, before, after, reference in body['transfers']:
+            positions = {}
+            for pos, (owner, kind, before, after, reference) in enumerate(body['transfers']):
                 self.total['writes'] += 1
                 if owner is not None and kind == 'finish' and type(reference) is dict:
                     self.total['retirement_writers'] += 1
@@ -267,6 +270,7 @@ class LedgerAudit:
                 elif after < before:
                     if owner is not None:
                         debits[owner] += before - after
+                        positions.setdefault(owner, [pos, pos])[1] = pos
                 elif after == before:
                     self.total['unchanged'] += 1
                 else:
@@ -324,7 +328,7 @@ class LedgerAudit:
                 known = loss is not None, complete, nominal is not None, terminal is not None, pair is not None
                 gaps = {k for k, ok in zip(AXES, known) if not ok}
                 self.gaps.update(gaps)
-                annotated[seq] = (event['sequence'], owner, gaps)
+                annotated[seq] = (event['sequence'], owner, gaps), fact, positions.get(owner, (None, None))
                 if gaps and len(self.examples) < 32:
                     self.examples.append(dict(sequence=seq, commit=event['sequence'], target=hit['target_uid'],
                                               source=hit.get('source'), missing=sorted(gaps)))
@@ -336,9 +340,15 @@ class LedgerAudit:
                 continue
             seq = note['event_sequence']
             sample = note.get('gaps') or {}
-            require(note['version'] == 2 and seq in annotated
-                    and annotated.pop(seq) == (note['commit_sequence'], note['frame_id'], set(sample))
+            require(type(note['version']) is int and note['version'] == 2 and type(seq) is int and seq in annotated
+                    and type(note['commit_sequence']) is int and type(note['frame_id']) is int
+                    and type(sample) is dict and all(type(v) is str and v for v in sample.values())
                     and note['target_uid'] == originals[seq]['target_uid'], 'unbound or conflicting observation')
+            binding, fact, indices = annotated.pop(seq)
+            require(binding == (note['commit_sequence'], note['frame_id'], set(sample)),
+                    'unbound or conflicting observation')
+            if not self.observations.add(originals[seq], fact, note, indices):
+                self.issues['sample_conflicts'] += 1
             if 'retired_write' in note:
                 body = events[note['commit_sequence'] - self.cursor - 1]['proof']['atomic_hp_commit']
                 self._retired_write(note, body, hp[seq], first_writes)
@@ -527,11 +537,13 @@ class LedgerAudit:
             if batch.get(key):
                 self.issues[key] = max(self.issues[key], int(batch[key]))
 
-    def report(self):
+    def report(self, *, include_observations=False):
         require(self.coverage is not None, 'missing ledger coverage')
         if not self.total['hits'] and not self.total['unapplied']:
             self.issues['no_original_hits'] = 1
         outside = {'observed_debits': dict(self.debits, examples=self.debit_examples)}
+        if include_observations or self.observations.conflicts:
+            outside['observation_checks'] = self.observations.report(self.coverage['gaps'])
         if self.unassigned_shields['targets']:
             outside['unassigned_shields'] = dict(self.unassigned_shields, examples=self.shield_examples)
         if self.loss_examples:
@@ -815,7 +827,7 @@ class BattleSeries:
             require(audit.identity and all(v is not None for v in audit.identity.values()), 'missing capture identity')
             record, digest = archives[g]
             history = compare_history(audit, record, replay=replay)
-            report = audit.report()
+            report = audit.report(include_observations=True)
             report.update(generation=g, after=self.after[g], retained_opening_events=self.opening_events[g],
                           history=dict(history, sha256=digest), zero_resource=audit.zero_resource)
             results.append(report)
@@ -895,7 +907,7 @@ def audit_capture(files, history=None, *, expected_head=None, history_dir=None):
     if history_dir is not None:
         result = series.report(receipts, history_dir, replay=replay)
         return dict(result, desktop_run_id=run[0], head=run[1], sources=sources)
-    result = audit.report()
+    result = audit.report(include_observations=True)
     delivery = receipts.report()
     require(all(value is not None for value in audit.identity.values()), 'missing capture identity')
     result.update(desktop_run_id=run[0], head=run[1], sources=sources, delivery=delivery, history=None)
