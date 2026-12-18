@@ -224,7 +224,75 @@ def _verify_resource_exit(window, node, target, frame_count, last_write):
              'unbound resource window exit')
 
 
-def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=None, trace=None):
+_WINDOW_TOTALS = ('total_hp_debit', 'total_hp_heal', 'total_maxhp_rebase')
+_WINDOW_KEYS = frozenset(('version', 'frame_id', 'entry_sequence', 'exit_sequence', 'target_cid',
+                          'hp_before', 'hp_after', *_WINDOW_TOTALS))
+_WINDOW_LAYOUTS = {4: _WINDOW_KEYS, 5: _WINDOW_KEYS | {'closing_frame_id'}, 6: _WINDOW_KEYS | {'exit_witness'}}
+
+
+def _target_windows(body, nodes, primary, floor, stop, bind_window):
+    """Index declarations only. The transfer stack proves who can open and close each one."""
+    rows, targets = body['intervals'], body['targets']
+    _require(type(rows) is list and len(rows) <= len(nodes), 'invalid target window bound')
+    if len(targets) == 1:
+        _require(not rows, 'unexpected primary target window')
+        return {}
+    by_owner, groups = {}, {}
+    for row in rows:
+        version = row.get('version') if type(row) is dict else None
+        _require(type(version) is int and version in _WINDOW_LAYOUTS and row.keys() == _WINDOW_LAYOUTS[version]
+                 and _integer(row['frame_id']), 'invalid target window')
+        owner = row['frame_id']
+        _require(owner in nodes and owner not in by_owner, 'invalid target window owner')
+        node = nodes[owner]
+        index = node['target_index']
+        entered, exited = row['entry_sequence'], row['exit_sequence']
+        _require(index != primary and targets[index]['verified']
+                 and _integer(entered, zero=True) and _integer(exited, zero=True)
+                 and floor <= entered <= exited < stop and (version == 6 or entered < exited)
+                 and isinstance(row['target_cid'], str) and 0 < len(row['target_cid']) <= 128,
+                 'target window has no bound owner')
+        if version == 4:
+            _require(node['event_sequence'] == exited, 'target window lacks its original hit')
+        else:
+            _require(node['event_sequence'] is None, 'payable resource window')
+            if version == 5:
+                # The ordered replay also requires this event to be inside the
+                # opening frame, last on return, and used exactly once.
+                key = row['closing_frame_id']
+                _require(_integer(key) and key in nodes and nodes[key]['target_index'] == index
+                         and nodes[key]['event_sequence'] == exited, 'invalid observation-only window')
+        _require(all(_number(row[k], positive=True) for k in ('hp_before', 'hp_after', *_WINDOW_TOTALS[:2]))
+                 and _number(row['total_maxhp_rebase']), 'invalid target window amounts')
+        debit, heal, rebase = (row[k] for k in _WINDOW_TOTALS)
+        _require(abs(row['hp_before'] - row['hp_after'] - (debit - heal - rebase))
+                 <= max(.05, debit * 1e-6), 'target window does not conserve')
+        if bind_window is not None:
+            bind_window(row, node)
+        groups.setdefault(index, []).append(row)
+        by_owner[owner] = row
+
+    for index, target in enumerate(targets):
+        if index == primary or not target['verified']:
+            continue
+        spans = groups.get(index)
+        _require(spans, 'missing verified target windows')
+        # Old archives may list disjoint intervals in a different order.
+        # Keep the original order at equal event cursors. Only the transfer
+        # walk below can verify their write positions and actual returns.
+        spans.sort(key=lambda row: row['entry_sequence'])
+        hp, through = target['hp_before'], floor
+        for row in spans:
+            _require(through <= row['entry_sequence'] and hp == row['hp_before']
+                     and row['target_cid'] == spans[0]['target_cid'], 'discontinuous target windows')
+            hp, through = row['hp_after'], row['exit_sequence']
+        _require(hp == target['hp_after'] and all(
+            abs(sum(item[k] for item in spans) - target[k]) <= max(.05, abs(target[k]) * 1e-6)
+            for k in _WINDOW_TOTALS), 'target windows disagree with ledger')
+    return by_owner
+
+
+def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=None, trace=None, *, bind_window=None):
     """Replay each actual change under the innermost owner for that target.
 
     The frame list is in entry order. Its half-open movement spans must nest,
@@ -259,7 +327,8 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
                 trace.interrupt(index, stop, reason)
     # Closing HP, debits, recoveries and MaxHP net adjustment.
     balances = [[t['hp_before'], 0, 0, 0] for t in targets]
-    windows = {item['frame_id']: item for item in body['intervals']}
+    primary = nodes[body['root_frame_id']]['target_index']
+    windows = _target_windows(body, nodes, primary, fresh_floor, stop_sequence, bind_window)
     openings, active, stack = {}, {}, []
     # Ordinary hits and observations have an event number. An HP writer
     # does not. Track cursor cuts only when a window uses this second clock.
@@ -363,6 +432,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
         node = stack.pop()
         owner, index = node['frame_id'], node['target_index']
         advance(node['hp_span'][1])
+        outer = active[index][0]
         active[index].pop()
         if owner_steps is not None:
             owner_steps[index].append((cursor, active[index][-1] if active[index] else None))
@@ -373,10 +443,16 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             if last_change[index] < node['hp_span'][0]:
                 stationary.add(owner)
             amount = debits[owner].total if owner in debits else 0
+            _require(not amount or node['event_sequence'] is not None, 'positive frame has no original event')
+            if index != primary:
+                openings[outer][1] += amount
             if trace is None or 'hp_loss' in node:
                 _require(node['hp_loss'] == amount, 'reported HP differs from owned writes')
         if owner in windows:
-            window, start, end = windows[owner], openings[owner], balances[index]
+            start, assigned = openings.pop(owner)
+            window, end = windows[owner], balances[index]
+            _require(abs(assigned - window['total_hp_debit']) <= max(.05, window['total_hp_debit'] * 1e-6),
+                     'target window attribution mismatch')
             _require(start[0] == window['hp_before'] and end[0] == window['hp_after']
                      and [end[i] - start[i] for i in range(1, 4)] ==
                      [window['total_hp_debit'], window['total_hp_heal'], window['total_maxhp_rebase']],
@@ -423,11 +499,20 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
                 trace.interrupt(index, cursor, 'identity')
             if endpoints[0] is None or endpoints[0] != balances[index][0]:
                 trace.interrupt(index, cursor, 'opening')
-        active.setdefault(index, []).append(key)
+        chain = active.setdefault(index, [])
+        if index != primary and targets[index]['verified']:
+            # One outer owner for this instance. Intervening frames on other
+            # targets neither open a new window nor release this one.
+            _require((key in windows) == (not chain), 'missing or nested target window')
+            window = windows[chain[0] if chain else key]
+            number = node['event_sequence']
+            _require(number is None or window['entry_sequence'] < number <= window['exit_sequence'],
+                     'hit outside target window')
+        chain.append(key)
         if owner_steps is not None:
             owner_steps.setdefault(index, []).append((cursor, key))
         if key in windows:
-            openings[key] = balances[index].copy()
+            openings[key] = [balances[index].copy(), 0]
             if cuts is not None:
                 cuts.append((len(order), windows[key]['entry_sequence']))
         stack.append(node)
@@ -649,20 +734,12 @@ def replay_resources(body):
                  and _integer(index, zero=True) and index < len(targets) and (seq is None or _integer(seq)),
                  'invalid audit frame')
         nodes[key] = frame
-    windows = body['intervals']
-    _require(type(windows) is list and len(windows) <= len(nodes), 'invalid resource windows')
-    seen = set()
-    for item in windows:
-        key = item['frame_id']
-        _require(_integer(key) and key in nodes and key not in seen and type(item['version']) is int and item['version'] in (4, 5, 6)
-                 and targets[nodes[key]['target_index']]['verified'], 'invalid resource window')
-        seen.add(key)
     trace = ResourceTrace(write_windows={}, writes=[], breaks={}, absorption={}, debits={}, recoveries={}, rebases={},
                           unchanged=set(), complete_shields=set(),
                           withheld={i for i, t in enumerate(targets) if not t['verified']})
     moves = replay_transfers(body, nodes, 0, MAX_SAFE + 1, trace=trace)
     ledger = ShieldLedger()
-    seen.clear()
+    seen = set()
     for group in (body['components'], body.get('observations', [])):
         _require(type(group) is list and len(group) <= len(nodes), 'invalid audit components')
         for item in group:

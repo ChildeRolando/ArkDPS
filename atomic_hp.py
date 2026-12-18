@@ -298,116 +298,6 @@ def _resolve_intervals(record, body, nodes, hits, observed_events, target_observ
         stack.extend((child, True) for child in children_by_parent.get(frame_id, ()))
 
 
-def _verify_target_windows(record, body, nodes, hits, fresh_floor):
-    """Reconcile disjoint ownership windows for targets outside the root.
-
-    Windows never upgrade a rejected frame. They explain the target's closing
-    balance, including transfers by every same-target descendant in a window.
-    """
-    windows, targets = body['intervals'], body['targets']
-    root = body['root_frame_id']
-    primary = nodes[root]['target_index']
-    _require(type(windows) is list and len(windows) <= len(nodes), 'invalid target window bound')
-    if len(targets) == 1:
-        _require(not windows, 'unexpected primary target window')
-        return
-    by_uid = {}
-    for index, target in enumerate(targets):
-        if target['verified']:
-            uid = target['target_uid']
-            _require(uid not in by_uid, 'ambiguous verified target UID')
-            by_uid[uid] = index
-    for index, target in enumerate(targets):
-        _require(by_uid.get(target['target_uid'], index) == index, 'target UID aliases another ledger')
-
-    amounts = ('total_hp_debit', 'total_hp_heal', 'total_maxhp_rebase')
-    fields = {'version', 'frame_id', 'entry_sequence', 'exit_sequence', 'target_cid',
-              'hp_before', 'hp_after', *amounts}
-    layouts = {4: fields, 5: fields | {'closing_frame_id'}, 6: fields | {'exit_witness'}}
-    owners, groups = {}, {}
-    for window in windows:
-        version = window.get('version') if type(window) is dict else None
-        _require(type(version) is int and version in layouts and window.keys() == layouts[version]
-                 and _integer(window['frame_id']), 'invalid target window')
-        owner = window['frame_id']
-        node = nodes.get(owner)
-        _require(node is not None and owner not in owners, 'invalid target window owner')
-        index = node['target_index']
-        entered, exited = window['entry_sequence'], window['exit_sequence']
-        if version == 6:
-            # Resource owner only. Its own return and the last writer are
-            # independently checked during transfer replay, never by a hit.
-            _require(node['event_sequence'] is None and node['hp_loss'] == 0, 'payable resource window')
-        elif version == 5:
-            _require(node['event_sequence'] is None and node['damage_type'] == 0 and node['hp_loss'] == 0
-                     and _integer(window['closing_frame_id']), 'invalid observation-only window')
-        else:
-            _require(node['event_sequence'] == exited, 'target window lacks its original hit')
-        _require(index != primary and targets[index]['verified']
-                 and _integer(entered, zero=True) and _integer(exited, zero=True)
-                 and fresh_floor <= entered <= exited < record['sequence']
-                 and (version == 6 or entered < exited)
-                 and isinstance(window['target_cid'], str) and 0 < len(window['target_cid']) <= 128,
-                 'target window has no bound owner')
-        _require(all(_number(window[k], positive=True) for k in ('hp_before', 'hp_after', *amounts[:2]))
-                 and _number(window['total_maxhp_rebase']), 'invalid target window amounts')
-        debit, heal, rebase = (window[k] for k in amounts)
-        _require(abs(window['hp_before'] - window['hp_after'] - (debit - heal - rebase))
-                 <= max(.05, debit * 1e-6), 'target window does not conserve')
-        groups.setdefault(index, []).append(window)
-        owners[owner] = window
-
-    children, active, owned, witnessed = {}, {}, {}, set()
-    for key, node in nodes.items():
-        children.setdefault(node['parent_frame_id'], []).append(key)
-    stack = [(root, True)]
-    while stack:
-        key, entering = stack.pop()
-        node = nodes[key]
-        index = node['target_index']
-        if not entering:
-            if key in owners:
-                _require(owners[key]['version'] == 6 or key in witnessed, 'target window lacks its own closing witness')
-                del active[index]
-            continue
-        stack.append((key, False))
-        stack.extend((child, True) for child in children.get(key, ()))
-        if index == primary or not targets[index]['verified']:
-            continue
-        if index not in active:
-            _require(key in owners, 'missing target window')
-            active[index] = key
-            owned[key] = 0.0
-        else:
-            _require(key not in owners, 'nested target window')
-        owner = active[index]
-        window = owners[owner]
-        number = node['event_sequence']
-        if number is not None:
-            _require(window['entry_sequence'] < number <= window['exit_sequence']
-                     and hits[number].get('target') == window['target_cid'], 'hit outside target window')
-            if key == window.get('closing_frame_id', owner) and number == window['exit_sequence']:
-                witnessed.add(owner)
-        owned[owner] += node['hp_loss']
-
-    for index, target in enumerate(targets):
-        if index == primary or not target['verified']:
-            continue
-        spans = groups.get(index)
-        _require(spans, 'missing verified target windows')
-        spans.sort(key=lambda item: item['entry_sequence'])
-        hp, through = target['hp_before'], fresh_floor
-        for window in spans:
-            _require(through <= window['entry_sequence'] and hp == window['hp_before']
-                     and window['target_cid'] == spans[0]['target_cid'], 'discontinuous target windows')
-            _require(abs(owned[window['frame_id']] - window['total_hp_debit'])
-                     <= max(.05, window['total_hp_debit'] * 1e-6), 'target window attribution mismatch')
-            hp, through = window['hp_after'], window['exit_sequence']
-        _require(hp == target['hp_after'] and all(
-            abs(sum(item[k] for item in spans) - target[k]) <= max(.05, abs(target[k]) * 1e-6)
-            for k in amounts), 'target windows disagree with ledger')
-
-
 def _retirement_reference(check, target, hit, observations, remaining):
     """Validate the detached observations. Only the finish itself pays."""
     sequence, remaining = _detached_finish(check, target, remaining)
@@ -426,6 +316,14 @@ def _verify_transfers(record, body, nodes, hits, observed_events, observations, 
             cid = hits[node['event_sequence']].get('target')
             _require(isinstance(cid, str) and 0 < len(cid) <= 128 and subjects.setdefault(index, cid) == cid,
                      'target identity changed across owners')
+
+    def bind_window(window, node):
+        # Only stream provenance belongs here. The resource journal has no
+        # damage classification or original event payloads of its own.
+        if window['version'] == 5:
+            _require(node['damage_type'] == 0, 'invalid observation-only window')
+        cid = subjects.get(node['target_index'])
+        _require(cid is None or cid == window['target_cid'], 'hit outside target window')
 
     def bind(reference, node, kind, before, after):
         observed = observed_events.get(reference)
@@ -456,7 +354,8 @@ def _verify_transfers(record, body, nodes, hits, observed_events, observations, 
         return _retirement_reference(reference, target, hits.get(node['event_sequence']),
                                      observations.get(target['target_uid']), remaining)
 
-    return replay_transfers(body, nodes, fresh_floor, record['sequence'], bind, retire)
+    return replay_transfers(body, nodes, fresh_floor, record['sequence'], bind, retire,
+                            bind_window=bind_window)
 
 
 def _commit(record, pending, batch, version, observed_events, target_observations,
@@ -562,7 +461,6 @@ def _commit(record, pending, batch, version, observed_events, target_observation
                      'frame sum does not conserve')
     movement_evidence = None
     if version == 8:
-        _verify_target_windows(record, body, nodes, hits, fresh_floor)
         movement_evidence = _verify_transfers(record, body, nodes, hits, observed_events,
                                               target_observations, fresh_floor)
         _require(used_finishes.isdisjoint(movement_evidence.linked), 'observation reused by another root')
