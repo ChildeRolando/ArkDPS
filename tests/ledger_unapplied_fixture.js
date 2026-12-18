@@ -6,11 +6,12 @@ const {installOwnedShield} = require('./event_probe_atomic_shield_layers_fixture
 const fixed = n => BigInt(Math.round(n * 4294967296));
 const call = () => ({threadId: 1});
 
-function run({value = 0, hp = 60, type = 1, fault = '', owned = true, outputObserver = true,
+function run({study=false, returnCode, value = 0, hp = 60, type = 1, fault = '', owned = true, outputObserver = true,
               mixed = false, nested = false, repeats = 1, takeUnit = false,
               cancelReason = 0, children = 0, debit = 0, friendly = false, grandchild = ''} = {}) {
   const {f, source, explicit, enemy, writeHp} = harness({
     main: true, hitEvidence: true, shieldExecute: fault !== 'missing_observer', outputObserver,
+    markHooks:{arkdpsStudyApplyResults:study},
   });
   f.installSyntheticMitigation();
   const target = enemy('enemy_stationary', 501);
@@ -85,7 +86,7 @@ function run({value = 0, hp = 60, type = 1, fault = '', owned = true, outputObse
       const child = start(explicit, 3, 0);
       apply.onLeave.call(child.root);
     }
-    apply.onLeave.call(root);
+    apply.onLeave.call(root,returnCode===undefined?undefined:f.ptr(returnCode));
   }
   if (mixed || nested) {
     const {root, mod} = start(source, 1, hp + 8), unit = call(), w = call();

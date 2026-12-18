@@ -2017,11 +2017,37 @@ function hitReferenceBits(mod,held){
   return observed.available?observed.value:null;
  }catch(_){return null;}
 }
+const studyApplyResults=globalThis.arkdpsStudyApplyResults===true;
+// Isolated C/D study. Read only the already-owned replay image. The Boolean
+// describes Apply's return, never an amount or evidence of a successful debit.
+function studySignedResult(scope){
+ try{return fixedBits(scope.mod.add(0x48).readS64()).toString();}
+ catch(_){return null;}
+}
+function studyApplyExit(scope,result){
+ const ref=scope.hitReference;
+ if(!ref)return;
+ ref.studyExit=studySignedResult(scope);
+ try{
+  const code=result.toInt32()&255;
+  if(code===0||code===1)ref.studyStatus=code;
+ }catch(_){/* An unavailable return is distinct from false. */}
+}
+function studyApplyReceipt(frame,ref,event,commit){
+ // Keep diagnostics entirely outside the money, actor and ACK decisions.
+ recordHpContext({kind:'apply_result_study',version:1,event_sequence:event.sequence,
+  commit_sequence:commit,frame_id:frame.frameId,target_uid:event.target_uid,
+  entered:ref.studyEntry??null,returned:ref.studyExit??null,completed:ref.studyStatus??null,
+  same_identity:frame.componentCapture?.identity_verified===true,
+  cancel:frame.componentCapture?.cancel??null,units:ref.units,attempts:ref.unitAttempts,
+  before:ref.unitInput??null,after:ref.unitOutput??null},true,commit);
+}
 function hitReferenceOpen(frame){
  // Positive and stationary callbacks share the transaction's bounded budget.
  const scope=frame.scope;
  const ref=scope.hitReference={applyOpen:hitReferenceBits(scope.mod,scope.atomicSourceReference?.hitAccumulator),
   unitAttempts:0,units:0,executions:0,assignments:0};
+ if(studyApplyResults)ref.studyEntry=studySignedResult(scope);
  // The modifier snapshot already contains the signed delta. Its endpoints
  // can contradict a non-settlement, never substitute for a resource write.
  if(scope.atomicNominalEntryBits!==undefined)try{
@@ -2670,6 +2696,11 @@ function atomicEmitHpCommit(tx,scope,end,rootId){
  atomicHpPendingFrames-=pending.length;
  for(const frame of pending)try{
   publishHitReference(frame,atomicFindTarget(tx,frame.targetId),receipt.sequence,targets[frame.targetIndex]);
+ }catch(_){hpContextDropped++;}
+ // Keep every original diagnostic ahead of optional research for this commit.
+ if(studyApplyResults)for(const frame of pending)try{
+  const ref=frame.scope.hitReference;
+  if(ref&&frame.atomicHpEvent)studyApplyReceipt(frame,ref,frame.atomicHpEvent,receipt.sequence);
  }catch(_){hpContextDropped++;}
  return receipt.sequence;
 }
@@ -5077,6 +5108,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      return;
     }
     if(this.name==='Entity.ApplyModifier'){
+     if(studyApplyResults)studyApplyExit(this,result);
      if(this.settlementDomainEntry?.type===null)return;
      const targetType=this.mod.add(0x60).readS32(),type=this.mod.add(0x68).readS32();
      const owned=this.source&&own(this.source);

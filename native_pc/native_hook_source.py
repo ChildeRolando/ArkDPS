@@ -692,7 +692,8 @@ def native_hook_binary(root, *, _read_capture=None):
 
 def _effective_native_environment():
     hp = os.environ.get('ARKDPS_TRACE_HP_CONTEXT') == '1'
-    return hp, hp and os.environ.get('ARKDPS_TRACE_NESTED_PARENT') == '1'
+    return (hp, hp and os.environ.get('ARKDPS_TRACE_NESTED_PARENT') == '1',
+            os.environ.get('ARKDPS_STUDY_APPLY_RESULTS') == '1')
 
 
 def _native_source(root, autochess_enabled=None, *, read_file=None, effective_env=None):
@@ -704,7 +705,9 @@ def _native_source(root, autochess_enabled=None, *, read_file=None, effective_en
     if autochess_enabled is not None:
         source = 'globalThis.arkdpsAutoChessMode = ' + json.dumps(
             'all' if autochess_enabled() else 'local') + ';\n' + source
-    hp, nested = _effective_native_environment() if effective_env is None else effective_env
+    hp, nested, study = _effective_native_environment() if effective_env is None else effective_env
+    if study:
+        source = 'globalThis.arkdpsStudyApplyResults=true;\n' + source
     if hp:
         source = 'globalThis.arkdpsTraceHpContext = true;\n' + source
         if nested:
@@ -937,7 +940,7 @@ class PreparedNativeHooks:
         if material is None:
             material = prepare_native_hook_material(root_path)
         if (type(material) is not NativeHookMaterial or material.root != root_path
-                or type(material.effective_env) is not tuple or len(material.effective_env) != 2
+                or type(material.effective_env) is not tuple or len(material.effective_env) != 3
                 or any(type(value) is not bool for value in material.effective_env)
                 or material.effective_env != _effective_native_environment()
                 or type(material.image) is not bytes or type(material.source) is not str
@@ -1065,7 +1068,7 @@ class PreparedNativeHooks:
                 if type(source_build) is not str or source_build not in access.KNOWN_BUILDS:
                     raise RuntimeError('预加载需要已适配且指纹匹配的 Windows x64 PC 客户端')
                 if (type(material) is not NativeHookMaterial or material.root != self.root
-                        or type(material.effective_env) is not tuple or len(material.effective_env) != 2
+                        or type(material.effective_env) is not tuple or len(material.effective_env) != 3
                         or any(type(value) is not bool for value in material.effective_env)
                         or material.effective_env != _effective_native_environment()
                         or type(material.image) is not bytes or type(material.source) is not str
@@ -1089,7 +1092,7 @@ class PreparedNativeHooks:
                 if material is None:
                     material = prepare_native_hook_material(self.root)
                 if (type(material) is not NativeHookMaterial or material.root != self.root
-                        or type(material.effective_env) is not tuple or len(material.effective_env) != 2
+                        or type(material.effective_env) is not tuple or len(material.effective_env) != 3
                         or any(type(value) is not bool for value in material.effective_env)
                         or material.effective_env != _effective_native_environment()
                         or type(material.image) is not bytes or type(material.source) is not str

@@ -6,9 +6,9 @@ const {installOwnedShield}=require('./event_probe_atomic_shield_layers_fixture')
 const {applyBlocks}=require('./ledger_resource_flow_fixture');
 const fixed=x=>BigInt(x)*(1n<<32n);
 
-function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=true,output=false,missingOperation,missing,
+function run({study=false,returnCode,actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=true,output=false,missingOperation,missing,
               early=false,during=false,unit=true,write=true,friendly=false,keyPrefix}={}){
-  const {f,source,explicit,enemy}=harness({main:true,hitEvidence:true,shieldExecute:true});
+  const {f,source,explicit,enemy}=harness({main:true,hitEvidence:true,shieldExecute:true,markHooks:{arkdpsStudyApplyResults:study}});
   if(['omit_observation','omit_hit','omit_all'].includes(fault)){
     f.context.dropPart=fault;
     require('node:vm').runInContext(`
@@ -87,7 +87,7 @@ function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=t
   if(fault==='uid')f.write(target.add(0x18),806);
   if(fault==='balance')f.write(target.add(0x40),fixed(end+1));
   if(missingOperation?.exit)f.write(operationField,unreadable);
-  apply.onLeave.call(child);
+  apply.onLeave.call(child,returnCode===undefined?undefined:f.ptr(returnCode));
   if(parent){
     if(!early&&!during)parentWrite();
     apply.onLeave.call(parent);

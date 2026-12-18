@@ -27,7 +27,7 @@ function install(f,actors,{hpWriters=false,finishWitnesses=false,omitParentCheck
   if(!label)return hook;
   if(!plans.has(label)){c.planLabel=label;plans.set(label,vm.runInContext('nativeCapturePlan(planLabel,ptr(1),nativeCaptureMetadata)',c));}
   const plan=plans.get(label);
-  const invoke=(edge,call,args)=>{
+  const invoke=(edge,call,args,result)=>{
    if(edge==='entry'){call.nativeCaptureInvocation=String(++serial);argumentsByCall.set(call,args);}
    else args=argumentsByCall.get(call);
    const body=h.captureFields(plan.fields.filter(field=>field.phase===edge),args,args,[]);
@@ -62,13 +62,13 @@ function install(f,actors,{hpWriters=false,finishWitnesses=false,omitParentCheck
     record.segments=record.segments.filter(segment=>segment!==missing);
     for(const state of record.fields)if(state.checkpoint===missing.checkpoint&&state.field_id===missing.field_id)state.status='missing_plan_field';
    }
-   h.replay(record,()=>hook[edge==='entry'?'onEnter':'onLeave'].call(call,...(edge==='entry'?[args]:[])));
+   h.replay(record,()=>hook[edge==='entry'?'onEnter':'onLeave'].call(call,...(edge==='entry'?[args]:[result])));
    complete.push(c.fixtureSummary.complete);
    if(!c.fixtureSummary.complete&&omitParentCheckpoints)
     assert.deepEqual(Array.from(c.fixtureSummary.structural_gaps),['missing exact parent checkpoint']);
    else assert(c.fixtureSummary.complete,JSON.stringify(c.fixtureSummary));
   };
-  return {onEnter(args){return invoke('entry',this,args);},onLeave(){return invoke('leave',this);}};
+  return {onEnter(args){return invoke('entry',this,args);},onLeave(result){return invoke('leave',this,undefined,result);}};
  };
  return {finish(){const late=h.late();h.restore();return {complete,late_live_reads:late};}};
 }
