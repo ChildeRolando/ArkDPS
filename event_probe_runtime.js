@@ -4415,6 +4415,23 @@ function ledgerCoverage(){
   ...(hitReferenceSamples.retries?{retired_writes:{...hitReferenceSamples.retries}}:{}),
   output_observer:outputObserverAvailable};
 }
+// Only the discretionary opening samples compete for room. Keep the same
+// three comparisons used by the offline audit, without any additional reads.
+function admitHitObservation(report,lane,frame,gaps,novel,retry){
+ if(lane!=='unverified')return report[lane]<3;
+ if(report.unverified>=32)return false;
+ if(report.unverified>=4)return novel||!!retry;
+ const unit=frame.publishedFact?.hit_accumulator,scope=frame.scope;
+ if(!gaps.nominal||!unit||scope.atomicNominalEntryBits===undefined)return true;
+ const start=scope.mitigation?.after,end=frame.componentCapture?.amount;
+ if(!Number.isFinite(start)||start<0||!Number.isFinite(end)||end<0)return true;
+ const changes=(start!==unit.unit_input?1:0)|(unit.unit_input!==unit.unit_output?2:0)|
+  (unit.unit_output!==end?4:0);
+ const seen=report.nominalChanges??=new Set();
+ if(!novel&&!retry&&seen.has(changes))return false;
+ seen.add(changes);
+ return true;
+}
 function publishHitReference(frame,ledger,bodySequence,target){
  const ref=frame.scope.hitReference,event=frame.atomicHpEvent;
  if(!ref||!event||!ledger)return;
@@ -4438,7 +4455,7 @@ function publishHitReference(frame,ledger,bodySequence,target){
   const counts=report.retries??={};
   counts[retry.phase]=(counts[retry.phase]??0)+1;
  }
- if(report[lane]>=(lane==='unverified'?32:3)||lane==='unverified'&&!novel&&!retry&&report[lane]>=4)return;
+ if(!admitHitObservation(report,lane,frame,gaps,novel,retry))return;
  report[lane]++;
  const bits=value=>typeof value==='bigint'?String(value):null;
  const amount=value=>Number.isFinite(value)?value:null;

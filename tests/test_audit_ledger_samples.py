@@ -31,6 +31,128 @@ console.log(JSON.stringify(out));
 """)
 
 
+@pytest.fixture(scope='module')
+def changing_amounts():
+    return node("""
+const {harness} = require('./tests/event_probe_atomic_ledger_fixture');
+const {installOwnedShield} = require('./tests/event_probe_atomic_shield_layers_fixture');
+const fixed = n => BigInt(n) << 32n;
+function series(inputs, owned, skip = false) {
+  const {f,source,explicit,enemy,writeHp} = harness({
+    main:true, hitEvidence:true, shieldExecute:true
+  });
+  f.installSyntheticMitigation();
+  const t = enemy('enemy_sample', 510), api = f.context.rpc.exports;
+  let hp = 50000;
+  f.write(t.add(0x40),fixed(hp));
+  const held = owned && installOwnedShield(f,[source,explicit,t],{finishWitnesses:true});
+  const unit = f.callback('OnTakeDamage', f.unitClass);
+  const apply = f.callback('ApplyModifier', f.entity);
+  const plan = f.context.syntheticMitigationPlan, call = () => ({threadId:1});
+  const outer = f.hookAt(plan.outer), last = f.hookAt(plan.final);
+  if (skip) require('node:vm').runInContext("recordHpContext=()=>false",f.context);
+  for (const [base,entry,output,final] of inputs) {
+    if (base !== null) {
+      const atk = f.alloc(), a = call(), b = call();
+      f.write(atk.add(plan.damageType),1);
+      outer.onEnter.call(a,[t,source,f.ptr(1),f.ptr(0),atk]);
+      last.onEnter.call(b,[atk]); last.onLeave.call(b,f.ptr(fixed(80)));
+      outer.onLeave.call(a,f.ptr(fixed(base)));
+    }
+    const mod = f.modifier(source,t,base ?? entry,0,1), root = call(), take = call();
+    apply.onEnter.call(root,[t,mod]);
+    f.write(mod.add(0x30),fixed(entry));
+    unit.onEnter.call(take,[t,mod,f.ptr(0)]);
+    f.write(mod.add(0x30),fixed(output));
+    unit.onLeave.call(take);
+    f.write(mod.add(0x30),fixed(final));
+    const debit = Math.min(output,final);
+    hp -= debit; writeHp(t,hp);
+    f.write(mod.add(0x48),fixed(-debit));
+    apply.onLeave.call(root);
+  }
+  const replay = held ? held.finish() : null;
+  const mark = f.mark(), end = mark.sequence, batch = api.readEvents(0,end);
+  require('node:assert/strict').equal(JSON.stringify(batch),JSON.stringify(api.readEvents(0,end)));
+  const ack = api.ackEvents(end);
+  return {batch:{...batch,sequence:end,through:end,after:0},ack,replay};
+}
+const inputs = [
+  [9,10,10,10], [10,11,11,11], [9,10,10,10], [31,32,32,32],
+  [7,8,10,10], [22,22,23,24], [9,10,10,10], [14,14,14,15],
+  [null,12,12,12], [17,17,17,17]
+];
+console.log(JSON.stringify({
+  held:series(inputs,true), direct:series(inputs,false), muted:series(inputs,true,true),
+  incomplete:series(Array(10).fill([null,12,12,12]),true),
+  one:series(Array(10).fill([9,10,10,10]),true)
+}));
+""")
+
+
+def test_opening_budget_distinguishes_amount_changes_and_preserves_new_reasons(changing_amounts):
+    retained = changing_amounts['held']
+    direct = changing_amounts['direct']
+    assert retained['replay']['late_live_reads'] == 0
+    assert retained['batch']['events'] == direct['batch']['events']
+    for run in (direct, retained):
+        batch = run['batch']
+        assert run['ack'] == dict(acknowledged=20, error=None)
+        assert [note['event_sequence'] for note in batch['hp_context']] == [1, 9, 11, 15, 17, 19]
+        report = review(batch)
+        causes = report['observation_checks']['nominal']
+        assert causes['formula_conflict'] == dict(total=8, sampled=4, unsampled=4, compared=4,
+                                                  before_unit=2, inside_unit=2, after_unit=2)
+        assert causes['formula_missing']['sampled'] == 1
+        assert report['totals']['effective_hits'] == 10
+        assert report['totals']['nominal_hits'] == 1
+    muted = changing_amounts['muted']
+    assert muted['ack'] == retained['ack'] and not muted['batch']['hp_context']
+    assert muted['batch']['events'] == retained['batch']['events']
+    assert muted['batch']['ledger_coverage'] == retained['batch']['ledger_coverage']
+    without = review(muted['batch'])
+    for key in ('totals', 'observed_debits', 'by_target_uid', 'by_source', 'nominal_bounds'):
+        assert without[key] == report[key]
+
+
+def test_suppress_only_comparable_repeats_in_the_discretionary_budget(changing_amounts):
+    complete = changing_amounts['one']['batch']
+    partial = changing_amounts['incomplete']['batch']
+    assert len(complete['hp_context']) == 1
+    assert len(partial['hp_context']) == 4
+    assert review(complete)['totals']['effective_hits'] == review(partial)['totals']['effective_hits'] == 10
+
+
+def test_only_optional_repeats_yield_room_and_all_sampling_limits_still_hold():
+    # Drive the policy independently of finite game-side reasons. Novel
+    # causes and retirement retries must beat an already seen transition.
+    actual = node("""
+const {harness}=require('./tests/event_probe_atomic_ledger_fixture');
+const {f}=harness({main:true,hitEvidence:true,shieldExecute:true});
+console.log(JSON.stringify(require('node:vm').runInContext(`(()=>{
+ const frame={scope:{atomicNominalEntryBits:1n,mitigation:{after:1}},
+              publishedFact:{hit_accumulator:{unit_input:2,unit_output:2}},
+              componentCapture:{amount:2}};
+ const calls=[];
+ for(let pass=0;pass<2;pass++){
+  const report=hitReferenceSamples;
+  for(const lane of ['unverified','positive','zero']){
+   const positions=[];
+   for(let i=0;i<80;i++){
+    if(!admitHitObservation(report,lane,frame,{nominal:'example'},i%2===0,i%4===3))continue;
+    report[lane]++; positions.push(i);
+   }
+   calls.push(positions);
+  }
+  resetDamageSettlementScope();
+ }
+ return calls;
+})()`,f.context)));
+""")
+    required = [i for i in range(80) if i % 2 == 0 or i % 4 == 3]
+    assert actual == [required[:32], [0, 1, 2], [0, 1, 2]] * 2
+
+
 def review(batch):
     checker = tool['LedgerAudit']()
     checker.add(batch)
