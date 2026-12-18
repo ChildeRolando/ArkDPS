@@ -7,6 +7,53 @@ from test_ledger_operation_loss import journal
 
 
 @pytest.fixture(scope='module')
+def closing_target():
+    return node("""
+const {tree}=require('./tests/ledger_owner_roles_fixture');
+const assert=require('node:assert/strict'),result={};
+for(const edge of ['absent','other'])for(const order of ['first','last','alone']){
+  for(const target of (order==='alone'?[0]:[0,1]))for(const move of [16,0,-9]){
+    const child=[target,true,2,move];
+    const plan=order==='alone'?child:order==='first'?[0,true,1,child,7]:[0,true,1,7,child];
+    const read=held=>tree(plan,held,null,({f,m,t,targets,type,phase})=>{
+      if(type!==2||phase!=='exit')return;
+      f.write(m.add(0x10),edge==='absent'?f.ptr(0):targets[1-target]);
+      return ()=>f.write(m.add(0x10),t);
+    });
+    const direct=read(false),captured=read(true);
+    assert.equal(JSON.stringify(captured.events),JSON.stringify(direct.events));
+    assert.equal(captured.replay.late_live_reads,0);
+    assert(captured.replay.parent_complete.every(Boolean));
+    assert.equal(captured.ack.acknowledged,captured.events.length);
+    result[[edge,order,target,move].join('/')]=captured.batch;
+  }
+}
+console.log(JSON.stringify(result));
+""")
+
+
+@pytest.mark.parametrize('edge', ['absent', 'other'])
+@pytest.mark.parametrize('order,target', [
+    ('alone', 0), ('first', 0), ('first', 1), ('last', 0), ('last', 1),
+])
+@pytest.mark.parametrize('move', [16, 0, -9])
+def test_return_conflict_cannot_reread_the_opening_target_or_authorize_its_hit(
+        closing_target, edge, order, target, move):
+    raw = closing_target[f'{edge}/{order}/{target}/{move}']
+    batch, body, trace = journal(raw)
+    frame = body['frames'][-1]
+    owner = frame['frame_id']
+    before = 93 if order == 'last' and not target else 100
+    assert frame['event_sequence'] is None
+    assert frame['hp_endpoints'] == [before, None]
+    assert not body['targets'][target]['verified']
+    assert (owner, target, 'hp', before, before - move, None) in trace.writes
+    assert batch.hp == ({} if order == 'alone' else {1: 7 if target else None})
+    assert bool(batch.gaps) == (move > 0)
+    assert raw['enemy_damage_unknown']
+
+
+@pytest.fixture(scope='module')
 def cases():
     return node("""
 const {tree}=require('./tests/ledger_owner_roles_fixture');

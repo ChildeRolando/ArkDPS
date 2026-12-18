@@ -2983,8 +2983,12 @@ function settlementScopeQualification(scope,when,target=scope.target){
  try{current=readSettlementDomain(scope.mod.add(0x10).readPointer(),scope.mod,when);}
  catch(e){current={kind:'unknown'};}
  observeSettlementDomain(scope,current);
- if(target&&(!current.target||!target.equals(current.target)))
-  observeSettlementDomain(scope,readSettlementDomain(target,scope.mod,when));
+ if(target&&(!current.target||!target.equals(current.target))){
+  // A different or absent target is already a conflict. The current
+  // observation does not own a second read of the earlier object.
+  if(atomicHitEvidence)noteSettlementDomainFailure(scope,scope.settlementDomainEntry,current);
+  else observeSettlementDomain(scope,readSettlementDomain(target,scope.mod,when));
+ }
  const parent=scope.modifierScope;
  if(parent&&parent!==scope)observeSettlementDomain(parent,current);
  if(scope.settlementDomainUncertain||parent?.settlementDomainUncertain)return 'unknown';
