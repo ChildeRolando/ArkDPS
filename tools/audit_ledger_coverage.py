@@ -143,6 +143,11 @@ class LedgerAudit:
         self.withheld_without_boundary = []
         self.examples = []
         self.issues = Counter()
+        self.debits = Counter({key: 0 for key in (
+            'verified', 'verified_writes', 'withheld', 'withheld_writes', 'without_original',
+            'without_original_writes', 'without_original_targets', 'reported_unassigned',
+            'reported_unassigned_targets')})
+        self.debit_examples = []
         self.zero_resource = Counter()
         self.rank_bound = False
         self.rank_catalog = None
@@ -231,6 +236,7 @@ class LedgerAudit:
                 else:
                     self.total['recoveries'] += 1
             require(journal.debits == debits, 'resource replay disagrees with HP writers')
+            self._audit_debits(event['sequence'], body, journal, hp)
             for _, cause in journal.breaks.values():
                 if cause.startswith('post_finish_'):
                     self.total[cause] += 1
@@ -353,6 +359,59 @@ class LedgerAudit:
                 'invalid non-enemy observation')
         self.non_enemy.append(note)
 
+    def _audit_debits(self, commit, body, journal, hp):
+        """Partition actual debits independently of all cumulative diagnostics.
+
+        The presence of an original is weaker than authority to pay it. An
+        unverified target may even report a debit absent from the journal.
+        Keep those two failures separate and never manufacture a transfer.
+        """
+        numbers = {f['frame_id']: f['event_sequence'] for f in body['frames']}
+        amounts = [Counter() for _ in body['targets']]
+        first = {}
+        for cursor, (owner, index, kind, before, after, _) in enumerate(journal.writes):
+            if kind == 'rebase' or after >= before:
+                continue
+            seq = numbers[owner]
+            if seq is None:
+                part = 'without_original'
+                first.setdefault(index, (cursor, owner))
+            else:
+                part = 'withheld' if hp[seq] is None else 'verified'
+            loss = before - after
+            amounts[index]['total'] += loss  # same transfer order as the writer
+            amounts[index][part] += loss
+            self.debits[part] += loss
+            self.debits[part + '_writes'] += 1
+        for index, target in enumerate(body['targets']):
+            seen = amounts[index]
+            # A target may be outside the payment domain or its evidence
+            # incomplete. Neither absence nor surplus identifies a player.
+            fields = (target['unbound_hp_debit'], target['unattributed_hp_debit'])
+            invalid = any(v is None or v < 0 for v in fields)
+            reported = None if invalid else sum(fields)
+            faults = []
+            if target['total_hp_debit'] != seen['total']:
+                faults.append('target_debit_mismatch')
+            if invalid:
+                faults.append('missing_debit_allocation')
+            elif reported:
+                self.debits['reported_unassigned'] += reported
+                self.debits['reported_unassigned_targets'] += 1
+            if index in first:
+                self.debits['without_original_targets'] += 1
+            if index in first or reported:
+                faults.append('unassigned_debit_targets')
+            if not faults:
+                continue
+            self.issues.update(faults)
+            if len(self.debit_examples) < 32:
+                cursor, owner = first.get(index, (None, None))
+                self.debit_examples.append(dict(commit=commit, target=index, target_uid=target['target_uid'],
+                                                first_unlinked_write=cursor, frame=owner, observed=dict(seen),
+                                                reported_total=target['total_hp_debit'],
+                                                reported_unassigned=reported, issues=faults))
+
     def _verify_coverage(self, batch):
         coverage = batch.get('ledger_coverage') or {}
         unapplied = coverage.get('unapplied', 0)
@@ -401,7 +460,7 @@ class LedgerAudit:
         require(self.coverage is not None, 'missing ledger coverage')
         if not self.total['hits'] and not self.total['unapplied']:
             self.issues['no_original_hits'] = 1
-        outside = {}
+        outside = {'observed_debits': dict(self.debits, examples=self.debit_examples)}
         if self.coverage.get('non_enemy_calls'):
             queued = self.coverage['non_enemy_samples']
             outside['non_enemy'] = dict(samples=self.non_enemy, undelivered=queued - len(self.non_enemy),
