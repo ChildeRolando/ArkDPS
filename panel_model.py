@@ -944,6 +944,12 @@ def _valid_window(window) -> bool:
             and 0 < window[1] - window[0] <= 5)
 
 
+def player_resource_gap(statistics: Mapping) -> bool:
+    """A missing event may belong to a roster member with no row at all."""
+    coverage = statistics.get('resource_coverage') or {}
+    return bool(coverage.get('owner_scoped') or coverage.get('unresolved'))
+
+
 def live_damage_rates(statistics: Mapping, game_time: float, *, effective: bool = False,
                       prepared_rows=None) -> tuple[float | None, list[dict]]:
     """Chart the canonical row rate, admitting only a certified current window.
@@ -977,6 +983,8 @@ def live_damage_rates(statistics: Mapping, game_time: float, *, effective: bool 
                               recent_dps=rate if certified else None))
         if certified:
             windows.append(tuple(window))
+    if (effective or statistics.get('event_only_projection')) and player_resource_gap(statistics):
+        return None, operators
     if operators and len(windows) == len(operators) and all(w == windows[0] for w in windows):
         recent = sum(operator['recent_dps'] for operator in operators)
         return (recent if _finite(recent) else None), operators
@@ -1003,7 +1011,8 @@ def settled_boss_damage_rates(statistics: Mapping, game_time: float, *, effectiv
                               recent_dps=rate if complete else None,
                               observed_recent_dps=rate if valid and not complete else None))
     team = sum(row['recent_dps'] for row in operators) if (
-        len(windows) == 1 and all(row['recent_dps'] is not None for row in operators)) else None
+        not player_resource_gap(statistics) and len(windows) == 1
+        and all(row['recent_dps'] is not None for row in operators)) else None
     return (team if _finite(team) else None), operators
 
 

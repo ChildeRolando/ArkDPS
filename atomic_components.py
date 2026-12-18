@@ -7,6 +7,7 @@ it keeps no receipts, event cache or second damage ledger.
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 import json
+import re
 from atomic_resources import ShieldLedger, _hit_accumulator, _nonnegative_fixed_bits
 
 MAX_COMPONENT_BYTES = 2 * 1024 * 1024
@@ -368,8 +369,8 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
     if unassigned:
         writers = {transfer[0] for transfer in body['transfers']}
         for item in unassigned:
-            _require(type(item) is dict and item.keys() == {
-                'frame_id', 'source_status', 'shield_layers', 'hit_accumulator'}
+            required = {'frame_id', 'source_status', 'shield_layers', 'hit_accumulator'}
+            _require(type(item) is dict and item.keys() in (required, required | {'source_identity'})
                 and _integer(item['frame_id']), 'invalid resource observation')
             owner = item['frame_id']
             node = nodes.get(owner)
@@ -384,6 +385,20 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             _require(status in ('instance', 'explicit_null', 'unreadable', 'conflict')
                      and (status == 'instance' or node['source'] is None and node['source_character_uid'] is None),
                      'inconsistent observation reference')
+            if 'source_identity' in item:
+                identity = item['source_identity']
+                _require(status == 'instance' and type(identity) is dict
+                         and identity.keys() == {'version', 'key', 'instance_uid', 'character_uid'}
+                         and type(identity['version']) is int and identity['version'] == 1,
+                         'invalid observation identity')
+                key, uid, actor = identity['key'], identity['instance_uid'], identity['character_uid']
+                _require(type(key) is str and re.fullmatch(r'[A-Za-z0-9_#.-]{0,199}[A-Za-z0-9]', key)
+                         and _integer(uid) and uid <= 0xffffffff
+                         and (actor is None or _integer(actor) and actor <= 0xffffffff)
+                         and actor == node['source_character_uid']
+                         and (node['source'] == key if key.startswith(('char_', 'token_'))
+                              else node['source'] is None and actor is None),
+                         'inconsistent observation source')
             _require(owner in writers or layers or total is not None, 'empty resource observation')
             resources.observe(target, layers, owner=owner)
             if total is not None:

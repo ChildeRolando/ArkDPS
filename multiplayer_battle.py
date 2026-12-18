@@ -21,7 +21,7 @@ from event_probe import (atomic_hp_declared, atomic_hp_settlement_capability, co
                          verified_autochess_settlement_source_issues, settlement_failure_samples)
 from roster import CharacterEntry, RosterSnapshot
 from source_classification import classify_unmapped_source
-from atomic_hp import atomic_hp_provenance
+from atomic_hp import ResourceDecision, atomic_hp_provenance
 from stats_core import ENEMY_STATE_KINDS, Statistics
 
 
@@ -753,6 +753,33 @@ class MultiplayerBattleStatistics:
             return 'not_collected', player_uid, actor, entry
         return 'owned', player_uid, actor, entry
 
+    def _resource_identity(self, event, source, player_uid):
+        """Limit a missing original to a proven account and actor. Never create a hit."""
+        unknown = ('unknown', None, None)
+        foreign = ('foreign', None, None)
+        key, data_uid = source.key, source.character_uid
+        if classify_unmapped_source(key) is not None:
+            # A map prop can appear as a hostless token. An actual membership
+            # claim for the key, however, contradicts exclusion by namespace.
+            if data_uid is not None or any(cid == key for cid, _ in self._native_source_claims):
+                return unknown
+            return foreign
+        if data_uid is None or data_uid in self._native_unverified_source_uids:
+            return unknown
+        # Keep the capture-time scope and commit kind. A deployment instance
+        # is never a character data UID, even if both happen to be equal.
+        state, uid, actor, _ = self._native_identity(dict(
+            event, source=key, source_character_uid=data_uid))
+        if state not in ('owned', 'not_collected') or actor.unique_id in self._native_unverified_source_uids:
+            return unknown
+        claim = {(uid, actor.cid, actor.unique_id)}
+        if (self._native_source_claims.get((key, data_uid)) != claim
+                or self._native_source_claims.get((actor.cid, actor.unique_id)) != claim):
+            return unknown
+        if uid != player_uid:
+            return foreign
+        return 'local', self._source_key(actor, uid), actor.unique_id
+
     @staticmethod
     def _operator_map(roster):
         return {e.unique_id: e for e in roster.entries
@@ -1400,8 +1427,13 @@ class MultiplayerBattleStatistics:
                                  or candidate.unique_id == skill_uid))
                     world_receipt = (self._native_mode and (event['kind'] in ENEMY_STATE_KINDS
                         or event['kind'] == 'elemental_burst' and event.get('source') is None))
+                    player_decision = decision
+                    if (self._native_mode and state == 'global' and type(decision) is ResourceDecision
+                            and decision.sources):
+                        player_decision = decision.for_player(
+                            lambda source: self._resource_identity(event, source, player_side))
                     player.stream.accept(None, unresolved_source_keys, skip_scope or world_receipt, False,
-                        state == 'owned' and not entry.is_token, hp_evidence, decision,
+                        state == 'owned' and not entry.is_token, hp_evidence, player_decision,
                         session=player.statistics.session,
                         settlement_identity=identity, replay_record=event, **payload)
                 if self._native_mode and state in ('owned', 'not_collected') and event['kind'] == 'elemental_bar':
@@ -1552,6 +1584,10 @@ class MultiplayerBattleStatistics:
         observed = [item['ledger'] for item in ledgers if item['ledger'].get('nominal_hits', 0)]
         has_output = bool(observed)
         player_reasons = self._player_reasons.get(side, set())
+        # Exposure can belong to an actor with no registered hits. Such an
+        # actor is absent from the sums below, but still affects this account.
+        if player.statistics.resource_coverage['owner_scoped']:
+            player_reasons = player_reasons | {'该玩家存在未绑定原击的资源变化'}
         reasons = set(self._reasons) | player_reasons
         reasons.add('没有按该玩家独立读取的原生累计')
         if not has_output:

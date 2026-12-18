@@ -179,6 +179,7 @@ function atomicCloseHpSource(call){
      (entityId(closing.candidate)!==owner.source||
       sourceCharacterUid(closing.candidate,owner.source)!==owner.sourceCharacterUid))
    owner.atomicSourceConflict=true;
+  return call===owner&&!owner.atomicSourceConflict;
  }
  catch(e){owner.atomicSourceConflict=true;}
 }
@@ -2546,7 +2547,7 @@ function atomicRootNeedsReceipt(tx){
   if(frame.atomicHpEvent||atomicUnassignedWrite(frame)||atomicResourceObservation(tx,frame))return true;
  return false;
 }
-function atomicEmitHpCommit(tx,scope,end,rootId){
+function atomicEmitHpCommit(tx,scope,end,rootId,unboundDebits){
 
  const pending=Array.from(tx.frames.values()).filter(frame=>frame.atomicHpEvent);
  // Retain observed transfers even when this root has no payable original.
@@ -2677,6 +2678,16 @@ function atomicEmitHpCommit(tx,scope,end,rootId){
    }
    retained.push(observation);componentBytes=next;
   }
+  // An optional source must never evict a shield layer or another observation.
+  for(const observation of retained){
+   if(observation.source_status!=='instance')continue;
+   const identity=tx.frames.get(observation.frame_id).resourceSource;
+   if(!identity)continue;
+   const next=atomicComponentBudgetAfter(identity,componentBytes+',"source_identity":'.length,false);
+   if(next>atomicComponentLimit)continue;
+   observation.source_identity=identity;componentBytes=next;
+   unboundDebits?.delete(observation.frame_id);
+  }
   observations=retained.length?retained:null;
   // Capacity can drop optional detail, never the root and its HP journal.
   // The frame references are negative evidence only, including when no
@@ -2703,6 +2714,21 @@ function atomicEmitHpCommit(tx,scope,end,rootId){
   if(ref&&frame.atomicHpEvent)studyApplyReceipt(frame,ref,frame.atomicHpEvent,receipt.sequence);
  }catch(_){hpContextDropped++;}
  return receipt.sequence;
+}
+// Only called after this Apply has checked its source, target and scope on
+// return. Keep primitives, not pointers. A resource writer does not require
+// a damage interpreter, a shield accumulator or an assignment to a player.
+function observedSourceIdentity(frame,end,cid,klass){
+ const s=frame.scope,entry=s.settlementDomainEntry,key=s.source,uid=s.nativeSourceInstanceUid;
+ if(!s.resourceSourceClosed||s.atomicHpReturn!==end||s.settlementDomainUncertain||
+    s.targetObservationCrossThreadActivity||s.targetHitAmbiguous||s.nestedModifierConflict||
+    s.nestedCrossThreadActivity||s.mitigationModifierReused||damageModifier(s.tid,s.mod)!==s||
+    entry.modifier!==s.mod||entry.target!==s.target||entry.id!==cid||!entry.klass.equals(klass)||
+    !entry.uid||entry.uid!==frame.uid||entry.uid!==s.settlementTargetUid||
+    !(uid>0)||uid!==s.atomicSourceReference.fresh||typeof key!=='string'||!/^[A-Za-z0-9_#.-]{0,199}[A-Za-z0-9]$/.test(key)||
+    frame.source!==(s.resourceOnly?null:key)||frame.sourceCharacterUid!==(s.sourceCharacterUid??null)||
+    frame.sourceCharacterUid!==null&&!(frame.sourceCharacterUid>0))return null;
+ return {version:1,key,instance_uid:uid,character_uid:frame.sourceCharacterUid};
 }
 function atomicModifierClosingHp(frame,end,terminalCid,targetClass=null,returnTarget=null){
  const {scope,targetId,uid}=frame;
@@ -2732,6 +2758,10 @@ function atomicModifierClosingHp(frame,end,terminalCid,targetClass=null,returnTa
     returnTarget.target_instance=instance;
     returnTarget.target_uid=String(currentUid);
     returnTarget.target_cid=id;
+   }
+   if(!frame.atomicHpEvent&&ledgerResourceTarget(scope)){
+    try{frame.resourceSource=observedSourceIdentity(frame,end,id,targetClass);}
+    catch(e){/* Missing source evidence must not erase this target's closing HP. */}
    }
   }
   return targetHp(target);
@@ -2908,21 +2938,22 @@ function atomicFrameExit(scope,end){
   const allocationValid=ledger.attributedHpDebit>=0&&ledger.eventBoundHpDebit>=0&&
    ledger.unattributedHpDebit>=0&&ledger.unboundHpDebit>=0&&ledger.totalHpDebit>=0&&
    Number.isFinite(ledger.attributedHpDebit+ledger.eventBoundHpDebit+ledger.unattributedHpDebit+
-    ledger.unboundHpDebit+ledger.totalHpDebit);
+    ledger.unboundHpDebit+ledger.totalHpDebit)&&
+   Math.abs(ledger.attributedHpDebit+ledger.unattributedHpDebit-ledger.totalHpDebit)<=tolerance&&
+   Math.abs(ledger.eventBoundHpDebit+ledger.unboundHpDebit-ledger.attributedHpDebit)<=tolerance;
   const attributionIssue=issue!==null?'hp_unverified':!allocationValid?'attribution_residual':
    ledger.unattributedHpDebit>0?'unattributed_hp_debit':
-   ledger.unboundHpDebit>0?'event_binding_incomplete':
-   Math.abs(ledger.attributedHpDebit+ledger.unattributedHpDebit-ledger.totalHpDebit)>tolerance||
-   Math.abs(ledger.eventBoundHpDebit+ledger.unboundHpDebit-ledger.attributedHpDebit)>tolerance?'attribution_residual':null;
+   ledger.unboundHpDebit>0?'event_binding_incomplete':null;
   // Reuse the existing final enemy-domain decision, never infer exclusion
   // from a CID prefix or reread a retired frame. Mixed/unknown domains fail.
   ledger.outsideEnemyDomain=ledger.frameCount>0&&ledger.outsideFrames===ledger.frameCount;
   if(!ledger.outsideEnemyDomain&&(ledger.unboundHpDebit>0||ledger.unattributedHpDebit>0)){
-   markDamageSettlementUnknown(end,'atomic HP debit lacks a frame or canonical event');
-   {
-    hitReferenceSamples.orphanTargets++;
-    hitReferenceSamples.orphanHp+=ledger.unboundHpDebit+ledger.unattributedHpDebit;
-   }
+   // A conserved but unregistered movement can be scoped by the consumer
+   // only if this commit actually carries the evidence for every writer.
+   if(issue!==null||!allocationValid||ledger.unattributedHpDebit>0)
+    markDamageSettlementUnknown(end,'atomic HP debit lacks a frame or canonical event');
+   hitReferenceSamples.orphanTargets++;
+   hitReferenceSamples.orphanHp+=ledger.unboundHpDebit+ledger.unattributedHpDebit;
   }
   if(ledger.outsideEnemyDomain)atomicFrameAttributionOutsideTargets++;
   else if(attributionIssue===null)atomicFrameAttributionVerifiedTargets++;
@@ -2938,10 +2969,13 @@ function atomicFrameExit(scope,end){
    fake_death_hp_writers:ledger.fakeDeathHpWriters,
    ...(issue==='hp_discontinuous'?{hp_discontinuity_cause:ledger.hpDiscontinuity}:{})};
  }
+ let unboundDebits;
  for(const frame of tx.frames.values()){
   const targetLedger=atomicFindTarget(tx,frame.targetId),ledger=targetLedger?.audit;
-  if(targetLedger&&!targetLedger.outsideEnemyDomain&&!frame.atomicEventBound&&frame.atomicHpDebit>0)
+  if(targetLedger&&!targetLedger.outsideEnemyDomain&&!frame.atomicEventBound&&frame.atomicHpDebit>0){
    atomicUnboundHpFrames++;
+   (unboundDebits??=new Set()).add(frame.frameId);
+  }
   // Retain already-negative clock/scope diagnostics for an exact canonical
   // identity, but never emit a successful HP fact against an unbound frame.
   if(!ledger||!frame.atomicEventMatched||!frame.atomicEventBound&&ledger.hp_issue===null){
@@ -2950,7 +2984,9 @@ function atomicFrameExit(scope,end){
   const hpVerified=ledger.hp_issue===null;
   if(hpVerified)atomicLedgerConservedFrames++;else atomicLedgerUnconservedFrames++;
  }
- atomicEmitHpCommit(tx,scope,end,closingId);
+ const retained=atomicEmitHpCommit(tx,scope,end,closingId,unboundDebits);
+ if(unboundDebits&&(!retained||unboundDebits.size))
+  markDamageSettlementUnknown(end,'atomic HP debit lacks a frame or canonical event');
 }
 function atomicLedgerQuality(){
  return {atomic_ledger_version:1,atomic_ledger_wire:true,transactions_open:atomicTransactions.size,
@@ -5044,9 +5080,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      }
      return;
     }
-    if(this.tracksModifier||this.atomicSourceOwner){
-     atomicCloseHpSource(this);
-    }
+    const closedSource=(this.tracksModifier||this.atomicSourceOwner)&&atomicCloseHpSource(this);
     if(this.ignore&&this.name!=='Entity.ApplyModifier')return;
     const end=endStamp=time();
     if((this.name==='Entity.ApplyModifier')&&this.tracksModifier)this.atomicHpReturn=end;
@@ -5111,6 +5145,8 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      if(studyApplyResults)studyApplyExit(this,result);
      if(this.settlementDomainEntry?.type===null)return;
      const targetType=this.mod.add(0x60).readS32(),type=this.mod.add(0x68).readS32();
+     if(closedSource&&ledgerResourceTarget(this))
+      this.resourceSourceClosed=type===this.settlementDomainEntry.type&&targetType===this.settlementDomainEntry.targetType;
      const owned=this.source&&own(this.source);
      if([1,2,3,5].includes(type)){
        // Register only the original here. The finally path closes its frame.

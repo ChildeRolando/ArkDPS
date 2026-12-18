@@ -12,7 +12,7 @@ from math import isfinite
 from stats_core import ENEMY_STATE_KINDS, Statistics
 from deployment_lifecycle import lifecycle_proof
 from atomic_components import ComponentResolution, UnappliedModifier
-from atomic_hp import ResourceGap, preflight_settlements
+from atomic_hp import ResourceDecision, preflight_settlements
 from event_probe import BarrierBusy, StreamGap, contract_for
 
 
@@ -273,17 +273,14 @@ class EventStream:
                     or self.statistics.damage_settlement_version != 8 or source is not None
                     or type(amount) not in (int, float) or amount != 0):
                 self._fail('undeclared atomic HP receipt')
-            # Only the local preflight may withhold coverage. This positional
-            # decision is not a producer field and never creates a hit.
-            gap = damage_components
-            if gap is not None:
-                if (type(gap) is not ResourceGap or self.statistics.atomic_hp_settlement_version != 8
-                        or gap.sequence != sequence):
-                    self._fail('invalid consumer resource decision')
-                if not skip_scope:
-                    self.statistics.settlement_stream_incomplete = True
-                    if gap.hp:
-                        self.statistics.observe_enemy_damage(complete=False)
+            # Only the local preflight and scope resolver supply this positional
+            # decision. The wire cannot assert coverage, ownership or payment.
+            decision = damage_components
+            if decision is not None and (type(decision) is not ResourceDecision
+                    or self.statistics.atomic_hp_settlement_version != 8 or decision.sequence != sequence):
+                self._fail('invalid consumer resource decision')
+            if not skip_scope and self.statistics.atomic_hp_settlement_version == 8:
+                self.statistics.observe_resource_commit(decision, world_only=world_only)
             self._record_receipt(sequence, frame, game_time, payload, replay_record)
             return
         if damage_components is not None and (type(damage_components) is not ComponentResolution

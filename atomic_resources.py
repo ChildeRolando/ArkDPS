@@ -55,6 +55,7 @@ class _MovementEvidence:
     stationary: set
     entry_bounds: dict
     hp_gap: bool
+    hp_reconciled: bool
 
     def observed_amount(self, owner):
         """Sum of observed deductions only. Zero observations do not certify zero damage."""
@@ -414,17 +415,23 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
     last_change = [-1] * len(targets)
     cursor, remaining = 0, MAX_FRAMES
     hp_gap = False
+    # This is numerical continuity of the observed journal. A target can
+    # balance even when no original or player is eligible to claim its cost.
+    reconciled = body.get('complete', True) and not body.get('interruptions')
     instances = {}
 
     def index_identity(index, uid):
+        nonlocal reconciled
         # A second UID at a recycled address is evidence too. It cannot
         # belong to a paid target at another address in this transaction.
         if uid is None:
+            reconciled = False
             if trace is not None:
                 trace.interrupt(index, cursor, 'missing_identity')
             return
         previous = instances.setdefault(uid, index)
         if previous != index:
+            reconciled = False
             _require(not (targets[index]['verified'] or targets[previous]['verified']), 'ambiguous resource instance')
             if trace is not None:
                 trace.interrupt(index, cursor, 'ambiguous_instance')
@@ -434,7 +441,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
         index_identity(index, target['target_uid'])
 
     def advance(stop):
-        nonlocal cursor, remaining, hp_gap
+        nonlocal cursor, remaining, hp_gap, reconciled
         _require(cursor <= stop <= len(flow), 'overlapping transfer spans')
         while cursor < stop:
             item = flow[cursor]
@@ -450,6 +457,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
                 index = _detached_writer(witness, targets)
                 reference = witness['sequence']
                 if witness['target_uid'] != targets[index]['target_uid']:
+                    reconciled = False
                     index_identity(index, witness['target_uid'])
                     if trace is not None:
                         trace.interrupt(index, cursor, 'identity')
@@ -469,6 +477,8 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
                 else:
                     reference, remaining = _detached_finish(reference, target, remaining)
             connected = index not in retired and balance[0] == before
+            if not connected or reference is None and (kind == 'finish' or kind == 'rebase' and before != after):
+                reconciled = False
             if trace is not None:
                 if not connected:
                     trace.interrupt(index, cursor, 'write_after_finish' if index in retired else 'opening')
@@ -514,6 +524,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             cursor += 1
 
     def close():
+        nonlocal reconciled
         node = stack.pop()
         owner, index = node['frame_id'], node['target_index']
         advance(node['hp_span'][1])
@@ -523,8 +534,10 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
         active[index].pop()
         if owner_steps is not None:
             owner_steps[index].append((cursor, active[index][-1] if active[index] else None))
-        if trace is not None and (node['hp_endpoints'][1] is None or node['hp_endpoints'][1] != balances[index][0]):
-            trace.interrupt(index, cursor, 'closing')
+        if node['hp_endpoints'][1] is None or node['hp_endpoints'][1] != balances[index][0]:
+            reconciled = False
+            if trace is not None:
+                trace.interrupt(index, cursor, 'closing')
         if targets[index]['verified']:
             _require(node['hp_endpoints'][1] == balances[index][0], 'disconnected frame HP closing')
             if last_change[index] < node['hp_span'][0]:
@@ -587,6 +600,8 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             _require(all(_number(n, positive=True) for n in endpoints)
                      and endpoints[0] == balances[index][0], 'disconnected frame HP opening')
         same_instance = node['target_uid'] == targets[index]['target_uid']
+        if not same_instance or endpoints[0] is None or endpoints[0] != balances[index][0]:
+            reconciled = False
         if targets[index]['verified']:
             _require(same_instance, 'transfer frame changed target')
         elif not same_instance:
@@ -630,15 +645,15 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
     for index, (target, balance) in enumerate(zip(targets, balances)):
         if balance[1] != target['total_hp_debit']:
             hp_gap = True
-        if trace is not None and balance != [target['hp_after'], target['total_hp_debit'],
-                                             target['total_hp_heal'], target['total_maxhp_rebase']]:
-            trace.interrupt(index, cursor, 'totals')
-        if target['verified']:
-            _require(balance == [target['hp_after'], target['total_hp_debit'], target['total_hp_heal'],
-                                 target['total_maxhp_rebase']], 'target differs from its transfer journal')
+        if balance != [target['hp_after'], target['total_hp_debit'], target['total_hp_heal'],
+                       target['total_maxhp_rebase']]:
+            reconciled = False
+            if trace is not None:
+                trace.interrupt(index, cursor, 'totals')
+            _require(not target['verified'], 'target differs from its transfer journal')
     if 'write_windows' in body:
         _replay_write_windows(body, nodes, trace, owner_steps)
-    return _MovementEvidence(debits, linked, stationary, bounds, hp_gap)
+    return _MovementEvidence(debits, linked, stationary, bounds, hp_gap, reconciled)
 
 
 def _nonnegative_fixed_bits(value):

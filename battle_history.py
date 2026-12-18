@@ -210,6 +210,18 @@ def _validate_hp_evidence(lane, statistics):
 
 def _validate_statistics_hp_evidence(statistics):
     ledger_only = statistics.get('atomic_hp_settlement_version') == 8
+    if 'resource_coverage' in statistics:
+        # These are counts of commits, not hits. An unreconciled resource
+        # interval can also have an allocation gap. Neither supplies money.
+        coverage = statistics['resource_coverage']
+        groups = ('outside_player', 'owner_scoped', 'unresolved')
+        _require(ledger_only and isinstance(coverage, dict)
+                 and set(coverage) == {'version', 'commits', 'hp_unreconciled', 'allocation_gaps', *groups}
+                 and all(type(value) is int and value >= 0 for value in coverage.values())
+                 and coverage['version'] == 1 and coverage['commits'] > 0
+                 and coverage['hp_unreconciled'] <= coverage['commits']
+                 and sum(coverage[key] for key in groups) == coverage['allocation_gaps'] <= coverage['commits'],
+                 'invalid ledger resource coverage')
     if 'enemy_rank_catalog' in statistics:
         _require(ledger_only and valid_rank_catalog(statistics['enemy_rank_catalog']), 'invalid enemy rank catalog')
     if 'unapplied_modifiers' in statistics:
@@ -628,7 +640,7 @@ _ROW_READ_DEFAULTS = (
 )
 _PRESENTATION_STATISTICS_FIELDS = (
     'rows', 'ended', 'totals_complete', 'non_team_sources', 'non_team_output',
-    'boss_damage_available', 'boss_damage_reason', 'settlement_unassigned',
+    'boss_damage_available', 'boss_damage_reason', 'settlement_unassigned', 'resource_coverage',
     *(key for key, _ in DIAGNOSTIC_LABELS),
 )
 

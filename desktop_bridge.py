@@ -50,7 +50,7 @@ from log_context import LogContext
 from metrics import observation_age, TimingWindow, timing_batch
 from native_pc.event_source import PcEventSource, PcEventSourceCleanupError
 from panel_model import (Category, EventAvailability, PanelConfig, Ranking, RateBasis, detail_rates,
-                         live_damage_rates, panel_statistics, render_panel, rows_from_statistics,
+                         live_damage_rates, panel_statistics, player_resource_gap, render_panel, rows_from_statistics,
                          settled_boss_damage_rates, team_status, format_compact)
 import stage_names
 from game_assets import current as game_assets, display_enemies, display_statistics
@@ -1831,6 +1831,13 @@ class DesktopState:
                     pending = ('次伤害命中未归属' if 'unscoped_hits' in settlement
                                else '次命中的归属或目标待确认')
                     coverage_note = f'全队{scope}覆盖不完整 · {unassigned} {pending}'
+            if player_resource_gap(statistics):
+                event_total = config.effective_only or config.boss_scope or statistics.get('event_only_projection')
+                if event_total:
+                    team_total_complete = False
+                if event_total or config.rate_basis is RateBasis.ENGAGEMENT:
+                    team_rate_complete = False
+                    coverage_note = ' · '.join(filter(None, (coverage_note, '存在未绑定原击的资源变化')))
         view = asdict(render_panel(config, rows,
                                    team_complete=complete, team_reason=reason,
                                    team_note=note, team_coverage_note=coverage_note,

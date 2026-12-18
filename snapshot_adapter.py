@@ -18,6 +18,7 @@ from autochess_context import (NATIVE_AUTOCHESS_CHARACTER_COUNTERS, lookup_nativ
 from character_catalog import load_character_names
 from roster import CharacterEntry, RosterSnapshot
 from stats_core import ENEMY_STATE_KINDS, Statistics
+from atomic_hp import ResourceDecision
 from event_stream import EventStream, StreamGap
 from event_probe import native_autochess_context_bound, native_autochess_event_baseline
 from source_classification import classify_unmapped_source
@@ -413,6 +414,8 @@ class BattleStatisticsAdapter:
             self.event_stream.accept(None, (), False, False, False, hp_evidence, damage_components, **event)
             return
         if kind == 'atomic_hp_commit':
+            if type(damage_components) is ResourceDecision and damage_components.sources:
+                damage_components = damage_components.for_player(self._resource_source)
             self.event_stream.accept(None, (), False, False, False, hp_evidence, damage_components, **event)
             return
         source = event.get('source')
@@ -584,6 +587,33 @@ class BattleStatisticsAdapter:
         else:
             self.event_stream.accept(None, (), False, True,
                 False, hp_evidence, damage_components, settlement_identity=self._world_settlement_identity(raw), **payload)
+
+    def _resource_source(self, source):
+        """Narrow coverage only with a verified roster member or a proven exclusion."""
+        key, uid = source.key, source.character_uid
+        unknown = ('unknown', None, None)
+        if key in self.mapping_conflicts or key in self.owner_map.ambiguous_cids:
+            return unknown
+        if classify_unmapped_source(key) is not None:
+            if (key in self.owner_map.owners or key in self.source_aliases or key in self.unknown_sources
+                    or key in self.owner_map.unknown_token_cids
+                    or any(self._settlement_host(token) is not None
+                           for token in self.settlement_tokens.get(key, ()))):
+                return unknown
+            return ('foreign', None, None)
+        # Unlike a registered hit, an unbound write cannot use a name-only
+        # host remap. Both the member key and data UID must agree.
+        entries = self.settlement_roster.get(uid)
+        if uid is None or not entries or len(entries) != 1:
+            return unknown
+        entry, = entries
+        if entry.cid != key:
+            return unknown
+        actor = self._settlement_host(entry) if entry.is_token else entry
+        if (actor is None or type(actor.player_side) is not int or actor.cid in self.mapping_conflicts
+                or actor.cid in self.owner_map.ambiguous_cids):
+            return unknown
+        return self._settlement_owner(actor, actor_uid=actor.unique_id)
 
     def _settlement_identity(self, source, uid):
         """Resolve a hit using its UID and the battle's verified player side."""

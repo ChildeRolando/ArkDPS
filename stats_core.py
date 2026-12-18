@@ -145,6 +145,9 @@ class Statistics:
         self.settlement_sides_known = False
         self.settlement_stream_incomplete = False
         self.settlement_source_incomplete = set()
+        self.resource_identity_observed = False
+        self.resource_coverage = dict(version=1, commits=0, hp_unreconciled=0, allocation_gaps=0,
+                                      outside_player=0, owner_scoped=0, unresolved=0)
         self.settled = {}
         self.settled_boss = {}
         self.settlement_missing = {}
@@ -499,6 +502,35 @@ class Statistics:
                     if damage_components.shield_total_known and hp_valid and nominal is not None
                     and shield_valid else None)
         return hp, hp_evidence, shield, nominal, before, after, overkill, complete
+
+    def observe_resource_commit(self, decision, *, world_only):
+        """Record physical continuity separately from exposure to a missing hit.
+
+        Neither an observed resource movement nor its source is a payable hit.
+        The world still lacks a complete attacker breakdown for unallocated HP.
+        """
+        coverage = self.resource_coverage
+        coverage['commits'] += 1
+        if decision is None:
+            return
+        self.resource_identity_observed |= decision.has_identity_evidence
+        if not decision.hp_reconciled:
+            coverage['hp_unreconciled'] += 1
+        gap, owners = decision.gap, decision.owners
+        if gap is None:
+            return
+        coverage['allocation_gaps'] += 1
+        if gap.hp:
+            self.observe_enemy_damage(complete=False)
+        if world_only or owners is None:
+            coverage['unresolved'] += 1
+            if not world_only:
+                self.settlement_stream_incomplete = True
+        elif owners:
+            coverage['owner_scoped'] += 1
+            self.settlement_source_incomplete.update(owners)
+        else:
+            coverage['outside_player'] += 1
 
     def record_damage_settlement(self, when, state, owner, actor, source, target, target_uid, instance,
                                  hp, shield, complete, kind, nominal, before, after, *, killed=None,
@@ -2196,6 +2228,7 @@ class Statistics:
             row['overkill_coverage_complete'] for row in rows.values())
         if self.settlement_enabled and self.damage_settlement_version >= 7:
             overkill_complete &= not self.settlement_unassigned['hits']
+            overkill_complete &= not self.resource_coverage['owner_scoped']
         result = {
             'session': self.session, 'game_time': self.now, 'ended': self.end_time is not None,
             'coverage_start': self.start_time,
@@ -2213,6 +2246,10 @@ class Statistics:
             if self._ledger_only:
                 result['atomic_hp_settlement_version'] = 8
                 result['hp_settlement_basis'] = LEDGER_ONLY_BASIS
+                # Older C8 archives are compared literally at replay. Only
+                # publish this optional summary after seeing the new evidence.
+                if self.resource_identity_observed:
+                    result['resource_coverage'] = self.resource_coverage.copy()
                 if self.enemy_rank_catalog is not None:
                     result['enemy_rank_catalog'] = self.enemy_rank_catalog
                 if self.unapplied_modifiers:

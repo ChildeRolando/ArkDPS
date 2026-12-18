@@ -5,7 +5,7 @@ cache. The producer owns HP flow; the consumer checks references/arithmetic and
 continues to own actor, scope, deployment and skill attribution.
 """
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import re
 
 from atomic_resources import (_detached_finish, MAX_FRAMES, MAX_SAFE, MAX_TARGETS,
@@ -31,6 +31,41 @@ class ResourceGap:
     missing_observation: bool = False
 
 
+@dataclass(frozen=True)
+class ResourceSource:
+    key: str
+    instance_uid: int
+    character_uid: int | None
+
+
+@dataclass(frozen=True)
+class ResourceDecision:
+    """Consumer evidence for a root, independent of the per-hit payment map.
+
+    None means that the player's exposure is unknown. An empty owner tuple
+    requires positive exclusion of every affected source in this scope.
+    """
+    sequence: int
+    hp_reconciled: bool
+    gap: ResourceGap | None
+    sources: tuple[ResourceSource, ...] = ()
+    has_identity_evidence: bool = False
+    owners: tuple[str, ...] | None = None
+
+    def for_player(self, resolve):
+        if not self.sources:
+            return self
+        owners = set()
+        for source in self.sources:
+            state, owner, actor_uid = resolve(source)
+            if state == 'foreign':
+                continue
+            if state != 'local' or not owner or not _integer(actor_uid):
+                return replace(self, owners=None)
+            owners.add(owner)
+        return replace(self, owners=tuple(sorted(owners)))
+
+
 @dataclass
 class SettlementBatch:
     """Only consumed after the entire prefix, including all roots, passed."""
@@ -38,9 +73,10 @@ class SettlementBatch:
     components: dict = field(default_factory=dict)
     gaps: dict = field(default_factory=dict)
     losses: dict = field(default_factory=dict)
+    resources: dict = field(default_factory=dict)
 
     def decision(self, event):
-        table = self.gaps if event['kind'] == COMMIT else self.components
+        table = self.resources if event['kind'] == COMMIT else self.components
         return table.get(event['sequence'])
 
 
@@ -313,10 +349,11 @@ def _retirement_reference(check, target, hit, observations, remaining):
 class _ObservedAllocation:
     owned: float = 0
     bindable: float = 0
+    unbound: float = 0
     changed_frame: bool = False
 
 
-def unverified_debit_conflicts(body, amount_for):
+def unverified_debit_conflicts(body, amount_for, *, exact=False):
     """Compare denied C8 declarations to physical debits. Never authorize a payment.
 
     The producer adds frame amounts in entry order, independently of transfer
@@ -335,6 +372,8 @@ def unverified_debit_conflicts(body, amount_for):
         seen.owned += value
         if frame['event_sequence'] is not None:
             seen.bindable += value
+        else:
+            seen.unbound += value
     conflicts = {}
     for index, seen in denied.items():
         target = body['targets'][index]
@@ -347,9 +386,52 @@ def unverified_debit_conflicts(body, amount_for):
         if (bound is None or not 0 <= bound <= seen.bindable
                 or target['unbound_hp_debit'] == 0 and bound != seen.owned):
             reasons.append('bound_debit_mismatch')
+        if exact and (bound != seen.bindable or target['unbound_hp_debit'] != seen.unbound
+                      or target['unattributed_hp_debit'] != 0 or target['total_hp_debit'] != seen.owned):
+            reasons.append('incomplete_allocation')
         if reasons:
             conflicts[index] = reasons
     return conflicts
+
+
+def _gap_sources(body, nodes, movements, hits, gap):
+    """A partial list must never narrow the scope of the omitted part."""
+    if not movements.hp_reconciled or gap.missing_observation or not body.get('observations'):
+        return ()
+    if unverified_debit_conflicts(body, movements.observed_amount, exact=True):
+        return ()
+    required = {owner for owner in movements.observed_debits if nodes[owner]['event_sequence'] is None}
+    if gap.hp and not required:
+        return ()
+    # Bind all observed debits/layers by invocation, never by amount or proximity.
+    sources, affected = {}, {}
+    for item in body['observations']:
+        owner = item['frame_id']
+        exposed = owner in required or item['shield_layers']
+        source = item.get('source_identity')
+        if source is None:
+            if exposed:
+                return ()
+            continue
+        # A recovery or a stationary observation cannot cause a coverage
+        # gap, but a contradictory identity for the same instance can
+        # invalidate the evidence used to exclude a debit.
+        value = ResourceSource(source['key'], source['instance_uid'], source['character_uid'])
+        if sources.setdefault(value.instance_uid, value) != value:
+            return ()
+        if exposed:
+            affected[value.instance_uid] = value
+            required.discard(owner)
+    if required:
+        return ()
+    for hit in hits.values():
+        uid = hit.get('source_instance_uid')
+        if uid is not None and not _integer(uid):
+            return ()
+        source = sources.get(uid)
+        if source and (hit.get('source'), hit.get('source_character_uid')) != (source.key, source.character_uid):
+            return ()
+    return tuple(affected.values())
 
 
 def _resolve_transfers(record, body, nodes, hits, observed_events, observations, fresh_floor, resolutions):
@@ -564,9 +646,15 @@ def _commit(record, pending, batch, version, observed_events, target_observation
         if loss is not None:
             batch.losses[record['sequence']] = loss
         missing = loss is not None and loss.may_hide_observation
+        seq = record['sequence']
+        has_identity = any('source_identity' in item for item in body.get('observations', ()))
         if hp_gap or shield_gap or missing:
-            seq = record['sequence']
-            batch.gaps[seq] = ResourceGap(seq, hp_gap, shield_gap, missing)
+            gap = batch.gaps[seq] = ResourceGap(seq, hp_gap, shield_gap, missing)
+            batch.resources[seq] = ResourceDecision(seq, movement_evidence.hp_reconciled, gap,
+                _gap_sources(body, nodes, movement_evidence, hits, gap) if has_identity else (), has_identity)
+        elif not movement_evidence.hp_reconciled or has_identity:
+            batch.resources[seq] = ResourceDecision(seq, movement_evidence.hp_reconciled, None,
+                                                    has_identity_evidence=has_identity)
     pending.pop(root, None)
 
 
