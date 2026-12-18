@@ -6,8 +6,8 @@ const {installOwnedShield}=require('./event_probe_atomic_shield_layers_fixture')
 const {applyBlocks}=require('./ledger_resource_flow_fixture');
 const fixed=x=>BigInt(x)*(1n<<32n);
 
-function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=true,output=false,missingOperation,
-              early=false,unit=true,write=true,friendly=false,keyPrefix}={}){
+function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=true,output=false,missingOperation,missing,
+              early=false,during=false,unit=true,write=true,friendly=false,keyPrefix}={}){
   const {f,source,explicit,enemy}=harness({main:true,hitEvidence:true,shieldExecute:true});
   if(['omit_observation','omit_hit','omit_all'].includes(fault)){
     f.context.dropPart=fault;
@@ -55,17 +55,29 @@ function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=t
   // callbacks remain readable in both direct and held-record executions.
   const operationField=missingOperation&&mod.add(missingOperation.field==='type'?0x68:0x60);
   const unreadable=owned?undefined:{valueOf(){throw Error('unavailable operation');}};
+  const opening=100-(early&&outer==='same'?10:0);
+  function mask(edge,restore=false){
+    if(missing?.edge!==edge)return;
+    if(missing.field==='hp')f.write(target.add(0x40),restore?fixed(opening):undefined);
+    else if(missing.field==='target')f.write(mod.add(0x10),restore?target:nil);
+    else throw Error('unknown input field');
+  }
   if(missingOperation?.entry)f.write(operationField,unreadable);
+  mask('apply');
   const child=enter(target,mod);
+  mask('apply',true);
   if(missingOperation?.entry)f.write(operationField,missingOperation.field==='type'?type:0);
+  if(during)parentWrite();
   if(unit){
+    mask('unit');
     const c=call();take.onEnter.call(c,[target,mod,nil]);
+    mask('unit',true);
     if(layers.length)applyBlocks(f,{source:who,explicit:source,target,mod,incoming,layers,type,keyPrefix});
     if(fault==='unit')f.write(mod,source);
     take.onLeave.call(c);
     if(fault==='unit')f.write(mod,who);
   }
-  const end=100-(early&&outer==='same'?10:0)-move;
+  const end=opening-move;
   if(write)store(target,end);
   f.write(mod.add(0x48),fixed(-move));
   if(output){
@@ -77,7 +89,7 @@ function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=t
   if(missingOperation?.exit)f.write(operationField,unreadable);
   apply.onLeave.call(child);
   if(parent){
-    if(!early)parentWrite();
+    if(!early&&!during)parentWrite();
     apply.onLeave.call(parent);
   }
   const replay=held?held.finish():null,mark=f.mark();

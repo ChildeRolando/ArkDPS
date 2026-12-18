@@ -3170,6 +3170,12 @@ function buff(p){return {key:str(p.add(0x208).readPointer()),source:p.add(0x18).
 // Modifier callbacks receive a pointer to m_source; the remaining fields follow
 // the verified class metadata shifted by that header (value, realDelta, ...).
 function targetHp(p){if(!p||p.isNull())return null;const value=fp(p.add(0x40));return Number.isFinite(value)&&value>=0&&value<1e9?value:null;}
+// The modifier target and an HP endpoint are separate observations. Losing
+// the latter cannot erase a writer or redirect it to a different call.
+function modifierOpeningHp(target){
+ if(!atomicHitEvidence)return targetHp(target);
+ try{return targetHp(target);}catch(_){return null;}
+}
 function targetKey(p){if(!p||p.isNull())return null;try{return readEntityCid(p)||null;}catch(e){return null;}}
 function directHealingProof(scope,amount){
  const result={amount,modifier_actual_delta:null,hp_before:null,hp_after:null,
@@ -3230,9 +3236,11 @@ function atomicTopFrameForTarget(tx,targetId){
  if(!raw)return null;
  if(raw.length>ATOMIC_MAX_STACK){tx.incompleteCause??='stack_capacity';return null;}
  for(let i=raw.length-1;i>=0;i--){
-  const call=raw[i];
-  // A foreign or untracked frame shields its ancestor from misattribution.
-  if(atomicTargetKey(call.target)===targetId)return tx.frames.get(call.atomicFrameId)??null;
+  const call=raw[i],candidate=atomicTargetKey(call.target);
+  // Only an observed different target can exclude this call. A missing
+  // target leaves an unowned write, even with a matching ancestor.
+  if(candidate===targetId)return tx.frames.get(call.atomicFrameId)??null;
+  if(atomicHitEvidence&&candidate===null)return null;
  }
  return null;
 }
@@ -7133,7 +7141,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     if(this.name.endsWith('.OnAfterOutputDamage')){
      // args[0] is the hidden IL2CPP `this` receiver; modifier is args[1].
      this.mod=args[1];
-     try{this.target=this.mod.add(0x10).readPointer();if(traceHpContext)this.hpBefore=targetHp(this.target);}catch(e){this.target=null;this.hpBefore=null;}
+     try{this.target=this.mod.add(0x10).readPointer();if(traceHpContext)this.hpBefore=modifierOpeningHp(this.target);}catch(e){this.target=null;this.hpBefore=null;}
      captureSettlementDomain(this);
      try{
       if(!atomicUseSourceReference(this,this.mod)){
@@ -7180,7 +7188,11 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      const sourceOwner=atomicSourceReferenceEnabled()?damageModifier(this.tid,this.mod):null;
      try{
       this.target=this.receiver&&!this.receiver.isNull()?this.receiver:this.mod.add(0x10).readPointer();
-      this.hpBefore=targetHp(this.target);
+      // C8 takes enemy HP endpoints from Apply and its writers. Unit owns
+      // the hit observation. Only tracing and the non-enemy lifecycle
+      // check still consume a separate Unit balance.
+      if(!atomicHitEvidence||traceHpContext||sourceOwner?.settlementDomainEntry?.kind==='unrelated')
+       this.hpBefore=modifierOpeningHp(this.target);
      }catch(e){atomicBindHpSource(this,sourceOwner);this.ignore=true;return;}
      try{
       if(!atomicUseSourceReference(this,this.mod)){
@@ -7223,7 +7235,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     if(this.name==='Entity.ApplyModifier'){
      this.nativeScopeKey=nativeAutoStage?.enabled?(nativeAutoEffective?.scope_key??null):undefined;
      this.mod=args[1];
-     try{this.target=this.mod.add(0x10).readPointer();this.hpBefore=targetHp(this.target);}catch(e){this.target=null;this.hpBefore=null;}
+     try{this.target=this.mod.add(0x10).readPointer();this.hpBefore=modifierOpeningHp(this.target);}catch(e){this.target=null;this.hpBefore=null;}
      captureSettlementDomain(this);
      observeNestedTargetSettlement(this);
      try{
