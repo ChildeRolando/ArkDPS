@@ -373,7 +373,8 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                 and _integer(item['frame_id']), 'invalid resource observation')
             owner = item['frame_id']
             node = nodes.get(owner)
-            _require(node is not None and node['event_sequence'] is None and owner not in owners,
+            _require(node is not None and node['target_index'] is not None
+                     and node['event_sequence'] is None and owner not in owners,
                      'resource observation reuses an original')
             owners.add(owner)
             target = body['targets'][node['target_index']]
@@ -409,7 +410,8 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                  and _integer(fact['frame_id']), 'invalid component fields')
         owner = fact['frame_id']
         node = nodes.get(owner)
-        _require(node is not None and owner not in owners, 'invalid or repeated component owner')
+        _require(node is not None and node['target_index'] is not None and owner not in owners,
+                 'invalid or repeated component owner')
         owners.add(owner)
         target = body['targets'][node['target_index']]
         hit = hits.get(node['event_sequence'])

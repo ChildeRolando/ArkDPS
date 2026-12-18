@@ -3265,19 +3265,53 @@ function atomicMarkForeignWrites(targetId,thread){
  }
  return competing;
 }
-function atomicOpenTransactionForWrite(targetId,thread){
+function atomicOpenTransactionForWrite(targetId,thread,write){
  const cross=atomicMarkForeignWrites(targetId,thread);
- const tx=atomicTransactions.get(atomicTxKey(null,thread));
+ let tx=atomicTransactions.get(atomicTxKey(null,thread));
+ if(!tx&&atomicHitEvidence&&write?.enemyTarget&&enemyDamageReady)
+  tx=atomicRootTransactionFor(write.when,thread);
  return tx?{tx,cross}:null;
 }
-function atomicRootTransactionFor(when,thread){
+// A skipped return can leave an older raw stack below a fresh call. It
+// cannot hold a new transaction open or claim its writes across clocks.
+function atomicUnboundRoot(when,thread,entering){
+ const raw=activeApplyScopes.get(thread);
+ let i=raw?.length??0,boundary=null;
+ if(entering&&raw?.[i-1]===entering)i--;
+ while(i>0){
+  const outer=raw[--i];
+  if(outer.atomicFrameId!==undefined||outer.atomicBoundaryId!==undefined||!sameAtomicScope(outer.when))break;
+  if(!sameMitigationTime(outer.when,when)){
+   // A writer itself crossing the innermost open callback is a gap.
+   if(!entering&&!boundary)fatal??='atomic HP writer crossed its root clock';
+   break;
+  }
+  boundary=outer;
+ }
+ return boundary;
+}
+function atomicRootTransactionFor(when,thread,entering){
  const key=atomicTxKey(when,thread);
  let tx=atomicTransactions.get(key);
  if(!tx){
+  // The outer Apply supplies a real clock and extent even if it has no
+  // eligible target. Open it lazily on the first observed writer or child.
+  // Do not manufacture an Apply for a setter outside this thread's stack.
+  const boundary=atomicHitEvidence?atomicUnboundRoot(when,thread,entering):null;
+  if(!entering&&!boundary)return null;
   if(atomicTransactions.size>=ATOMIC_TX_LIMIT){atomicLedgerOverflowed++;return null;}
   tx={scope:damageSettlementScope,thread,frames:new Map(),stack:[],targets:new Map(),originalScopes:new Map(),
-   enteredAt:when.game_time,incompleteCause:null};atomicTransactions.set(key,tx);
+   enteredAt:(boundary?.when??when).game_time,incompleteCause:null};atomicTransactions.set(key,tx);
   if(atomicHitEvidence)tx.transfers=[];
+  if(boundary){
+   // No atomicFrameId: this boundary can never own a write, component
+   // or original. The observed setter identifies its own target instead.
+   const frame={frameId:++atomicFrameSequence,parentFrameId:0,scope:boundary,
+    targetId:null,targetIndex:null,uid:null,source:null,sourceCharacterUid:null,
+    damageType:null,atomicHpDebit:null,hpSpan:[0,null],hpEndpoints:[null,null]};
+   tx.frames.set(frame.frameId,frame);tx.stack.push(frame);
+   boundary.atomicBoundaryId=frame.frameId;
+  }
  }
  return tx;
 }
@@ -3779,7 +3813,7 @@ function atomicShieldBuffAbort(call){
 // and the same active owner may later consume either closing observation.
 function atomicBeginHpWriter(write){
  if(!atomicLedgerWire)return;
- const open=atomicOpenTransactionForWrite(write.key,write.thread);
+ const open=atomicOpenTransactionForWrite(write.key,write.thread,write);
  if(!open)return;
  write.atomicTx=open.tx;
  write.atomicOwnerId=atomicTopFrameForTarget(open.tx,write.key)?.frameId??0;
@@ -3992,8 +4026,8 @@ function atomicFrameEnter(scope,hpBefore,shieldBefore,threadId,damageType){
  try{
   // Reclaim a slot stranded by a skipped onLeave before reusing it.
   atomicReclaimStaleTransaction(scope.when,threadId);
-  if(fatal)return;
-  const tx=atomicRootTransactionFor(scope.when,threadId);
+  if(fatal||atomicHitEvidence&&(!scope.target||scope.target.isNull()))return;
+  const tx=atomicRootTransactionFor(scope.when,threadId,scope);
   if(!tx)return;
   if(tx.incompleteCause!==null)return;
   if(tx.stack.length>=ATOMIC_MAX_STACK){tx.incompleteCause='stack_capacity';return;}
@@ -4656,7 +4690,7 @@ function atomicRootNeedsReceipt(tx){
   if(frame.atomicHpEvent||atomicUnassignedWrite(frame)||atomicResourceObservation(tx,frame))return true;
  return false;
 }
-function atomicEmitHpCommit(tx,scope,end){
+function atomicEmitHpCommit(tx,scope,end,rootId){
  if(!atomicHpMain)return;
  const pending=Array.from(tx.frames.values()).filter(frame=>frame.atomicHpEvent);
  // Retain observed transfers even when this root has no payable original.
@@ -4808,7 +4842,7 @@ function atomicEmitHpCommit(tx,scope,end){
   // original was present. One reference per omitted payload at most.
  }
  const receipt=record(null,'atomic_hp_commit',0,end,{method:'atomic_hp_commit',atomic_hp_commit:{
-  version:atomicCommitVersion,root_frame_id:scope.atomicFrameId,complete,targets,frames,intervals,components,
+  version:atomicCommitVersion,root_frame_id:rootId,complete,targets,frames,intervals,components,
   ...(atomicHitEvidence?{transfers:tx.transfers}:{}),...(observations?{observations}:{}),
   ...(interruptions?{interruptions}:{}),...(writeWindows?{write_windows:writeWindows}:{}),
   ...(omittedFrames?{omitted_frames:omittedFrames}:{}),component_omitted:componentOmitted}});
@@ -4979,8 +5013,9 @@ function atomicObserveTargetIntervalExit(tx,frame,ledger,end){
 // frame's pending hit resolution.
 function atomicFrameExit(scope,end){
  if(stopped||fatal||!sameAtomicScope(scope.when))return;
+ const closingId=scope.atomicFrameId??scope.atomicBoundaryId;
  const key=atomicTxKey(scope.when,scope.tid),tx=atomicTransactions.get(key);
- const frame=tx?.frames.get(scope.atomicFrameId);
+ const frame=tx?.frames.get(closingId);
  if(!frame)return;
  // The queue can retire a child before its root closes. Bind the exact
  // frozen original and its observed scope at frame close. This table
@@ -5045,7 +5080,7 @@ function atomicFrameExit(scope,end){
  if(overflowed)atomicLedgerOverflowed++;
  const boundFramesBySequence=new Map();
  for(const frame of tx.frames.values()){
-  frame.atomicEventMatched=atomicFrameEventMatches(frame,scope.atomicFrameId,tx.originalScopes);
+  frame.atomicEventMatched=atomicFrameEventMatches(frame,closingId,tx.originalScopes);
   const event=atomicOriginalEvent(frame);
   frame.atomicEventBound=frame.atomicEventMatched&&event.frame===frame.scope.when.frame&&
    event.game_time===frame.scope.when.game_time&&
@@ -5142,7 +5177,7 @@ function atomicFrameExit(scope,end){
  // V6 diagnostics describe the final canonical publication decision, after
  // budget and identity checks. The commit is an existing business event;
  // diagnostics still allocate no sequence or delivery/ACK authority.
- const rootCommitSequence=atomicShieldTotal?atomicEmitHpCommit(tx,scope,end):null;
+ const rootCommitSequence=atomicShieldTotal?atomicEmitHpCommit(tx,scope,end,closingId):null;
  const rootTrace=atomicShieldTotal?atomicShieldTracePublish(frame):null;
  let shadowNotes=0;
  for(const frame of tx.frames.values()){
@@ -5155,13 +5190,13 @@ function atomicFrameExit(scope,end){
   if(!ledger||!frame.atomicEventMatched||!frame.atomicEventBound&&ledger.hp_issue===null){
    if(frame.shieldTotalCapture&&(!frame.atomicEventMatched||!frame.atomicEventBound)&&shadowNotes<ATOMIC_MAX_SHADOW_NOTES){
     atomicShieldTotalFail(frame,'unbound_original','emit');shadowNotes++;
-    recordHpContext({kind:'atomic_settlement_shadow',version:1,root_frame_id:scope.atomicFrameId,
+     recordHpContext({kind:'atomic_settlement_shadow',version:1,root_frame_id:closingId,
      frame_id:frame.frameId,parent_frame_id:frame.parentFrameId,event_sequence:null,
      frame:end.frame,game_time:end.game_time,target_uid:frame.uid?String(frame.uid):null,
      source:frame.source,source_character_uid:frame.sourceCharacterUid,damage_type:frame.damageType,
      hp_verified:false,frame_attribution_verified:false,shield_verified:false,ledger:ledger??{},
      shield_total_capture:{...frame.shieldTotalCapture},
-     ...(frame.frameId===scope.atomicFrameId&&rootTrace?{shield_total_trace:rootTrace}:{})},true,rootCommitSequence);
+      ...(frame.frameId===closingId&&rootTrace?{shield_total_trace:rootTrace}:{})},true,rootCommitSequence);
    }
    atomicLedgerUnpublishedFrames++;continue;
   }
@@ -5180,7 +5215,7 @@ function atomicFrameExit(scope,end){
    interval.finish_sequence<event.sequence;
   // The journal owns retention and ACK. Its delivery watermark can be later
   // than the hit it describes; event_sequence always names the original hit.
-  recordHpContext({kind:'atomic_settlement_shadow',version:1,root_frame_id:scope.atomicFrameId,
+   recordHpContext({kind:'atomic_settlement_shadow',version:1,root_frame_id:closingId,
    frame_id:frame.frameId,parent_frame_id:frame.parentFrameId,event_sequence:event.sequence,
    frame:event.frame,game_time:event.game_time,
    round:stamp?.status==='available'?stamp.round:null,phase:stamp?.status==='available'?stamp.phase:null,
@@ -5191,10 +5226,10 @@ function atomicFrameExit(scope,end){
    frame_attribution_verified:ledger.frame_attribution_issue===null,shield_verified:false,ledger,
    ...(frame.componentCapture?{component_capture:{...frame.componentCapture}}:{}),
    ...(frame.shieldTotalCapture?{shield_total_capture:{...frame.shieldTotalCapture}}:{}),
-   ...(frame.frameId===scope.atomicFrameId&&rootTrace?{shield_total_trace:rootTrace}:{}),
+    ...(frame.frameId===closingId&&rootTrace?{shield_total_trace:rootTrace}:{}),
    ...(intervalBound?{target_hp_interval:interval}:{})},true,rootCommitSequence);
  }
- if(!atomicShieldTotal)atomicEmitHpCommit(tx,scope,end);
+ if(!atomicShieldTotal)atomicEmitHpCommit(tx,scope,end,closingId);
 }
 function atomicLedgerQuality(){
  return {atomic_ledger_version:1,atomic_ledger_wire:true,transactions_open:atomicTransactions.size,
@@ -7526,10 +7561,10 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     if(this.tracksModifier){
      try{
       try{finalizeModifierSettlement(this,endStamp);}
-      finally{if(this.atomicFrameId!==undefined)atomicFrameExit(this,endStamp);}
+      finally{if(this.atomicFrameId!==undefined||this.atomicBoundaryId!==undefined)atomicFrameExit(this,endStamp);}
      }finally{if(atomicHpMain)this.atomicHpReturn=null;}
      leaveModifier(this);
-    }
+    }else if(this.atomicBoundaryId!==undefined)atomicFrameExit(this,endStamp);
     if(this.started){active--;const left=(activeHooks.get(this.name)||1)-1;if(left>0)activeHooks.set(this.name,left);else activeHooks.delete(this.name);}
    }
   }

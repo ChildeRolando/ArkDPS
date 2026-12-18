@@ -69,7 +69,8 @@ def component_loss(body, nodes):
     if not count:
         _require('omitted_frames' not in body, 'unexpected omission references')
         return None
-    available = set(nodes)
+    available = {key for key, node in nodes.items() if node['target_index'] is not None}
+    _require(count <= len(available), 'component loss on unbound root')
     for group in (body['components'], body.get('observations', [])):
         _require(type(group) is list and len(group) + count <= len(available), 'invalid component bound')
         for row in group:
@@ -286,7 +287,7 @@ def _target_windows(body, nodes, primary, floor, stop, bind_window):
     """Index declarations only. The transfer stack proves who can open and close each one."""
     rows, targets = body['intervals'], body['targets']
     _require(type(rows) is list and len(rows) <= len(nodes), 'invalid target window bound')
-    if len(targets) == 1:
+    if len(targets) == 1 and primary is not None:
         _require(not rows, 'unexpected primary target window')
         return {}
     by_owner, groups = {}, {}
@@ -299,7 +300,7 @@ def _target_windows(body, nodes, primary, floor, stop, bind_window):
         node = nodes[owner]
         index = node['target_index']
         entered, exited = row['entry_sequence'], row['exit_sequence']
-        _require(index != primary and targets[index]['verified']
+        _require(index is not None and index != primary and targets[index]['verified']
                  and _integer(entered, zero=True) and _integer(exited, zero=True)
                  and floor <= entered <= exited < stop and (version == 6 or entered < exited)
                  and isinstance(row['target_cid'], str) and 0 < len(row['target_cid']) <= 128,
@@ -516,6 +517,8 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
         node = stack.pop()
         owner, index = node['frame_id'], node['target_index']
         advance(node['hp_span'][1])
+        if index is None:
+            return
         outer = active[index][0]
         active[index].pop()
         if owner_steps is not None:
@@ -570,6 +573,14 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
         advance(span[0])
         entry_positions[key] = len(order)
         endpoints = node['hp_endpoints']
+        if index is None:
+            # This root supplies only the extent of an observed invocation.
+            # Never add it to the per-target owner stack. Its children still
+            # need real target windows, even if only one instance was seen.
+            _require(key == body['root_frame_id'] and node['target_uid'] is node['event_sequence'] is None
+                     and endpoints == [None, None], 'unbound root claims target evidence')
+            stack.append(node)
+            continue
         _require(type(endpoints) is list and len(endpoints) == 2
                  and all(n is None or _number(n) for n in endpoints), 'invalid frame HP endpoints')
         if targets[index]['verified']:
@@ -885,7 +896,8 @@ def replay_resources(body):
         seq = frame['event_sequence']
         _require(_integer(key) and key not in nodes and _integer(parent, zero=True)
                  and (parent in nodes if nodes else parent == 0 and key == body['root_frame_id'])
-                 and _integer(index, zero=True) and index < len(targets) and (seq is None or _integer(seq)),
+                 and (index is None and parent == 0 or _integer(index, zero=True) and index < len(targets))
+                 and (seq is None or _integer(seq)),
                  'invalid audit frame')
         nodes[key] = frame
     trace = ResourceTrace(write_windows={}, writes=[], breaks={}, absorption={}, debits={}, recoveries={}, rebases={},
@@ -901,7 +913,8 @@ def replay_resources(body):
         _require(type(group) is list and len(group) <= len(nodes), 'invalid audit components')
         for item in group:
             owner = item['frame_id']
-            _require(_integer(owner) and owner in nodes and owner not in seen, 'ambiguous resource owner')
+            _require(_integer(owner) and owner in nodes and nodes[owner]['target_index'] is not None
+                     and owner not in seen, 'ambiguous resource owner')
             seen.add(owner)
             target = targets[nodes[owner]['target_index']]
             layers = item.get('shield_layers')

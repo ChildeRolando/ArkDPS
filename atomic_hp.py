@@ -482,6 +482,14 @@ def _commit(record, pending, batch, version, observed_events, target_observation
                      'frame is disconnected or cyclic')
         nodes[node['frame_id']] = node
         index = node['target_index']
+        if version == 8 and index is None:
+            # Only the outer call can bound a transaction without a target.
+            # It cannot name a recipient, claim even zero, or bind an event.
+            # The movement replay verifies the target-free range itself.
+            _require(node['frame_id'] == root and node['source'] is node['source_character_uid'] is None
+                     and node['damage_type'] is node['hp_loss'] is node['event_sequence'] is None,
+                     'claim on unbound root')
+            continue
         _require(type(index) is int and 0 <= index < len(targets), 'invalid target index')
         target = targets[index]
         _require(node['source'] is None or isinstance(node['source'], str)
