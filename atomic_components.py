@@ -358,7 +358,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
     intervals = {interval['frame_id']: interval for interval in body['intervals']}
     own_finishes = {interval['finish_sequence']: interval['frame_id'] for interval in body['intervals']
                     if interval.get('finish_sequence') is not None}
-    resources, result, owners = ShieldLedger(), {}, set()
+    resources, result, owners = ShieldLedger(nodes=nodes if ledger_only else None), {}, set()
     header = {'version', 'frame_id', 'entry_sequence', 'exit_sequence', 'target_cid', 'source_instance_uid'}
     fields = header | {'nominal', 'mitigation', 'shield_layers', 'terminal'}
     dependents = None
@@ -384,7 +384,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
                      and (status == 'instance' or node['source'] is None and node['source_character_uid'] is None),
                      'inconsistent observation reference')
             _require(owner in writers or layers or total is not None, 'empty resource observation')
-            resources.observe(target, layers)
+            resources.observe(target, layers, owner=owner)
             if total is not None:
                 _require(status in ('instance', 'explicit_null'), 'unbound accumulator')
                 resources.reconcile(total, layers, movement_evidence.observed_amount(owner),
@@ -500,7 +500,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
         if nominal is not None and nominal['method'] == 'formula_matched_return':
             _require(not ledger_only and pair is not None, 'nominal return lacks independent formula match')
 
-        observed_shield = resources.observe(target, shield)
+        observed_shield = resources.observe(target, shield, owner=owner)
         if nominal is not None and nominal['method'] == 'shield_incoming':
             _require(shield is not None and len(shield) > 0
                      and nominal['amount'] == min(shield, key=lambda layer: layer['entry_order'])['incoming'],

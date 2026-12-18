@@ -690,14 +690,61 @@ def _float32(value):
         return None
 
 
+def _frame_visits(nodes):
+    """The application tree has already passed transfer and depth checks."""
+    stack = []
+    for owner, node in nodes.items():
+        while stack and stack[-1] != node['parent_frame_id']:
+            stack.pop()
+            if stack:
+                yield tuple(stack)
+        stack.append(owner)
+        yield tuple(stack)
+    while len(stack) > 1:
+        stack.pop()
+        yield tuple(stack)
+
+
+def _check_shield_order(nodes, edges):
+    # An unrecorded attempt can leave gaps, never duplicate positions or
+    # crossing returns. Match both edges against the earliest eligible frame
+    # visit. Later observations cannot advance back to a completed child.
+    visits = _frame_visits(nodes)
+    active = next(visits, ())
+    pending = []
+    copying = False
+    for position in sorted(edges):
+        owner, version, closing = edges[position]
+        # A copied Execute checks the top Apply on both sides. A direct
+        # modifier reference may instead belong to a still-active ancestor.
+        while active and (active[-1] != owner if version == 2 else owner not in active):
+            _require(not copying, 'intervening Apply during shield copy')
+            active = next(visits, ())
+        _require(active, 'impossible shield owner order')
+        if closing is not None:
+            if version == 2:
+                # The producer disallows another Execute while a copied
+                # modifier is active, even on a different buff or target.
+                _require(not copying, 'overlapping shield copies')
+                copying = True
+            pending.append(closing)
+        else:
+            _require(pending and pending.pop() == position, 'crossed shield callbacks')
+            if version == 2:
+                copying = False
+    _require(not pending, 'unclosed shield callbacks')
+
+
 class ShieldLedger:
     """Each root owns one bounded set of layers, shared across all targets."""
 
-    def __init__(self):
+    def __init__(self, *, nodes=None):
         self.layers = {}
         self.total_layers = self.total_blocks = 0
+        self.nodes = nodes
+        self.edges = None
 
-    def observe(self, target, shield):
+    def observe(self, target, shield, *, owner=None):
         layers = self.layers
         layer_fields = {'version', 'layer_id', 'buff_uid', 'buff_key', 'entry_order', 'exit_order',
                         'before', 'after', 'absorbed', 'incoming'}
@@ -744,6 +791,17 @@ class ShieldLedger:
                              and layer['after'] == _float32(layer['assignment_input'] - layer[
                                  'absorbed' if layer['debit_mode'] == 'absorbed' else 'incoming']),
                              'invalid shield layer v2 receipt')
+                if self.nodes is not None:
+                    if self.edges is None:
+                        self.edges = {}
+                    start, stop = layer['entry_order'], layer['exit_order']
+                    # componentOrder advances at most twice per admitted
+                    # attempt. Paid and unclaimed observations share it.
+                    _require(owner in self.nodes and stop <= 2 * MAX_FRAMES
+                             and start not in self.edges and stop not in self.edges,
+                             'invalid or repeated shield callback position')
+                    self.edges[start] = (owner, layer['version'], stop)
+                    self.edges[stop] = (owner, layer['version'], None)
                 key = int(layer['layer_id'], 16)
                 identity = (layer['buff_uid'], layer['buff_key'], target['target_uid'])
                 bucket = layers.setdefault(key, (identity, []))
@@ -764,6 +822,8 @@ class ShieldLedger:
         return value
 
     def close(self):
+        if self.edges and self.total_layers > 1:
+            _check_shield_order(self.nodes, self.edges)
         for _, receipts in self.layers.values():
             receipts.sort(key=lambda layer: layer['entry_order'])
             for left, right in zip(receipts, receipts[1:]):
@@ -835,7 +895,7 @@ def replay_resources(body):
     # movements. The complete stream preflight owns the loss report.
     component_loss(body, nodes)
     moves = replay_transfers(body, nodes, 0, MAX_SAFE + 1, trace=trace)
-    ledger = ShieldLedger()
+    ledger = ShieldLedger(nodes=nodes)
     seen = set()
     for group in (body['components'], body.get('observations', [])):
         _require(type(group) is list and len(group) <= len(nodes), 'invalid audit components')
@@ -845,7 +905,7 @@ def replay_resources(body):
             seen.add(owner)
             target = targets[nodes[owner]['target_index']]
             layers = item.get('shield_layers')
-            value = ledger.observe(target, layers)
+            value = ledger.observe(target, layers, owner=owner)
             total = item.get('hit_accumulator')
             if total is not None:
                 value = ledger.reconcile(total, layers, moves.observed_amount(owner))
