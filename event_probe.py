@@ -1,4 +1,5 @@
-"""Public event-probe contract and compatibility boundary; no statistics writes."""
+"""PC ledger assembly and event contracts shared with historical replay."""
+from enum import Enum
 from dataclasses import dataclass
 from copy import deepcopy
 from hashlib import sha256
@@ -11,9 +12,17 @@ import time
 from typing import Any, Protocol
 
 
+class ObserverStatus(str, Enum):
+    ATTACHING = 'attaching'
+    READY = 'ready'
+    INCOMPATIBLE = 'incompatible'
+    STOPPED = 'stopped'
+    FAILED = 'failed'
+
+
 @dataclass(frozen=True)
 class AssembledProbeSource:
-    """Host-owned source bytes and provenance, before any Frida transport."""
+    """Host-owned source bytes and provenance, before transport."""
     source: str
     adapter_file: str
     runtime_file: str
@@ -28,12 +37,9 @@ class AssembledProbeSource:
     store_file: str
     store_sha256: str
     store_source_sha256: str
-    legacy_file: str | None
-    legacy_sha256: str | None
-    legacy_source_sha256: str | None
 
     def audit(self):
-        return dict(assembly_version=4, adapter_file=self.adapter_file,
+        return dict(assembly_version=5, adapter_file=self.adapter_file,
                     runtime_file=self.runtime_file, adapter_sha256=self.adapter_sha256,
                     runtime_sha256=self.runtime_sha256,
                     adapter_source_sha256=self.adapter_source_sha256,
@@ -43,25 +49,15 @@ class AssembledProbeSource:
                     context_source_sha256=self.context_source_sha256,
                     store_file=self.store_file, store_sha256=self.store_sha256,
                     store_source_sha256=self.store_source_sha256,
-                    settlement_writer='ledger' if self.legacy_file is None else 'legacy',
-                    legacy_file=self.legacy_file, legacy_sha256=self.legacy_sha256,
-                    legacy_source_sha256=self.legacy_source_sha256)
+                    settlement_writer='ledger')
 
 
-def assemble_probe_source(platform, *, directory=None, read_file=None, ledger_only=False):
-    """Compose whole modules, without rewriting source tokens.
-
-    A caller may supply its already-verified immutable file snapshot. Both
-    compilation and provenance then use that snapshot, not a second disk read.
-    Only the explicitly selected PC ledger profile omits the legacy writer.
-    """
-    names = {'mumu': 'event_probe_android2791.js', 'native_pc': 'event_probe_native_pc.js'}
-    if platform not in names:
-        raise ValueError('unsupported event probe source platform')
-    if type(ledger_only) is not bool or ledger_only and platform != 'native_pc':
-        raise ValueError('invalid ledger-only assembly')
+def assemble_probe_source(platform, *, directory=None, read_file=None):
+    """Join the four PC ledger modules from a single immutable source snapshot."""
+    if platform != 'native_pc':
+        raise ValueError('this ledger candidate supports native PC only')
     directory = Path(__file__).resolve().parent if directory is None else Path(directory)
-    adapter_name, runtime_name = names[platform], 'event_probe_runtime.js'
+    adapter_name, runtime_name = 'event_probe_native_pc.js', 'event_probe_runtime.js'
     adapter_path, runtime_path = directory / adapter_name, directory / runtime_name
     def read(path):
         raw = path.read_bytes() if read_file is None else read_file(path)
@@ -82,22 +78,12 @@ def assemble_probe_source(platform, *, directory=None, read_file=None, ledger_on
     store_bytes = read(directory / store_name)
     store = normalize(store_bytes)
     source = '\n'.join((store, context, adapter, runtime))
-    legacy_name = legacy_hash = legacy_source_hash = None
     digest = lambda text: sha256(text.encode('utf-8')).hexdigest()
-    if not ledger_only:
-        legacy_name = 'event_probe_legacy.js'
-        raw = read(directory / legacy_name)
-        legacy = normalize(raw)
-        if not legacy.startswith('// ArkDPS legacy settlement writer.'):
-            raise ValueError('unsupported legacy settlement writer format')
-        legacy_hash, legacy_source_hash = sha256(raw).hexdigest(), digest(legacy)
-        source += '\n' + legacy
     return AssembledProbeSource(source, adapter_name, runtime_name,
                                 sha256(adapter_bytes).hexdigest(), sha256(runtime_bytes).hexdigest(),
                                 digest(adapter), digest(runtime), digest(source),
                                 context_name, sha256(context_bytes).hexdigest(), digest(context),
-                                store_name, sha256(store_bytes).hexdigest(), digest(store),
-                                legacy_name, legacy_hash, legacy_source_hash)
+                                store_name, sha256(store_bytes).hexdigest(), digest(store))
 
 
 def native_pc_event_source(source, source_build):

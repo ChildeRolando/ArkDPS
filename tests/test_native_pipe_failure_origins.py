@@ -10,8 +10,8 @@ from native_pc import native_hook_source as module
 from test_native_pc_native_hooks import collector
 
 
-def pipe_with_reply(reply):
-    pipe = module.NativePipe.__new__(module.NativePipe)
+def pipe_with_reply(reply, pipe_type=module.NativePipe):
+    pipe = pipe_type.__new__(pipe_type)
     pipe._lock, pipe._id, pipe._poisoned = Lock(), 0, False
     pipe.handle, pipe._buffer = 1, bytearray(reply)
     pipe._io = lambda operation, buffer, size, deadline: size

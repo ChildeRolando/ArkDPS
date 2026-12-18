@@ -15,7 +15,7 @@ from threading import Condition, Event, Thread
 import time
 
 from native_pc import probe_native_pc as access
-from event_observer import ObserverStatus
+from event_probe import ObserverStatus
 from native_pc.native_hook_source import NativeHookEventProbe, PreparedNativeHooks, default_native_staging_root
 from native_pc.windows_dll_loader import RuntimeFailure
 from native_pc.event_source import commit_startup_operation, start_runtime_watcher, cancel_startup_owner

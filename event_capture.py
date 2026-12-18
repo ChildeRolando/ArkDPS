@@ -9,7 +9,7 @@ from copy import deepcopy
 
 from boss_catalog import capture_rank_catalog
 from collector import SampleUnavailable, BattleChanged, UnsupportedVersion
-from event_observer import ObserverReadRetry
+from event_probe import ObserverReadRetry
 from event_probe import (NativePcBinding, NativePcProbeContract, _ROUND_START_BINDING, _ROUND_START_PREFIX_LIMIT,
                          atomic_hp_declared, atomic_hp_settlement_capability,
                          autochess_raw_read_scope, _round_start_integer, _valid_round_start_point,

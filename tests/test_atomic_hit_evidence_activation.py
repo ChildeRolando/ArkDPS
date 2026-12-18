@@ -5,14 +5,13 @@ import sys
 import pytest
 
 from native_pc import internal_entry, native_hook_source
-from test_atomic_ledger_build_flag import _inputs, package
+from test_atomic_ledger_build_flag import package
 from test_atomic_nominal_result_activation import ROOT, installed_manifest
 from test_native_hooks_package import fake_build_environment
 
 
 PROFILE = dict(dev_build_label='49', atomic_hp_main=True, atomic_hp_core=True,
                atomic_ledger_wire=True, atomic_nominal_result=True, atomic_hit_evidence=True)
-PREFIX = 'globalThis.arkdpsAtomicHitEvidence = true;\n'
 
 
 @pytest.mark.parametrize('change', [
@@ -38,16 +37,18 @@ def test_build_source_exact_selection_and_isolation(monkeypatch, requested):
     else:
         manifest['atomic_hit_evidence'] = requested
     monkeypatch.setattr(internal_entry, 'portable_manifest', lambda path: manifest)
+    if requested is not True:
+        with pytest.raises(ValueError, match='C8 manifest'):
+            native_hook_source._native_source(ROOT)
+        return
     assembled, source = native_hook_source._native_source(ROOT)
-    assert assembled.audit()['settlement_writer'] == ('ledger' if requested is True else 'legacy')
+    assert assembled.audit()['settlement_writer'] == 'ledger'
     for function in ('settleDamage', 'publishLegacyDamage', 'atomicHpWrite', 'overkillEvidence',
                      'verifiedInterleavedParent', 'matchOutputSettlement', 'finalizeUnverifiedSettlement'):
-        assert source.count('function ' + function + '(') == int(requested is not True)
-    assert source.count(PREFIX) == int(requested is True)
-    assert 'globalThis.arkdpsAtomicNominalResult = true;\n' in source
-    assert 'globalThis.arkdpsAtomicShieldTotal = true;\n' not in source
-    assert 'globalThis.arkdpsAtomicDiagnostics = true;\n' not in source
-    assert internal_entry.atomic_hit_evidence(ROOT) is (requested is True)
+        assert 'function ' + function + '(' not in source
+    assert 'globalThis.arkdpsAtomic' not in source
+    assert internal_entry.atomic_hit_evidence(ROOT) is True
+    assert source.endswith(assembled.source)
 
 
 def test_source_tree_cannot_opt_in_by_environment(monkeypatch, tmp_path):
@@ -56,13 +57,10 @@ def test_source_tree_cannot_opt_in_by_environment(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize('options', [
-    dict(dev_label=None), dict(atomic_hit_evidence=1), dict(atomic_nominal_result=False),
-    dict(atomic_hp_main=False), dict(atomic_shield_total=True), dict(atomic_support_batch={}),
-    dict(atomic_diagnostics=True), dict(with_events=False), dict(with_native_hooks=True),
-    dict(with_native_events=True), dict(internal_backend=True),
+    dict(dev_label=None), dict(dev_label='0'), dict(with_native_hooks=False), dict(native_hook_dll=None),
 ])
 def test_package_rejects_invalid_profile_before_build(tmp_path, options):
-    config = dict(dev_label='49', atomic_hit_evidence=True, atomic_hp_main=True, atomic_nominal_result=True)
+    config = dict(dev_label='49', with_native_hooks=True, native_hook_dll=tmp_path / 'missing.dll')
     with pytest.raises(ValueError):
         package.build(tmp_path / 'out', version='1.0.0', **(config | options))
     assert not (tmp_path / 'out').exists()
@@ -70,42 +68,64 @@ def test_package_rejects_invalid_profile_before_build(tmp_path, options):
 
 def test_package_manifest_and_offline_startup_expect_the_same_capability(tmp_path, monkeypatch):
     env = fake_build_environment(tmp_path, monkeypatch)
-    wheel, server, license_file = _inputs(tmp_path)
-    (env.root / 'vendor/frida/COPYING').write_text('owned license', encoding='utf-8')
-    monkeypatch.setattr(package, 'pinned_input', lambda path, **kwargs: path)
-    monkeypatch.setattr(package, 'check', lambda *args: None)
-
-    def gadget(destination, **kwargs):
-        destination.mkdir(parents=True)
-        (destination / 'FridaGadget.dll').write_bytes(b'fixture')
-
-    monkeypatch.setattr(package, 'stage_gadget', gadget)
-    seen = {}
-    monkeypatch.setattr(package, 'verify_native_hooks_release', lambda *a, **kw: seen.update(kw) or {'verified': True})
-    bundle = package.build(tmp_path / 'out', version='1.0.0', dev_label='49', atomic_hp_main=True,
-                           atomic_nominal_result=True, atomic_hit_evidence=True, python_zip=env.python_zip,
-                           frida_wheel=wheel, frida_server=server, frida_server_license=license_file,
-                           native_hook_dll=env.dll)
+    bundle = package.build(tmp_path / 'out', version='1.0.0', dev_label='49',
+                           with_native_hooks=True, python_zip=env.python_zip, native_hook_dll=env.dll)
     manifest = json.loads((bundle / 'metadata/release.json').read_text(encoding='utf-8'))
     assert {k: manifest[k] for k in PROFILE} == PROFILE
     assert 'atomic_shield_total' not in manifest and 'update_protocol' not in manifest
-    assert seen == dict(expected_atomic=True, expected_atomic_hp_main=True,
-                        expected_atomic_nominal_result=True, expected_atomic_hit_evidence=True)
+    assert manifest['native_pc_native_hooks']['scope'] == 'official-pc-startup-test'
+    assert manifest['frida'] is manifest['native_pc_gadget'] is None
+    assert not {'collector/event_probe_legacy.js', 'collector/event_probe_android2791.js',
+                'collector/event_observer.py', 'collector/native_pc/frida_runtime.py'} & manifest['files'].keys()
+    assert all('collector/' + name in manifest['files']
+               for name in ('atomic_resources.py', 'atomic_hp.py', 'atomic_components.py', 'event_probe_store.js'))
     assert internal_entry.atomic_hit_evidence(bundle / 'collector') is True
     readme = (bundle / 'README.txt').read_text(encoding='utf-8-sig')
-    assert 'capability 8, ledger only' in readme
-    assert 'legacy proof rules' not in readme and 'legacy components' not in readme
+    assert '逐击账本' in readme
 
 
-@pytest.mark.parametrize('enabled', [True, False])
-def test_cli_only_forwards_explicit_option(tmp_path, monkeypatch, enabled):
+def test_candidate_cli_requires_native_payload_and_dev_label(tmp_path, monkeypatch):
     options = {}
     monkeypatch.setattr(package, 'build', lambda output, **kw: options.update(kw))
-    args = ['package_windows.py', '--output', str(tmp_path / 'out'), '--atomic-hp-main',
-            '--atomic-nominal-result', '--dev-label', '49']
-    if enabled:
-        args.append('--atomic-hit-evidence')
+    args = ['package_windows.py', '--output', str(tmp_path / 'out'), '--version', '1.0.0',
+            '--with-native-hooks', '--native-hook-dll', 'fixture.dll']
     monkeypatch.setattr(sys, 'argv', args)
+    with pytest.raises(SystemExit):
+        package.main()
+    args.extend(['--dev-label', '49'])
     package.main()
-    assert ('atomic_hit_evidence' in options) is enabled
-    assert options.get('atomic_hit_evidence', False) is enabled
+    assert options['with_native_hooks'] is True and options['dev_label'] == '49'
+
+
+@pytest.mark.parametrize('operation', ['mark', 'read', 'terminal_read'])
+def test_pc_wire_rejects_other_versions_before_admission(operation):
+    from test_native_pipe_failure_origins import pipe_with_reply
+    from test_native_pc_native_hooks import collector
+    probe = native_hook_source.NativeHookEventProbe(collector())
+
+    def decode(result):
+        pipe = pipe_with_reply((json.dumps(dict(id=1, result=result)) + '\n').encode(), probe.pipe_factory)
+        return pipe.request(operation)
+
+    for version in (None, 7, 8.0):
+        with pytest.raises(native_hook_source.StreamGap, match='C8'):
+            decode(dict(partial_damage_version=8, atomic_hp_settlement_version=version))
+    result = dict(partial_damage_version=8, atomic_hp_settlement_version=8)
+    assert decode(result) == result
+    assert decode({'retry': True}) == {'retry': True}
+
+
+def test_source_snapshot_has_only_four_inputs_even_next_to_a_legacy_writer(tmp_path):
+    from event_probe import assemble_probe_source
+    paths = []
+    def read_file(path):
+        paths.append(path.name)
+        return (ROOT / path.name).read_bytes()
+
+    (tmp_path / 'event_probe_legacy.js').write_text('unusable module')
+    program = assemble_probe_source('native_pc', directory=tmp_path, read_file=read_file)
+    assert sorted(paths) == ['event_probe_autochess.js', 'event_probe_native_pc.js',
+                             'event_probe_runtime.js', 'event_probe_store.js']
+    assert program == assemble_probe_source('native_pc', directory=ROOT)
+    with pytest.raises(ValueError):
+        assemble_probe_source('mumu', directory=tmp_path)

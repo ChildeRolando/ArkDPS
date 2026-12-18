@@ -1,21 +1,21 @@
 'use strict';
 // Two actual playing transitions share the production event store and ACK.
-const assert=require('node:assert/strict'),path=require('node:path');
-const {fixture}=require('./native_pc_frida_probe_fixture.js');
+const assert=require('node:assert/strict');
+const {harness}=require('./event_probe_atomic_ledger_fixture');
 const fixed=n=>BigInt(Math.round(n*4294967296));
-function run(fault=null,{main=true}={}){
- const f=fixture({sourcePath:path.join(__dirname,'..','event_probe_native_pc.js'),researchHpReference:false,
-  settlement:true,enemyHpState:true,globals:{arkdpsAtomicLedgerWire:true,arkdpsAtomicHpMain:main}});
+function run(fault=null){
+ const {f}=harness({main:true,hitEvidence:true});
  const state=f.callback('set_state',f.controllerClass),apply=f.callback('ApplyModifier',f.entity),hp=f.callback('SetHpInternal',f.entity);
  const mark=()=>f.context.rpc.exports.mark();
  let level=f.level;
  function hit(index,damage){
   const source=f.unit('char_owned_source',10+index),target=f.unit('enemy_owned_target',501+index);
+  f.write(source.add(0x10),f.alloc());
   f.write(source.add(0x538).readPointer().add(0x6c),301+index);
   f.write(target,f.enemyClass);f.write(target.add(0x25),1);f.write(target.add(0x26),0);
   f.write(target.add(0x40),fixed(100));
   const modifier=f.modifier(source,target,damage,0,1),a={threadId:1},b={threadId:1};
-  apply.onEnter.call(a,[target,modifier]);hp.onEnter.call(b,[target]);
+  apply.onEnter.call(a,[target,modifier,f.ptr(0)]);hp.onEnter.call(b,[target]);
   f.write(target.add(0x40),fixed(100-damage));f.write(modifier.add(0x48),fixed(-damage));
   hp.onLeave.call(b);apply.onLeave.call(a);
  }
@@ -47,7 +47,7 @@ function run(fault=null,{main=true}={}){
  });
  if(fault==='closing_epoch')f.vm.runInContext('nativeBinding=savedNativeBinding',f.context);
  const second={preparing:secondZero.preparing,zero:secondZero.mark};
- if(!fault&&main){
+ if(!fault){
   assert.equal(secondZero.mark.initial_boundary.version,2);
   assert.equal(secondZero.mark.initial_boundary.sequence,firstMark.sequence);
   f.clock(30,fixed(1));hit(1,20);
@@ -61,6 +61,5 @@ function run(fault=null,{main=true}={}){
  return {fault,first,second,game_connected:false};
 }
 module.exports={run};
-if(require.main===module)process.stdout.write(JSON.stringify({...Object.fromEntries(
- [null,'unacked','event_inside_transition','clock','closing_epoch'].map(fault=>[fault??'valid',run(fault)])),
- v7:run(null,{main:false})}));
+if(require.main===module)process.stdout.write(JSON.stringify(Object.fromEntries(
+ [null,'unacked','event_inside_transition','clock','closing_epoch'].map(fault=>[fault??'valid',run(fault)]))));

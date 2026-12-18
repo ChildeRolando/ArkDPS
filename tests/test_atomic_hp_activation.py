@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from native_pc.internal_entry import atomic_hp_main, atomic_ledger_wire
+from native_pc.legacy_profiles import atomic_hp_main, atomic_ledger_wire
 from native_pc import native_hook_source
 from test_atomic_ledger_build_flag import _inputs, package
 from test_native_hooks_package import fake_build_environment

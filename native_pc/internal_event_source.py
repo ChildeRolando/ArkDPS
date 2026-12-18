@@ -8,7 +8,7 @@ import subprocess
 from threading import Lock, Thread
 from time import monotonic
 
-from event_observer import ObserverStatus
+from event_probe import ObserverStatus
 from event_probe import (NATIVE_PC_CONTRACT, acknowledgement_matches,
                          finite_message_number as _finite_number,
                          reject_message_constant as _reject_constant,

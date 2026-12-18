@@ -41,7 +41,7 @@ from connection import (PC_EVENT_BACKENDS, ConnectionConfig, ConnectionConfigSto
 from desktop_audit import (DesktopCaptureJournal, NATIVE_HOOK_STARTUP_EVENTS,
                             NATIVE_HOOK_STARTUP_OVERFLOW, sanitize_native_hook_startup, sanitize_native_window)
 from event_capture import CaptureRetry
-from event_observer import ObserverReadRetry, ObserverStatus
+from event_probe import ObserverReadRetry, ObserverStatus
 from event_probe import (BarrierBusy, CallbackBusyMark, NATIVE_PC_CONTRACT,
                          atomic_hp_settlement_capability, barrier_failure_context)
 from frida_provision import BUNDLED_SERVER_ARCHIVE, ensure_frida_endpoint, keep_frida_endpoint
@@ -343,12 +343,8 @@ DESKTOP_PER_HIT_LIMIT = 20000
 
 
 def _atomic_ledger_wire_enabled():
-    """Resolve the atomic-ledger switch the same way the probe does."""
-    try:
-        from native_pc.internal_entry import atomic_ledger_wire
-        return atomic_ledger_wire(ROOT)
-    except Exception:
-        return False
+    from native_pc.internal_entry import atomic_hit_evidence
+    return atomic_hit_evidence(ROOT)
 
 
 def _atomic_hp_contact(observation):
@@ -370,21 +366,6 @@ def _atomic_hp_contact(observation):
         return None
     return dict(generation=observation.generation, frame=frame, observed_at_ms=math.ceil(observed * 1000),
                 capability=capability, source_reference_ready=mark['atomic_source_reference_ready'])
-
-
-def _atomic_support_batch_marker():
-    """One startup note identifies a private collection subset, never money."""
-    import hashlib
-    from native_pc.internal_entry import atomic_support_batch
-    batch = atomic_support_batch(ROOT)
-    if batch is None:
-        return None
-    selected = batch['selected_names']
-    encoded = json.dumps(selected, ensure_ascii=True, separators=(',', ':')).encode('ascii')
-    return dict(version=1, status='support_batch_incomplete',
-                universe_sha256=batch['universe_sha256'],
-                selection_sha256=hashlib.sha256(encoded).hexdigest(),
-                selected_count=len(selected), full_count=56, complete_shield_authority=False)
 
 
 _SHIELD_TOTAL_REASONS = ('platform_unverified', 'readiness_unavailable', 'entry_unavailable', 'entry_nonzero',
@@ -2765,14 +2746,10 @@ class CollectionWorker:
                 sampling_observation = last_lifecycle = None
                 preserved_read_error = None
                 last_transient_transition = {}
-                # Atomic-ledger per-hit journal state. Wire inclusion comes from
-                # the package manifest (or env); the counter caps debug output.
+                # Per-hit logging is bounded independently of payment.
                 atomic_wire = _atomic_ledger_wire_enabled()
                 per_hit_written = 0
                 contact_generation = None
-                batch_marker = _atomic_support_batch_marker()
-                if batch_marker is not None:
-                    journal.write('atomic_support_batch', batch_marker)
 
                 def observe_environment(data, config):
                     nonlocal observed_config, observed_signature, observed_environment

@@ -25,7 +25,7 @@ from terminal_counters import terminal_counter_resolution
 from event_capture import (LiveEventCapture, CaptureRetry, read_event_batch,
                            acknowledge_event_batch, read_terminal_mark, source_attribution_batch,
                            read_pending_scope_prefix, read_partial_scope_prefix, confirm_sampling_mark)
-from event_observer import ObserverReadRetry
+from event_probe import ObserverReadRetry
 from event_probe import (CallbackBusyMark, PublicationPending, MuMuAutoChessProbeContract, NativePcProbeContract,
                          android_autochess_event_window, android_autochess_mark_context,
                          atomic_hp_declared, atomic_hp_settlement_capability,
@@ -1004,7 +1004,7 @@ class BattleFeed:
 
     def _sampling_owner(self, collector, observer):
         from collector import collector_process
-        from event_observer import ObserverStatus
+        from event_probe import ObserverStatus
         process = collector_process(collector)
         if (observer is None or getattr(observer, 'status', None) != ObserverStatus.READY
                 or getattr(observer, 'collector', None) is not collector
@@ -3053,22 +3053,17 @@ class BattleRuntime:
                 and self.sessions.metadata.get('terminal_ack_status') == 'pending'
                 and self.sessions.metadata.get('event_source_prefix_complete') is True
                 and self.sessions.metadata.get('event_source_final_watermark') == pending[3]):
-            from event_observer import FridaEventObserver, ObserverStatus
+            from event_probe import ObserverStatus
             observer = pending[0]
             if (getattr(observer, 'status', None) != ObserverStatus.READY
                     or probe_cursor_lifetime(observer) is not pending[4]
                     or getattr(observer, '_ack_error', None) is not None):
                 return None
-            if isinstance(observer, FridaEventObserver):
-                if (len(pending) < 6 or not observer.can_retry_accepted_terminal_ack(
-                        pending[1], pending[3], pending[5])):
-                    return None
-            else:
-                from native_pc.native_hook_source import NativeHookEventProbe
-                if (not isinstance(observer, NativeHookEventProbe)
-                        or not (observer.has_live_owned_transport()
-                                or observer.can_retry_owned_ack(pending[1]))):
-                    return None
+            from native_pc.native_hook_source import NativeHookEventProbe
+            if (not isinstance(observer, NativeHookEventProbe)
+                    or not (observer.has_live_owned_transport()
+                            or observer.can_retry_owned_ack(pending[1]))):
+                return None
             return self.sessions.battle_id, pending[3]
         return None
 
@@ -3078,24 +3073,17 @@ class BattleRuntime:
         if (pending is None or len(pending) < 5 or pending[0] is not observer
                 or probe_cursor_lifetime(observer) is not pending[4]):
             return None
-        from event_observer import FridaEventObserver
         final = pending[3]
         if final is not None:
             if (self.sessions.metadata.get('event_source_prefix_complete') is not True
                     or self.sessions.metadata.get('event_source_final_watermark') != final):
                 return None
-        if isinstance(observer, FridaEventObserver):
-            if len(pending) < 6 or pending[5] is None:
-                return None
-            confirmed = (observer.retry_accepted_ack(pending[1], pending[5]) if final is None
-                         else observer.retry_accepted_terminal_ack(pending[1], final, pending[5]))
-        else:
-            from native_pc.native_hook_source import NativeHookEventProbe
-            sample = self.sessions.latest_sample or {}
-            if (not isinstance(observer, NativeHookEventProbe) or not observer.can_retry_owned_ack(pending[1])
-                    or pending[2] != contract_for(observer, sample).ack_scope(sample, self.sessions.generation)):
-                return None
-            confirmed = acknowledge_event_batch(observer, pending[1])
+        from native_pc.native_hook_source import NativeHookEventProbe
+        sample = self.sessions.latest_sample or {}
+        if (not isinstance(observer, NativeHookEventProbe) or not observer.can_retry_owned_ack(pending[1])
+                or pending[2] != contract_for(observer, sample).ack_scope(sample, self.sessions.generation)):
+            return None
+        confirmed = acknowledge_event_batch(observer, pending[1])
         if confirmed is True and self._pending_event_ack is pending:
             if final is not None:
                 self._terminal_acknowledged(True)
@@ -3470,14 +3458,6 @@ class BattleRuntime:
                     # source capability from its own current capture. This ACK
                     # belongs solely to the replacement, never the rejected tail.
                     del self.sessions.capture.rejected_pending_prefix
-        if pending_ack is not None and retry_ack and not confirmed:
-            from event_observer import FridaEventObserver
-            if isinstance(pending_ack[0], FridaEventObserver):
-                receipt = (pending_ack[0].accepted_ack_receipt(pending_ack[1])
-                           if pending_ack[3] is None else
-                           pending_ack[0].accepted_terminal_ack_receipt(pending_ack[1], pending_ack[3]))
-                if receipt is not None:
-                    pending_ack = (*pending_ack[:5], receipt)
         self._pending_event_ack = pending_ack
 
     def poll(self, collector, observer=None, *, prepare_observer=None):

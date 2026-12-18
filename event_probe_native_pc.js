@@ -79,7 +79,7 @@ function captureNativeInitialBoundary(invocation){
   if(invocation.nativeStateController.add(0x228).readS32()!==2)return reject('not_playing');
   if(binding.native_frame!==0||binding.native_fixed_time!=='0')return reject('not_frame_zero');
   const observedSequence=sequence,transition=invocation.nativeInitialTransition;
-  if(observedSequence!==0&&(!atomicHpMain||!transition||transition.sequence!==observedSequence||
+  if(observedSequence!==0&&(!transition||transition.sequence!==observedSequence||
      transition.acknowledged!==observedSequence||eventStore.acknowledged!==observedSequence||
      !Number.isSafeInteger(transition.generation)||binding.native_generation<=transition.generation||
      !Number.isSafeInteger(transition.scope)||damageSettlementScope<=transition.scope))
@@ -200,7 +200,6 @@ function prepareNativeCaptureMetadata(meta){
   atomic_shield_copy:meta.atomic_shield_copy===true,
   track_retirement_scope:meta.track_retirement_scope===true,
   ...(nativeSourceReferenceMetadata?{source_reference:nativeSourceReferenceMetadata}:{}),
-  ...(meta.atomic_shield_total?{atomic_shield_total:meta.atomic_shield_total}:{}),
   ...(meta.atomic_nominal_result===true?{atomic_nominal_result:true}:{}),
   character_data_offset:nativePcEventLayout.characterData,enemy_tile_offset:nativePcEventLayout.enemyTile,
   skill_wait:meta.skillCastStateMethods?.wait??null,attack_type_offset:meta.mitigationMethods?.damageType??null,
@@ -410,7 +409,6 @@ const probeAdapter={
   return typeof __arkdpsVerifiedSamplingCheckpoint==='function'&&__arkdpsVerifiedSamplingCheckpoint(record)===true;
  },
  prepareCaptureMetadata:prepareNativeCaptureMetadata,prepareCaptureHook:prepareNativeCaptureHook,publishCaptureScope:publishNativeCaptureScope,publishCapturePublication:publishNativeCapturePublication,capturedPublicationBinding:nativeCapturedPublicationBinding,
- configureAtomicShieldTotal(plan){if(nativeCaptureMetadata)nativeCaptureMetadata.atomic_shield_total=plan;},
  configureSourceReference(classes){
   nativeSourceReferenceMetadata=Object.freeze({Modifier:classes.Modifier.toString(),Entity:classes.Entity.toString()});
   if(nativeCaptureMetadata)nativeCaptureMetadata.source_reference=nativeSourceReferenceMetadata;
@@ -596,8 +594,8 @@ const probeAdapter={
   beginEnemyHook('BattleController.set_state');invocation.nativeStateHook=true;
   // This entry witness precedes the owned playing transition and its scope
   // reset. A later global sequence alone cannot establish a fresh zero point.
-  invocation.nativeInitialTransition=atomicHpMain?Object.freeze({sequence,acknowledged:eventStore.acknowledged,
-   generation:nativeGeneration,scope:damageSettlementScope}):null;
+  invocation.nativeInitialTransition=Object.freeze({sequence,acknowledged:eventStore.acknowledged,
+   generation:nativeGeneration,scope:damageSettlementScope});
   try{invocation.nativePreviousState=args[0].add(0x228).readS32();}catch(e){invocation.nativePreviousState=null;}
  },
  observeTerminalState(args,state,identity){
@@ -620,9 +618,7 @@ const probeAdapter={
 function nativeCapturePlan(name,address,metadata){
  const characterDataOffset=metadata.character_data_offset??0x538,enemyTileOffset=metadata.enemy_tile_offset??0x360;
  const normalized=name.replace(/^hp\./,'').replace(/^enemy entry /,'Enemy.');
- const fields=[],globals=[metadata.clock.toString()],totalGuards=new Map();let next=1,counterProjections=null;
- const total=metadata.atomic_shield_total;
- const totalDescriptor=total?.hooks.find(h=>h.name===name)??total?.chainHooks?.find(h=>h.name===name)??total?.traceHooks?.find(h=>h.name===name)??(name==='Total.action_dispatch'?total?.dispatchDescriptor:null);
+ const fields=[],globals=[metadata.clock.toString()];let next=1,counterProjections=null;
  const add=(phase,role,root,index,path,offset,bytes,extra={})=>{
   const field={field_id:next++,phase,role:extra.guard_id?role:(phase==='checkpoint'?'parent.body':'body'),name:role,root,root_index:index,pointer_offsets:[...path],offset,bytes,kind:'bytes',guard_id:0,guard_side:'none',required:true,...extra};
   fields.push(field);return field.field_id;
@@ -703,178 +699,11 @@ function nativeCapturePlan(name,address,metadata){
   if(metadata.skill_wait!==null)add(phase,'skill.wait',root,index,path,metadata.skill_wait,1);
  };
  let profile;
- if(totalDescriptor?.support){
-  profile='support_observer';const d=totalDescriptor;
-  const local=d.localScope&&probeAdapter.supportLocalScopeAvailable()===true?d.localScope:null;
-  const localGlobals=local?Object.fromEntries([['init',il.base.add(local.initByteRva)],['class_slot',il.base.add(local.classSlotRva)],...(local.cctorOffset===undefined?[]:[['cctor',d.klass]])].map(([key,p])=>{
-   let index=globals.indexOf(p.toString());if(index<0){index=globals.length;globals.push(p.toString());}return [key,index];})):null;
-  for(const phase of ['entry','leave']){
-   clock(phase);const root=phase==='entry'?'arg':'entry_ref';
-   if(local)for(const [key,bytes,offset]of [['init',1,0],['class_slot',8,0],...(local.cctorOffset===undefined?[]:[['cctor',4,local.cctorOffset]])])
-    add(phase,'support.local.'+key,'global_slot',localGlobals[key],[],offset,bytes,{required:false,role:'support.local.'+key});
-   if(d.modifierArg!==undefined){
-    add(phase,'support.modifier',root,d.modifierArg,[],0,0x98);
-    entity(phase,'support.source',d.modifierArg,[0],true,null,'uid',{born:false,hp:false});
-    entity(phase,'support.target',d.modifierArg,[0x10],true,null,false,{born:false,hp:false});
-   }
-   if(d.receiverArg!==undefined){
-    add(phase,'support.receiver',root,d.receiverArg,[],0,8);
-    if(local)add(phase,'support.local.input',root,d.receiverArg,[],local.inputOffset,local.inputBytes);
-    else for(const [offset,bytes,path=[]]of d.ownFields??[])add(phase,'support.own',root,d.receiverArg,path,offset,bytes);
-    if(d.key==='Buff'){
-     if(local){
-      add(phase,'support.local.key_pointer',root,d.receiverArg,[],0x208,8);
-      if(local.inputOffset!==0x218)add(phase,'support.local.uid',root,d.receiverArg,[],0x218,4);
-     }else{
-      for(const [offset,bytes]of [[0x10,8],[0x18,16],[0xb8,8],[0x1f2,16],[0x208,8],[0x218,4]])
-       add(phase,'support.buff',root,d.receiverArg,[],offset,bytes);
-      add(phase,'support.buff.key',root,d.receiverArg,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200});
-     }
-    }
-    if(d.slot!==undefined)add(phase,'support.virtual',root,d.receiverArg,[0],0x140+d.slot*16,8);
-    if(d.role==='effect_ignore')add(phase,'support.getter_virtual',root,d.receiverArg,[0],0xb60,8);
-    if(d.role==='effect_animator'&&d.key==='EmptyAnimator')add(phase,'support.effect_whitelist',root,d.receiverArg,[],0x68,8);
-    if(d.role==='finish_execute'){
-     add(phase,'support.finish_flags',root,d.receiverArg,[],0x10,2);
-     add(phase,'support.finish_snapshot',root,d.snapshotArg,[],0,0x100);
-    }
-    if(d.role==='unknown_action_execute'){
-     add(phase,'support.action_node',root,d.receiverArg,[],0,0x28);
-     add(phase,'support.action_snapshot',root,d.snapshotArg,[],0,0x100);
-    }
-    if(d.role==='context_snapshot')add(phase,'support.context.modifier_stack',root,d.receiverArg,[],0x30,8);
-   }
-   if(d.guardArg!==undefined){
-    add(phase,'support.guard',root,d.guardArg,[],0,8);
-    add(phase,'support.guard.context_class',root,d.guardArg,[0],0,8);
-   }
-   if(d.role==='buff_source'){
-    for(const [offset,bytes]of [[0x10,8],[0x18,4]])add(phase,'support.source_reference',root,d.receiverArg,[0x18],offset,bytes);
-   }
-   if(d.role==='target_alive')add(phase,'support.state_machine',root,d.receiverArg,[],0x38,8);
-   if(d.role==='state_running'){
-    add(phase,'support.running',root,0,[],0x30,0x20);
-   }
-   if(d.role==='attribute_remove'){
-    add(phase,'support.attributes_empty',root,0,[0x10],0x10,8);
-    add(phase,'support.attribute_buff',root,1,[],0x220,0x30);
-   }
-   if(d.methodInfoArg!==undefined){
-    add(phase,'support.generic_binding',root,d.methodInfoArg,[],0x20,8,{role:'support.generic_binding'});
-    if(d.role==='state_contains'){
-     add(phase,'support.generic_receiver',root,0,[],0,8,{role:'support.generic_receiver'});
-     add(phase,'support.state_dictionary',root,0,[],0,0x38);
-     for(const[path,offset,bytes]of [[[],0,0x28],[[0x20],0xc0,8],[[0x20,0xc0],0xa8,8],[[0x20,0xc0,0xa8],0,0x28],
-      [[0x20,0xc0,0xa8,0x20],0xc0,8],[[0x20,0xc0,0xa8,0x20,0xc0],0x10,8],[[0x20,0xc0,0xa8,0x20,0xc0,0x10],0,0x28],
-      [[0x20,0xc0,0xa8,0x20,0xc0,0x10,0x20],0xc0,8],[[0x20,0xc0,0xa8,0x20,0xc0,0x10,0x20,0xc0],0,8],
-      [[0x20,0xc0,0xa8,0x20,0xc0,0x10,0x20,0xc0,0],0xb8,8],[[0x20,0xc0,0xa8,0x20,0xc0,0x10,0x20,0xc0,0,0xb8],0,8]])
-      add(phase,'support.state_method_chain',root,d.methodInfoArg,path,offset,bytes);
-     counterProjections??=[];
-     const leaf=(path,offset,bytes,children=[],extra={})=>({kind:'object',pointer_offsets:path,offset,bytes,max_visits:1,children,...extra});
-     // Projection objects are bounded to128B. Own only the used immutable
-     // class head, slot8/9 pair and RGCTX inputs, each before/after its children;
-     // the outer instance.class pointer brackets the complete metadata tree.
-     const definition=leaf([],0,8,[leaf([0],0,0x20,[leaf([0x10],0,64),leaf([0x18],0,64),
-      leaf([],0x1c0,0x20,[leaf([8],0,0x58,[leaf([0x18],0,32)]),leaf([0x18],0,0x58,[leaf([0x18],0,32)])]),
-      leaf([0xc0],0x10,16,[leaf([0],0,0x28),leaf([8],0,0x28)])])],{allow_null:true});
-     const append=(definition)=>{const index=counterProjections.length;counterProjections.push(null);
-      const fill=(at,node)=>{const{children,...fields}=node,begin=counterProjections.length;for(const child of children)counterProjections.push(null);
-       counterProjections[at]={...fields,child_begin:begin,child_count:children.length};children.forEach((child,i)=>fill(begin+i,child));};fill(index,definition);return index;};
-     const at=append(definition);
-     add(phase,'support.state_default',root,d.methodInfoArg,[0x20,0xc0,0xa8,0x20,0xc0,0x10,0x20,0xc0,0,0xb8,0],0,0,{kind:'projection_tree',projection_root:at});
-    }else{
-    add(phase,'support.methodinfo',root,d.methodInfoArg,[],0x20,8);
-    add(phase,'support.rgctx',root,d.methodInfoArg,[0x20],0xc0,8);
-    add(phase,'support.generic_owner',root,d.methodInfoArg,[0x20,0xc0],0,8);
-    if(d.genericGate!==undefined)add(phase,'support.generic_nil',root,d.methodInfoArg,[0x20,0xc0,0,0xb8],d.genericGate,8);
-    if(d.role==='list_get_enumerator'||d.role==='list_forward_dispose')add(phase,'support.project_list',root,0,[],0,0x38);
-    const iteratorRoot=d.role==='list_get_enumerator'?'return_value':root,iteratorIndex=d.role==='list_get_enumerator'?0:d.role==='list_forward_dispose'?1:d.receiverArg;
-    if(d.role!=='list_get_enumerator'||phase==='leave'){
-     add(phase,'support.iterator',iteratorRoot,iteratorIndex,[],0,0x28);
-     add(phase,'support.iterator_virtual',iteratorRoot,iteratorIndex,[0],0x180,0x30);
-     add(phase,'support.iterator_delegate',iteratorRoot,iteratorIndex,[0x20],0x18,0x30);
-     add(phase,'support.delegate_method_owner',iteratorRoot,iteratorIndex,[0x20,0x28],0x20,8);
-     add(phase,'support.delegate_owner_rgctx',iteratorRoot,iteratorIndex,[0x20,0x28,0x20],0xc0,8);
-     add(phase,'support.delegate_closed_owner',iteratorRoot,iteratorIndex,[0x20,0x28,0x20,0xc0],0,8);
-     counterProjections??=[];const at=counterProjections.length;
-     counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:0x20,max_visits:1,child_begin:at+1,child_count:1},
-      {kind:'array',pointer_offsets:[0x10],offset:0,bytes:0,count_offset:0x18,items_offset:0,inline_items:true,data_offset:0x20,element_bytes:16,max_count:128,max_visits:1,child_begin:0,child_count:0});
-     add(phase,'support.iterator_items',iteratorRoot,iteratorIndex,[0x10],0,0,{kind:'projection_tree',projection_root:at});
-    }
-    if(d.role==='list_get_current'&&phase==='leave')add(phase,'support.current_pair',root,0,[],0,16);
-    }
-   }
-   if(['context_begin','controller_context'].includes(d.role)&&phase==='leave')add(phase,'support.context_result','return_value',0,[],0,8);
-   if(phase==='leave'&&d.snapshotOutArg!==undefined)add(phase,'support.snapshot',root,d.snapshotOutArg,[],0,0x100);
-   if(d.targetArg!==undefined){
-    entity(phase,'support.effect_target',d.targetArg,[],true,null,false,{born:false,hp:false});
-    for(const slot of [10,108])add(phase,'support.effect_target.virtual',root,d.targetArg,[0],0x140+slot*16,8);
-   }
-   if(d.sourceArg!==undefined){
-    counterProjections??=[];const at=counterProjections.length;
-    counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:0x1c,max_visits:1,allow_null:true,child_begin:at+1,child_count:1},
-     {kind:'object',pointer_offsets:[0],offset:0x7f0,bytes:8,max_visits:1,child_begin:0,child_count:0});
-    add(phase,'support.effect_source',root,d.sourceArg,[],0,0,{kind:'projection_tree',projection_root:at,role:'support.effect_source'});
-   }
-   if(['buff_actions','buff_core'].includes(d.role)){
-    let globalIndex=globals.indexOf(total.classes.Buff.toString());if(globalIndex<0){globalIndex=globals.length;globals.push(total.classes.Buff.toString());}
-    add(phase,'support.reentry_enabled','global_slot',globalIndex,[0xb8],0x20,1);
-    for(const spec of [{root:'global_slot',index:globalIndex,path:[0xb8,0x28],name:'limits'},{root,index:d.receiverArg,path:[0x280],name:'depth'}]){
-     counterProjections??=[];const at=counterProjections.length;
-     counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:0x20,max_visits:1,child_begin:at+1,child_count:1},
-      {kind:'array',pointer_offsets:[],offset:0,bytes:0,count_offset:0x18,items_offset:0,inline_items:true,data_offset:0x20,element_bytes:1,max_count:128,max_visits:1,child_begin:0,child_count:0});
-     add(phase,'support.reentry_'+spec.name,spec.root,spec.index,spec.path,0,0,{kind:'projection_tree',projection_root:at});
-    }
-   }
-  }
- }else if(totalDescriptor){
-  profile=totalDescriptor.role==='block_damage_observer'?'diagnostic_observer':'formula';
-  for(const phase of ['entry','leave']){
-   clock(phase);const root=phase==='entry'?'arg':'entry_ref',d=totalDescriptor;
-   if(d.role==='block_damage_observer')continue;
-   if(d.modifierArg!==undefined&&!['constructor','assign_modifier'].includes(d.role)){
-    modifier(phase,d.modifierArg,{source:true,sourceData:'uid',origin:false});
-    add(phase,'total.extra',root,d.modifierArg,[],0x50,8,{required:false});
-    if(d.role==='sp')add(phase,'total.sp_modifier',root,d.modifierArg,[],0,0x98,{required:false,role:'total.raw_modifier'});
-   }
-   if(d.receiverArg!==undefined){
-    add(phase,'total.receiver',root,d.receiverArg,[],0,8,{required:false});
-    if(d.slot!==undefined)add(phase,'total.virtual',root,d.receiverArg,[0],0x140+d.slot*16,8,{required:false});
-   }
-   if(d.role==='entity')add(phase,'total.sp',root,d.receiverArg,[],0xf8,8,{required:false});
-   if(d.role==='container_getter'&&phase==='leave')add(phase,'total.container','return_value',0,[],0,8,{required:false});
-   if(d.role==='getter'&&phase==='leave'){
-    add(phase,'total.animator','return_value',0,[],0,8,{required:false});
-    add(phase,'total.animator.virtual','return_value',0,[0],0x380,8,{required:false});
-    add(phase,'total.animator.effect_virtual','return_value',0,[0],0x3c0,8,{required:false});
-   }
-   if(d.role==='action_util'){
-    add(phase,'total.chain_snapshot',root,d.snapshotArg,[],0,0x100,{required:false,role:'total.raw_snapshot'});
-    add(phase,'total.snapshot_buff',root,d.snapshotArg,[],0x10,8,{required:false});
-    add(phase,'total.snapshot_extra',root,d.snapshotArg,[],0x70,8,{required:false});
-    add(phase,'total.snapshot_flags',root,d.snapshotArg,[],0x5c,4,{required:false});
-    // Inline IL2CPP ActionNode[]: the native generic projection owns only
-    // count-bounded slots, then each node's class and actual Execute slot.
-    counterProjections=[{kind:'object',pointer_offsets:[],offset:0,bytes:0x20,max_visits:1,child_begin:1,child_count:1},
-     {kind:'array',pointer_offsets:[],offset:0,bytes:0,count_offset:0x18,items_offset:0,inline_items:true,data_offset:0x20,element_bytes:8,max_count:64,max_visits:1,child_begin:2,child_count:1},
-     {kind:'object',pointer_offsets:[0],offset:0,bytes:8,max_visits:64,child_begin:3,child_count:1},
-     {kind:'object',pointer_offsets:[0],offset:0x180,bytes:0x28,max_visits:64,child_begin:0,child_count:0}];
-    add(phase,'total.actions',root,d.arrayArg,[],0,0,{kind:'projection_tree',projection_root:0,required:false});
-   }
-   if(d.role==='action_dispatch'){
-    add(phase,'total.action',root,1,[],0,8,{required:false});
-    add(phase,'total.action.virtual',root,1,[0],0x180,0x28,{required:false});
-    add(phase,'total.action.flag_index',root,1,[],0x10,2,{required:false});
-    add(phase,'total.snapshot_extra',root,4,[],0x70,8,{required:false});
-    add(phase,'total.snapshot_flags',root,4,[],0x5c,4,{required:false});
-   }
-  }
- }else if(['Entity.ApplyModifier','Entity.OnAfterOutputDamage','Unit.OnAfterOutputDamage','Unit.OnTakeDamage','Entity.OnTakeDamage'].includes(normalized)){
+ if(['Entity.ApplyModifier','Entity.OnAfterOutputDamage','Unit.OnAfterOutputDamage','Unit.OnTakeDamage','Entity.OnTakeDamage'].includes(normalized)){
   const targetCallback=normalized.endsWith('.OnTakeDamage');
   profile='modifier';for(const phase of ['entry','leave']){
    clock(phase);modifier(phase,1,{source:!targetCallback||phase==='entry',sourceData:targetCallback?'uid':true,origin:normalized==='Entity.ApplyModifier'});
-   if(typeof atomicHitEvidence!=='undefined'&&atomicHitEvidence&&
-      (normalized==='Entity.ApplyModifier'||normalized==='Unit.OnTakeDamage'))
+   if((normalized==='Entity.ApplyModifier'||normalized==='Unit.OnTakeDamage'))
     add(phase,'hit.accumulator',phase==='entry'?'arg':'entry_ref',1,[],0x50,8,{required:false,role:'hit.accumulator'});
    if(targetCallback)entity(phase,'receiver',0,[],true,null,false,{born:false});
   }
@@ -917,7 +746,7 @@ function nativeCapturePlan(name,address,metadata){
   // before mutation. A child Execute owns its own Snapshot, not this Modifier.
   profile='buff';clock('entry');clock('leave',!metadata.atomic_shield_copy);
   if(metadata.atomic_shield_copy)for(const phase of ['entry','leave']){
-   shieldBuff(phase,phase==='entry'?'arg':'entry_ref',0,!total);shieldModifier(phase,1,0,!total);
+   shieldBuff(phase,phase==='entry'?'arg':'entry_ref',0,true);shieldModifier(phase,1,0,true);
   }
  }else if(normalized==='BlockDamage._AssignDynamicVar'||normalized==='BlockDamage.Execute'&&metadata.atomic_shield_copy){
   profile='shield';
@@ -929,7 +758,7 @@ function nativeCapturePlan(name,address,metadata){
      add(phase,'shield.mode_'+name,root,0,[],offset,1,{required:false});
     add(phase,'shield.snapshot_buff',root,3,[],0x10,8,{required:false});
    }
-   if(typeof atomicHitEvidence!=='undefined'&&atomicHitEvidence){
+   {
     const execute=normalized==='BlockDamage.Execute';
     add(phase,'hit.accumulator',root,execute?3:2,[],execute?0x70:0x50,8,{required:false,role:'hit.accumulator'});
    }
@@ -948,7 +777,7 @@ function nativeCapturePlan(name,address,metadata){
    add(phase,'blackboard.array_open',root,1,[],0x10,8,{guard_id:3,guard_side:'before'});
    const count=add(phase,'blackboard.count',root,1,[],0x18,4,{guard_id:2,guard_side:'before'});
    add(phase,'blackboard.entries',root,1,[0x10],0x20,0,{kind:'utf16_array',count_field_id:count,element_bytes:24,element_pointer_offset:0,max_count:128,expected_class:metadata.string_class,max_units:200,
-     // The legacy assignment consumes the first dynamic key. Ledger copies
+     // Direct absorption consumes the first dynamic key. Ledger copies
      // require the entire key list on both edges, even after that key.
      ...(!metadata.atomic_shield_copy?{stop_utf16_literal:'dynamic'}:{}),guard_id:2,guard_side:'member'});
    add(phase,'blackboard.close',root,1,[],0x18,4,{guard_id:2,guard_side:'after'});
@@ -1024,153 +853,16 @@ function nativeCapturePlan(name,address,metadata){
    for(const phase of ['entry','leave'])add(phase,'total.source_getter','global_slot',gateIndex,[0xb8],0xe8,8,{required:false,role:'total.source_getter'});
   }
  }
- if(total){
-  if(globalThis.arkdpsAtomicDiagnostics===true){
-  const traceRole=totalDescriptor?.role==='block_notify'?'block_damage_observer':totalDescriptor?.role??({'Entity.ApplyModifier':'apply','Buff.OnTakeDamage':'buff','BlockDamage.Execute':'block','BlockDamage._AssignDynamicVar':'assign','Unit.OnTakeDamage':'unit','Entity.OnTakeDamage':'entity'}[normalized]);
-  const traceMod=traceRole==='block'?{index:3,offset:0x20}:traceRole==='assign'?{index:2,offset:0}:
-   traceRole==='action_util'?{index:3,offset:0x20}:traceRole==='action_dispatch'?{index:4,offset:0x20}:
-   ['apply','buff','unit','entity','sp','buff_container','block_damage_observer','block_container','block_buff','context_modifier','animator'].includes(traceRole)?{index:1,offset:0}:
-   ['mode_pre','mode_finalize'].includes(traceRole)?{index:2,offset:0}:traceRole==='cancel'?{index:0,offset:0}:null;
-  for(const phase of ['entry','leave']){
-   const root=phase==='entry'?'arg':'entry_ref';
-   const trace=(name,index,offset,bytes,extra={})=>add(phase,name,root,index,[],offset,bytes,{required:false,role:name,...extra});
-   if(traceMod){
-    trace('trace.modifier',traceMod.index,traceMod.offset,0x78);
-    if(['apply','buff','block','assign','block_damage_observer','block_container','block_buff','context_modifier'].includes(traceRole)){
-     for(const [key,offset]of [['source_uid',0],['target_uid',0x10]])
-      add(phase,'trace.'+key,root,traceMod.index,[traceMod.offset+offset],0x18,4,{required:false,role:'trace.'+key});
-     for(const [key,offset]of [['source',0],['target',0x10]]){
-      add(phase,'trace.'+key+'_native_present',root,traceMod.index,[traceMod.offset+offset],0x10,8,{required:false,role:'trace.'+key+'_native_present'});
-      add(phase,'trace.'+key+'_class',root,traceMod.index,[traceMod.offset+offset],0,8,{required:false,role:'trace.'+key+'_class'});
-      add(phase,'trace.'+key+'_id',root,traceMod.index,[traceMod.offset+offset,0x148],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false,role:'trace.'+key+'_id'});
-     }
-     add(phase,'trace.source_character_uid',root,traceMod.index,[traceMod.offset,characterDataOffset],0x6c,4,{required:false,role:'trace.source_character_uid'});
-    }
-   }
-   if(totalDescriptor?.support){
-    const d=totalDescriptor;
-    if(d.receiverArg!==undefined)trace('trace.support_receiver',d.receiverArg,0,8);
-    if(d.key==='Buff'){
-     add(phase,'trace.buff_key',root,d.receiverArg,[0x208],0,0,{kind:'utf16',expected_class:metadata.string_class,max_units:200,required:false,role:'trace.buff_key'});
-     trace('trace.buff_uid',d.receiverArg,0x218,4);
-    }
-    if(d.guardArg!==undefined)trace('trace.context',d.guardArg,0,8);
-    if(d.snapshotOutArg!==undefined&&phase==='leave')trace('trace.chain_snapshot',d.snapshotOutArg,0,0xb8);
-    else if(d.snapshotArg!==undefined)trace('trace.chain_snapshot',d.snapshotArg,0,0xb8);
-    if(d.role==='unknown_action_execute')trace('trace.action_fields',d.receiverArg,0x10,0x18);
-    if(d.slot!==undefined)add(phase,'trace.virtual',root,d.receiverArg,[0],0x140+d.slot*16,8,{required:false,role:'trace.virtual'});
-    if(d.genericGate!==undefined)add(phase,'trace.generic_nil',root,d.methodInfoArg,[0x20,0xc0,0,0xb8],d.genericGate,8,{required:false,role:'trace.generic_nil'});
-    if(Object.keys(d.hotfix).length){
-     let globalIndex=globals.indexOf(d.klass.toString());if(globalIndex<0){globalIndex=globals.length;globals.push(d.klass.toString());}
-     const offsets=Object.values(d.hotfix),start=Math.min(...offsets),bytes=Math.max(...offsets)-start+8;
-     add(phase,'trace.support_hotfix','global_slot',globalIndex,[0xb8],start,bytes,{required:false,role:'trace.support_hotfix'});
-    }
-   }
-   if(traceRole==='block')trace('trace.node',0,0,0x38);
-   if(traceRole==='action_dispatch'){
-    trace('trace.node',1,0,8);
-    add(phase,'trace.virtual',root,1,[0],0x1a0,8,{required:false,role:'trace.virtual'});
-   }
-   const snapshot=traceRole==='block'||traceRole==='action_util'?3:traceRole==='action_dispatch'?4:null;
-   if(snapshot!==null)trace('trace.snapshot',snapshot,0,0x20);
-   if(traceRole==='action_util'){
-    counterProjections??=[];const at=counterProjections.length;
-    counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:0x20,max_visits:1,gate:'exact',expected_class:total.actionArrayClass.toString(),child_begin:at+1,child_count:1},
-     {kind:'array',pointer_offsets:[],offset:0,bytes:0,count_offset:0x18,items_offset:0,inline_items:true,data_offset:0x20,element_bytes:8,max_count:64,max_visits:1,child_begin:at+2,child_count:1},
-     {kind:'object',pointer_offsets:[0],offset:0,bytes:8,max_visits:64,child_begin:0,child_count:0});
-    trace('trace.actions',0,0,0,{kind:'projection_tree',projection_root:at});
-   }
-   if(traceRole==='action_dispatch'&&total.predicateClass){
-    counterProjections??=[];const at=counterProjections.length;
-    counterProjections.push({kind:'object',pointer_offsets:[],offset:0,bytes:8,max_visits:1,gate:'exact',expected_class:total.predicateClass.toString(),child_begin:at+1,child_count:1},
-     {kind:'utf16',pointer_offsets:[0x10],offset:0,bytes:0,max_visits:1,expected_class:metadata.string_class,max_units:200,child_begin:0,child_count:0});
-    trace('trace.predicate',1,0,0,{kind:'projection_tree',projection_root:at});
-    const count=trace('trace.bb.count',2,0x18,4,{guard_id:4,guard_side:'before'});
-    add(phase,'trace.bb.entries',root,2,[0x10],0x20,0,{kind:'utf16_array',count_field_id:count,element_bytes:24,element_pointer_offset:0,
-     max_count:128,expected_class:metadata.string_class,max_units:200,guard_id:4,guard_side:'member',required:false,role:'trace.bb.entries'});
-    trace('trace.bb.close',2,0x18,4,{guard_id:4,guard_side:'after'});
-   }
-  }
-  if(traceRole==='block')for(const [owner,fields]of Object.entries(ATOMIC_SHIELD_TRACE_HOTFIX)){
-   const klass=total.classes[owner];if(!klass)continue;
-   let index=globals.indexOf(klass.toString());if(index<0){index=globals.length;globals.push(klass.toString());}
-   if(globals.length>16)throw new Error('trace global budget');
-   const offsets=Object.values(fields),start=Math.min(...offsets),bytes=Math.max(...offsets)+8-start;
-   for(const phase of ['entry','leave'])add(phase,'trace.hotfix.'+owner,'global_slot',index,[0xb8],start,bytes,{required:false,role:'trace.hotfix.'+owner});
-  }
-  }
-  // Global roots name immutable setup classes; only their live static slots
-  // are captured here. No hotfix lookup is performed after native return.
-  const guard=(key,slots)=>{
-   const klass=total.classes[key];if(!klass)return;
-   let index=globals.indexOf(klass.toString());if(index<0){index=globals.length;globals.push(klass.toString());}
-   if(globals.length>16)throw new Error('total capture global budget');
-   const held=totalGuards.get(key)??{index,slots:{}};Object.assign(held.slots,slots);totalGuards.set(key,held);
-  };
-  if(totalDescriptor){guard(totalDescriptor.key,totalDescriptor.hotfix);
-   for(const [key,fields]of Object.entries(totalDescriptor.guards??{}))guard(key,fields);}
-  if(total.predicateClass&&['action_util','action_dispatch'].includes(totalDescriptor?.role)){
-   guard('IsBlackboardZero',total.predicateHotfix);guard('Blackboard',total.blackboardHotfix);
-  }
-  if(totalDescriptor?.role==='action_util'){
-   guard('BlockDamage',{__Hotfix0_get_allowedSource:0});
-   for(const spec of total.skippedActions)guard(spec.key,spec.hotfix);
-  }
-  if(total.setFlagClass&&['action_util','action_dispatch'].includes(totalDescriptor?.role)){
-   guard('SetSharedFlag',total.setFlagHotfix);guard('Modifier',total.modifierFlagHotfix);
-  }
-  if(normalized==='Entity.ApplyModifier'){
-   for(const phase of ['entry','leave']){
-    const root=phase==='entry'?'arg':'entry_ref';
-    add(phase,'total.root_modifier',root,1,[],0,0x98,{required:false,role:'total.raw_modifier'});
-    for(const[key,offset]of[['source',0],['target',0x10]])add(phase,'total.unity_'+key,root,1,[offset],0x10,8,{required:false,role:'total.unity_'+key});
-    add(phase,'total.original_virtual',root,1,[0x10,0],0x900,8,{required:false});
-    for(const [offset,bytes]of [[0x38,1],[0x3c,4],[0x40,4],[0x44,4]])add(phase,'total.original_flags',root,1,[],offset,bytes,{required:false});
-   }
-   guard('Entity',{__Hotfix0_ApplyModifier:0x978,__Hotfix0__OnBeforeApplyingModifier:0x980,__Hotfix0__OnApplyingModifier:0x988,__Hotfix0_OnAppliedModifier:0x998,__Hotfix0_OnAfterOutputDamage:0x9b8,__Hotfix0_DoApplyModifier:0xa08});
-   guard('Modifier',{__Hotfix0_get_isCancelled:0xb8,__Hotfix0_get_source:0xe8,__Hotfix0_get_target:0xf0});
-  }
-  if(['Entity.ApplyModifier','Unit.OnTakeDamage','Entity.OnTakeDamage','Buff.OnTakeDamage'].includes(normalized)){
-   for(const phase of ['entry','leave']){
-    modifier(phase,1,{source:true,sourceData:'uid',origin:false});
-    add(phase,'total.extra',phase==='entry'?'arg':'entry_ref',1,[],0x50,8,{required:false});
-   if(normalized==='Buff.OnTakeDamage')add(phase,'total.chain_modifier',phase==='entry'?'arg':'entry_ref',1,[],0,0x98,{required:false,role:'total.raw_modifier'});
-   }
-   if(normalized==='Buff.OnTakeDamage')guard('Buff',total.buffHotfix);
-   const existing=total.hooks.find(h=>h.key+'.'+h.method===normalized&&h.address.toString()===address.toString());
-   if(existing){guard(existing.key,existing.hotfix);for(const phase of ['entry','leave']){
-    const root=phase==='entry'?'arg':'entry_ref';
-    if(existing.slot!==undefined)add(phase,'total.virtual',root,0,[0],0x140+existing.slot*16,8,{required:false});
-    if(existing.role==='entity')add(phase,'total.sp',root,0,[],0xf8,8,{required:false});
-   }}
-  }
-  if(normalized==='BlockDamage.Execute'||normalized==='BlockDamage._AssignDynamicVar'){
-   guard('BlockDamage',total.blockHotfix);
-   guard('Modifier',ATOMIC_SHIELD_TRACE_HOTFIX.Modifier);guard('Blackboard',ATOMIC_SHIELD_TRACE_HOTFIX.Blackboard);
-   for(const phase of ['entry','leave']){
-    const root=phase==='entry'?'arg':'entry_ref',execute=normalized==='BlockDamage.Execute';
-    add(phase,'total.extra',root,execute?3:2,[],execute?0x70:0x50,8,{required:false});
-    add(phase,'total.chain_modifier',root,execute?3:2,[],execute?0x20:0,0x98,{required:false,role:'total.raw_modifier'});
-    if(execute)add(phase,'total.chain_node',root,0,[],0,0x38,{required:false,role:'total.raw_node'});
-   }
-  }
- }
- for(const[key,{index,slots}]of totalGuards){
-  const offsets=Object.values(slots);if(!offsets.length)continue;
-  const start=Math.min(...offsets),bytes=Math.max(...offsets)-start+8;
-  for(const phase of ['entry','leave'])add(phase,'total.hotfix.'+key,'global_slot',index,[0xb8],start,bytes,{required:false,role:'total.gates.'+key});
- }
  let argMask=1,argCount=1;
  const argumentsFor=(count,mask=(1<<count)-1)=>{argCount=count;argMask=mask;};
- if(totalDescriptor)argumentsFor(totalDescriptor.argCount??totalDescriptor.argc+(['ActionUtil','ModifierWrap'].includes(totalDescriptor.key)?0:1));
- else if(profile==='modifier')argumentsFor(2);
+ if(profile==='modifier')argumentsFor(2);
  else if(profile==='buff'&&metadata.atomic_shield_copy)argumentsFor(2);
  else if(normalized==='Entity.OnAttributeDirty')argumentsFor(3);
  else if(['Enemy.OnFinish','Entity.OnFinish','BattleController.set_state'].includes(normalized))argumentsFor(2);
  else if(profile==='skill_cast')argumentsFor(3,5);
  else if(normalized==='Character.OnAfterSkill')argumentsFor(3);
  else if(normalized==='BattleController.OnCharacterFinished')argumentsFor(3,6);
- else if(profile==='shield')argumentsFor(normalized==='BlockDamage.Execute'?4:5,normalized==='BlockDamage.Execute'?(total?.traceSourceTypeAvailable===true?15:11):metadata.atomic_shield_copy?31:22);
+ else if(profile==='shield')argumentsFor(normalized==='BlockDamage.Execute'?4:5,normalized==='BlockDamage.Execute'?11:metadata.atomic_shield_copy?31:22);
  else if(normalized==='BattleFormula.CalculateDamage')argumentsFor(5);
  else if(normalized==='BattleFormula.CalculateDamageNoEvent')argumentsFor(3);
  else if(normalized==='BattleFormula.CalculateDamageInternal')argumentsFor(4,9);
@@ -1178,9 +870,7 @@ function nativeCapturePlan(name,address,metadata){
   const overload=metadata.factory_addresses.indexOf(address.toString());
   if(overload<0)throw new Error('unverified factory overload address');argumentsFor(overload+8,overload===0?183:367);
  }
- const totalOwnScope=total&&['Buff.OnTakeDamage','BlockDamage.Execute','BlockDamage._AssignDynamicVar','Unit.OnTakeDamage','Entity.OnTakeDamage'].includes(normalized);
- const consumerEdges=!totalDescriptor&&!totalOwnScope&&(profile==='buff'||profile==='formula'||profile==='shield'||profile==='modifier'&&normalized.endsWith('.OnTakeDamage'));
- if(totalDescriptor?.role==='block_damage_observer'||totalDescriptor?.support)for(const field of fields)field.required=false;
+ const consumerEdges=(profile==='buff'||profile==='formula'||profile==='shield'||profile==='modifier'&&normalized.endsWith('.OnTakeDamage'));
  return {schema_version:1,complete:false,raw_collection:'all',name:normalized,address:address.toString(),abi:'win64-gp',profile,arg_count:argCount,arg_mask:argMask,
   globals,fields,...(counterProjections?{projections:counterProjections}:{}),max_bytes:counterProjections?1048576:profile==='shield'?131072:65536,max_reads:counterProjections?65536:4096,
   ...(profile==='hp'?{hp_filter:{snapshot_hp:metadata.collect_enemy_hp_changes===false,hp_non_enemy_classes:metadata.hp_non_enemy_classes??[],receiver_arg:0,attribute_index_arg:normalized==='Entity.OnAttributeDirty'?1:null,max_hp_attribute:0,enemy_class:metadata.classes.Enemy??null,enemy_base_class:metadata.classes.BObject??null,normal_setter:normalized==='Entity.SetHpInternal',defer_entry_scope:metadata.coalesce_enemy_hp===true&&normalized==='Entity.SetHpInternal',nochange_preserve_epoch:true,preserve_nested_max_hp_dirty:true}}:{}),
@@ -1188,17 +878,15 @@ function nativeCapturePlan(name,address,metadata){
   ...(metadata.track_retirement_scope===true&&['Enemy.OnFinish','Entity.OnFinish'].includes(normalized)?
     {track_retirement_scope:true}:{}),
   ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy?{shield_copy_writeback:true}:{}),
-  ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy&&!total?{buff_identity_demand:1}:{}),
-  // beginTargetSettlement reads the current receiver and modifier. Only
-  // finishTargetSettlement reopens an Apply lease against its parent.
-  ...(normalized==='Unit.OnTakeDamage'&&consumerEdges&&sourceReference&&!total&&
-      globalThis.arkdpsTraceHpContext!==true&&globalThis.arkdpsAtomicDiagnostics!==true?
+  ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy?{buff_identity_demand:1}:{}),
+  // Only the Unit return reopens the parent Apply for verification.
+
+  ...(normalized==='Unit.OnTakeDamage'&&consumerEdges&&sourceReference&&
+      globalThis.arkdpsTraceHpContext!==true?
       {parent_checkpoint_edges:'leave'}:{}),
   ...(normalized==='BlockDamage.Execute'&&metadata.atomic_shield_copy?{shield_resource_modes:true}:{}),
   ...(profile==='boundary'?{entry_roots:[{slot:8,root:'arg',root_index:0,pointer_offsets:[0xe0]},{slot:9,root:'arg',root_index:0,pointer_offsets:[0x160]},{slot:10,root:'arg',root_index:0,pointer_offsets:[0x10]},{slot:11,root:'arg',root_index:0,pointer_offsets:[0xe0,0x30]}]}:{}),
   ...(profile!=='diagnostic_observer'&&profile!=='support_observer'&&metadata.cold_plan?{cold_plan:metadata.cold_plan}:{}),
-  ...(profile==='support_observer'?{ancestor_hooks:[...total.ancestorHooks]}:{}),
-  ...(profile==='support_observer'&&totalDescriptor.localScope&&probeAdapter.supportLocalScopeAvailable()===true?{scope_policy:'receiver_only'}:{}),
   ...(normalized==='BattleController.set_state'?{force_cold_boundary:{phase:'leave',condition:'arg_equals',arg_index:1,value:2}}:{}),
   ...(normalized==='BattleController.ClearRunTimeData'?{force_cold_boundary:{phase:'leave',condition:'always'}}:{}),
   ...(normalized==='BattleController.Destroy'?{force_full_binding:{phase:'entry'}}:{}),
@@ -1233,7 +921,7 @@ function nativeTerminalCounterProjections(metadata){
  projections.push(null);flatten(root);return projections;
 }
 function captureNativeTerminalCounters(candidate){
- if(globalThis.arkdpsAtomicHpMain!==true||!nativeCaptureMetadata?.terminal_counter_types)return null;
+ if(!nativeCaptureMetadata?.terminal_counter_types)return null;
  const kinds=nativeCaptureMetadata.terminal_counter_types;
  const witness=(role,read)=>{
   if(typeof __arkdpsReplayActive!=='function'||!__arkdpsReplayActive())return read();

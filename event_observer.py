@@ -1,6 +1,6 @@
 """Frida event transports sharing bounded reads and commit acknowledgements."""
 from copy import deepcopy
-from enum import Enum
+from event_probe import ObserverStatus
 from dataclasses import dataclass
 import json
 import os
@@ -15,14 +15,6 @@ from event_probe import (MUMU_CONTRACT, NATIVE_PC_CONTRACT, NativePcBinding, Obs
                          native_pc_producer_retry_diagnostic,
                          request_capture_pause,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range)
-
-
-class ObserverStatus(str, Enum):
-    ATTACHING = 'attaching'
-    READY = 'ready'
-    INCOMPATIBLE = 'incompatible'
-    STOPPED = 'stopped'
-    FAILED = 'failed'
 
 
 def _while_live(operation, released):
@@ -148,7 +140,7 @@ class FridaEventObserver:
     def start(self):
         if self.status != ObserverStatus.STOPPED or self.session is not None:
             raise RuntimeError('observer is already started')
-        from native_pc.internal_entry import atomic_support_batch
+        from native_pc.legacy_profiles import atomic_support_batch
         if atomic_support_batch(Path(__file__).resolve().parent) is not None:
             raise RuntimeError('分批观测包仅支持 PC ArkPie 原生实时采集，不支持 Frida 或模拟器。')
         diagnostics = self.collector.diagnostics
@@ -176,7 +168,7 @@ class FridaEventObserver:
                     source = 'globalThis.arkdpsTraceNestedParent = true;\n' + source
             if os.environ.get('ARKDPS_COALESCE_ENEMY_HP') == '0':
                 source = 'globalThis.arkdpsCoalesceEnemyHp = false;\n' + source
-            from native_pc.internal_entry import atomic_ledger_wire, atomic_hp_main, atomic_nominal_result, atomic_shield_total
+            from native_pc.legacy_profiles import atomic_ledger_wire, atomic_hp_main, atomic_nominal_result, atomic_shield_total
             if atomic_shield_total(Path(__file__).resolve().parent):
                 source = 'globalThis.arkdpsAtomicShieldTotal = true;\n' + source
             if atomic_nominal_result(Path(__file__).resolve().parent):

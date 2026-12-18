@@ -145,8 +145,11 @@ def test_original_binding_uses_apply_even_without_the_output_observer():
     runs = node("""
 const {harness}=require('./tests/event_probe_atomic_ledger_fixture');
 const cases=[];
-for(const hitEvidence of [true,false]) for(const outputObserver of [true,false]){
-  const {f,source,spawn,apply,writeHp,enemy}=harness({main:true,hitEvidence,shieldExecute:true,outputObserver});
+for(const outputObserver of [true,false]){
+  require('node:assert/strict').throws(
+    ()=>harness({main:true,hitEvidence:false,shieldExecute:true,outputObserver}),
+    /PC ledger requires the native capture host/);
+  const {f,source,spawn,apply,writeHp,enemy}=harness({main:true,hitEvidence:true,shieldExecute:true,outputObserver});
   const t=enemy('enemy_check',502);
   writeHp(t,90);
   const p=spawn(f.modifier(source,t,12,0,1),t);
@@ -157,9 +160,8 @@ for(const hitEvidence of [true,false]) for(const outputObserver of [true,false])
 }
 console.log(JSON.stringify(cases));
 """)
-    old, absent = runs[2:]
-    assert old['ready'] and not absent['ready']
-    for observer, run in zip((True, False), runs[:2]):
+    assert len(runs) == 2
+    for observer, run in zip((True, False), runs):
         assert run['ready'] and run['coverage']['hits'] == 1
         assert run['coverage']['output_observer'] is observer
         hp, _ = atomic_settlement_resolutions(run['events'], 8, 8)

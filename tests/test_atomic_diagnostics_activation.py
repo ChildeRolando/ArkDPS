@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from native_pc import native_hook_source
-from native_pc.internal_entry import atomic_diagnostics
+from native_pc.legacy_profiles import atomic_diagnostics
 from test_atomic_ledger_build_flag import _inputs, package
 from test_atomic_nominal_result_activation import installed_manifest
 from test_native_hooks_package import fake_build_environment

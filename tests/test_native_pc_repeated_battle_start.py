@@ -138,8 +138,9 @@ def test_owned_later_zero_rejects_missing_ack_events_during_transition_and_chang
     assert report['zero']['initial_boundary_diagnostics']['last_rejection']==reason
 
 
-def test_v7_actual_later_transition_keeps_its_existing_unknown_origin(producer):
-    report=producer['v7']
+def test_v7_actual_later_transition_keeps_its_existing_unknown_origin():
+    # Retain the original two pre-C8 zero marks without linking the old writer.
+    report=json.loads((ROOT/'tests/fixtures/repeated_start_v7.json').read_bytes())
     assert report['first']['zero']['initial_boundary']['version']==1
     assert report['second']['zero']['partial_damage_version']==7
     assert report['second']['zero']['initial_boundary'] is None

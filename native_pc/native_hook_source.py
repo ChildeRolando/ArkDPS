@@ -29,7 +29,7 @@ import tempfile
 import time
 
 from connection import VersionStatus
-from event_observer import ObserverStatus
+from event_probe import ObserverStatus, atomic_hp_settlement_capability
 from event_probe import (NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry, AssembledProbeSource,
                          CallbackBusyMark, PublicationPending, acknowledgement_matches,
                          assemble_probe_source, ready_probe_modes, acquire_native_terminal_tail, native_pc_event_source,
@@ -220,7 +220,7 @@ NATIVE_HOOK_BUILD_MANIFEST_PATH = 'collector/native_pc/native_event_runtime/ArkD
 NATIVE_HOOK_REQUIRED_SOURCES = (
     'app.py', 'desktop_bridge.py', 'desktop_launcher.py', 'capture_cli.py',
     'collection_session.py', 'collector.py', 'battle_lifecycle.py', 'event_capture.py',
-    'event_probe.py', 'event_observer.py', 'event_stream.py', 'snapshot_adapter.py',
+    'event_probe.py', 'event_stream.py', 'snapshot_adapter.py',
     'stats_core.py', 'multiplayer_battle.py', 'autochess_context.py',
     'source_classification.py', 'native_pc_collector.py',
     'native_pc/__init__.py', 'native_pc/event_source.py', 'native_pc/internal_entry.py',
@@ -229,7 +229,8 @@ NATIVE_HOOK_REQUIRED_SOURCES = (
     'native_pc/pc_runtime_layout.py', 'native_pc/probe_native_pc.py', 'native_pc/probe_native_pc_battle.py',
     'native_pc/probe_native_pc_rows.py',
     'event_probe_native_pc.js', 'event_probe_runtime.js', 'event_probe_autochess.js', 'event_probe_store.js',
-    'event_probe_legacy.js',
+    'atomic_hp.py', 'atomic_components.py', 'atomic_resources.py', 'damage_settlement.py',
+    'terminal_counters.py', 'boss_catalog.py',
 )
 _SHA256 = re.compile(r'[0-9a-f]{64}')
 
@@ -659,6 +660,18 @@ class NativePipe:
             self._lock.release()
 
 
+class PcLedgerPipe(NativePipe):
+    """Admit only C8 game data. Transport controls and offline readers own no payment."""
+
+    def request(self, operation, **arguments):
+        result = super().request(operation, **arguments)
+        if (operation in ('mark', 'read', 'terminal_read')
+                and not any(result.get(key) for key in ('retry', 'error', 'stopped'))
+                and atomic_hp_settlement_capability(result) != 8):
+            raise StreamGap('PC 实时账本缺少 C8 版本声明，已拒绝本次采样。')
+        return result
+
+
 def native_hook_binary(root, *, _read_capture=None):
     """Resolve development bytes or the validated portable native component."""
     root = Path(root)
@@ -679,45 +692,23 @@ def native_hook_binary(root, *, _read_capture=None):
 
 def _effective_native_environment():
     hp = os.environ.get('ARKDPS_TRACE_HP_CONTEXT') == '1'
-    return hp, hp and os.environ.get('ARKDPS_TRACE_NESTED_PARENT') == '1', os.environ.get('ARKDPS_COALESCE_ENEMY_HP') != '0'
+    return hp, hp and os.environ.get('ARKDPS_TRACE_NESTED_PARENT') == '1'
 
 
 def _native_source(root, autochess_enabled=None, *, read_file=None, effective_env=None):
-    from native_pc.internal_entry import (atomic_ledger_wire, atomic_hp_main, atomic_nominal_result,
-                                          atomic_shield_total, atomic_diagnostics, atomic_support_batch,
-                                          atomic_hit_evidence)
-    ledger_only = atomic_hit_evidence(root)
-    assembled = assemble_probe_source('native_pc', directory=root, read_file=read_file, ledger_only=ledger_only)
+    from native_pc.internal_entry import atomic_hit_evidence
+    if not atomic_hit_evidence(root):
+        raise ValueError('PC ledger candidate requires a labeled C8 manifest')
+    assembled = assemble_probe_source('native_pc', directory=root, read_file=read_file)
     source = assembled.source
     if autochess_enabled is not None:
         source = 'globalThis.arkdpsAutoChessMode = ' + json.dumps(
             'all' if autochess_enabled() else 'local') + ';\n' + source
-    hp, nested, coalesce = _effective_native_environment() if effective_env is None else effective_env
+    hp, nested = _effective_native_environment() if effective_env is None else effective_env
     if hp:
         source = 'globalThis.arkdpsTraceHpContext = true;\n' + source
         if nested:
             source = 'globalThis.arkdpsTraceNestedParent = true;\n' + source
-    if not coalesce:
-        source = 'globalThis.arkdpsCoalesceEnemyHp = false;\n' + source
-    # Read the shadow/main opt-ins separately so the frozen effective_env
-    # tuple (HP/nested/coalesce) keeps its exact shape. Main HP is a distinct
-    # capability, not an upgrade of diagnostic context into money.
-    if ledger_only:
-        source = 'globalThis.arkdpsAtomicHitEvidence = true;\n' + source
-    support_batch = atomic_support_batch(root)
-    if support_batch is not None:
-        source = 'globalThis.arkdpsAtomicSupportBatch = ' + json.dumps(
-            support_batch, ensure_ascii=True, separators=(',', ':')) + ';\n' + source
-    if atomic_diagnostics(root):
-        source = 'globalThis.arkdpsAtomicDiagnostics = true;\n' + source
-    if atomic_shield_total(root):
-        source = 'globalThis.arkdpsAtomicShieldTotal = true;\n' + source
-    if atomic_nominal_result(root):
-        source = 'globalThis.arkdpsAtomicNominalResult = true;\n' + source
-    if atomic_hp_main(root):
-        source = 'globalThis.arkdpsAtomicHpMain = true;\n' + source
-    if atomic_ledger_wire(root):
-        source = 'globalThis.arkdpsAtomicLedgerWire = true;\n' + source
     return assembled, source
 
 
@@ -946,7 +937,7 @@ class PreparedNativeHooks:
         if material is None:
             material = prepare_native_hook_material(root_path)
         if (type(material) is not NativeHookMaterial or material.root != root_path
-                or type(material.effective_env) is not tuple or len(material.effective_env) != 3
+                or type(material.effective_env) is not tuple or len(material.effective_env) != 2
                 or any(type(value) is not bool for value in material.effective_env)
                 or material.effective_env != _effective_native_environment()
                 or type(material.image) is not bytes or type(material.source) is not str
@@ -1074,7 +1065,7 @@ class PreparedNativeHooks:
                 if type(source_build) is not str or source_build not in access.KNOWN_BUILDS:
                     raise RuntimeError('预加载需要已适配且指纹匹配的 Windows x64 PC 客户端')
                 if (type(material) is not NativeHookMaterial or material.root != self.root
-                        or type(material.effective_env) is not tuple or len(material.effective_env) != 3
+                        or type(material.effective_env) is not tuple or len(material.effective_env) != 2
                         or any(type(value) is not bool for value in material.effective_env)
                         or material.effective_env != _effective_native_environment()
                         or type(material.image) is not bytes or type(material.source) is not str
@@ -1098,7 +1089,7 @@ class PreparedNativeHooks:
                 if material is None:
                     material = prepare_native_hook_material(self.root)
                 if (type(material) is not NativeHookMaterial or material.root != self.root
-                        or type(material.effective_env) is not tuple or len(material.effective_env) != 3
+                        or type(material.effective_env) is not tuple or len(material.effective_env) != 2
                         or any(type(value) is not bool for value in material.effective_env)
                         or material.effective_env != _effective_native_environment()
                         or type(material.image) is not bytes or type(material.source) is not str
@@ -1313,7 +1304,7 @@ class NativeHookEventProbe:
             raise self._transport_failure[0]
 
     def __init__(self, collector, remote=None, *, root=None, runtime_dir=None,
-                 loader_factory=WindowsDllLoader, pipe_factory=NativePipe, prepared=None):
+                 loader_factory=WindowsDllLoader, pipe_factory=PcLedgerPipe, prepared=None):
         if remote is not None:
             raise ValueError('ArkPie PC 实时组件只支持本机进程')
         self.collector = collector

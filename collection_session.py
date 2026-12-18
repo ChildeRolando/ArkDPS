@@ -11,7 +11,7 @@ from collector import (Collector, SampleUnavailable, BattleChanged, ProcessChang
 from enemy_telemetry import defense_enemy_projection
 from collection_failures import can_contain_feature_failure
 from event_capture import CaptureRetry, LiveEventCapture
-from event_observer import ObserverReadRetry, ObserverStatus
+from event_probe import ObserverReadRetry, ObserverStatus
 from autochess_context import NATIVE_AUTOCHESS_CHARACTER_COUNTERS
 from event_probe import EventProbe, native_queue_reset_receipt, probe_cursor_lifetime
 from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB, event_queue_memory_mib as validate_event_queue_memory_mib
@@ -267,13 +267,12 @@ class CollectionSession:
             return False
         self.event_status, self.event_error = 'attaching', None
         try:
+            if self.observer_factory is None:
+                raise RuntimeError('此账本候选仅支持 PC 原生事件采集。')
             if self.prepare_observer is not None:
                 ok, detail = self.prepare_observer()
                 if not ok:
                     raise RuntimeError(detail)
-            if self.observer_factory is None:
-                from event_observer import FridaEventObserver, NativePcFridaObserver
-                self.observer_factory = NativePcFridaObserver if self._is_native_pc() else FridaEventObserver
             self.observer = self.observer_factory(self.collector, self.frida_remote)
             configure_queue = getattr(self.observer, 'set_event_queue_memory_mib', None)
             if callable(configure_queue):
