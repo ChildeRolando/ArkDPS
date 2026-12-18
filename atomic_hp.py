@@ -5,6 +5,7 @@ cache. The producer owns HP flow; the consumer checks references/arithmetic and
 continues to own actor, scope, deployment and skill attribution.
 """
 from bisect import bisect_left, bisect_right
+from dataclasses import dataclass, field
 import re
 
 from atomic_resources import _detached_finish, MAX_FRAMES, MAX_SAFE, MAX_TARGETS, _integer, _number, _require
@@ -18,6 +19,26 @@ _ORIGINAL_FIELDS = frozenset({
     'target_instance', 'damage_type', 'source_instance_uid', 'source_character_uid', 'native_autochess_scope',
 })
 _TARGET_OBSERVATIONS = ('enemy_finish', 'enemy_enter', 'enemy_hp', 'enemy_reborn', 'enemy_fake_death')
+
+
+@dataclass(frozen=True)
+class ResourceGap:
+    """Coverage decision for one commit. Never a hit, player or amount."""
+    sequence: int
+    hp: bool
+    shield: bool
+
+
+@dataclass
+class SettlementBatch:
+    """Only consumed after the entire prefix, including all roots, passed."""
+    hp: dict = field(default_factory=dict)
+    components: dict = field(default_factory=dict)
+    gaps: dict = field(default_factory=dict)
+
+    def decision(self, event):
+        table = self.gaps if event['kind'] == COMMIT else self.components
+        return table.get(event['sequence'])
 
 
 def atomic_hp_provenance(record, resolutions):
@@ -438,8 +459,9 @@ def _verify_transfers(record, body, nodes, hits, observed_events, observations, 
     return replay_transfers(body, nodes, fresh_floor, record['sequence'], bind, retire)
 
 
-def _commit(record, pending, resolutions, components, version, observed_events, target_observations,
+def _commit(record, pending, batch, version, observed_events, target_observations,
             used_finishes, component_finishes, fresh_floor):
+    resolutions, components = batch.hp, batch.components
     proof = record.get('proof')
     body = proof.get(COMMIT) if isinstance(proof, dict) else None
     allowed = {'sequence', 'frame', 'game_time', 'source', 'kind', 'amount', 'proof'}
@@ -471,9 +493,13 @@ def _commit(record, pending, resolutions, components, version, observed_events, 
     targets, frames = body['targets'], body['frames']
     _require(type(targets) is list and 0 < len(targets) <= MAX_TARGETS
              and type(frames) is list and 0 < len(frames) <= MAX_FRAMES, 'receipt exceeds bounds')
+    allocation_gap = False
     for target in targets:
         _target(target, body['complete'])
         _require(hits or not target['verified'], 'observation cannot authorize a payment')
+        if version == 8 and not target['verified']:
+            # Negative evidence only. A reported shortfall is never a write.
+            allocation_gap |= target['unattributed_hp_debit'] != 0 or target['unbound_hp_debit'] != 0
     _require(len({t['target_instance'] for t in targets}) == len(targets), 'duplicate target')
     nodes = {}
     sums = [0.0] * len(targets)
@@ -551,12 +577,20 @@ def _commit(record, pending, resolutions, components, version, observed_events, 
             target_observations, used_finishes, component_finishes, fresh_floor, movement_evidence))
     if movement_evidence is not None:
         used_finishes.update(movement_evidence.linked)
+        # resolve_components already verified every layer has a positive
+        # absorption, is uniquely owned and does not belong to an original.
+        # A lower bound alone is enough to disprove complete allocation.
+        hp_gap = movement_evidence.hp_gap or allocation_gap
+        shield_gap = any(item['shield_layers'] for item in body.get('observations', ()))
+        if hp_gap or shield_gap:
+            seq = record['sequence']
+            batch.gaps[seq] = ResourceGap(seq, hp_gap, shield_gap)
     pending.pop(root, None)
 
 
-def atomic_settlement_resolutions(events, version, commit_version=None, *, accepted_sequence=None,
-                                  baseline_sequence=0, receipts=None, retained_after=None):
-    """Return HP overrides and trusted component decisions from one preflight.
+def preflight_settlements(events, version, commit_version=None, *, accepted_sequence=None,
+                          baseline_sequence=0, receipts=None, retained_after=None):
+    """Return amounts, component decisions and unallocated resource gaps.
 
     A complete bounded prefix is validated first. No raw record is changed and
     no money is reduced until every pending hit has a matching root receipt.
@@ -573,7 +607,7 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
                 proof = event.get('proof')
                 _require(event.get('kind') != COMMIT
                          and not (isinstance(proof, dict) and PENDING in proof), 'undeclared atomic HP input')
-        return {}, {}
+        return SettlementBatch()
     _require(isinstance(events, (list, tuple)) and len(events) <= MAX_EVENTS, 'invalid prefix bound')
     _require(type(commit_version) is int and commit_version in (1, 2, 3, 4, 5, 6, 7, 8), 'unsupported commit capability')
     if retained_after is not None:
@@ -586,12 +620,13 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
         split = baseline_sequence - retained_after
         _require(all(isinstance(event, dict) and _integer(event.get('sequence')) and event['sequence'] == number
                      for number, event in enumerate(events, retained_after + 1)), 'invalid retained scope sequence')
-        atomic_settlement_resolutions(events[:split], version, commit_version, baseline_sequence=retained_after)
+        preflight_settlements(events[:split], version, commit_version, baseline_sequence=retained_after)
         events = events[split:]
     fresh_floor = baseline_sequence if accepted_sequence is None else accepted_sequence
     if commit_version in (2, 3, 4, 5, 6, 7, 8):
         _require(_integer(fresh_floor, zero=True), 'invalid fresh prefix floor')
-    pending, resolutions, components, closed_roots = {}, {}, {}, set()
+    batch = SettlementBatch()
+    pending, closed_roots = {}, set()
     observed_events, target_observations, used_finishes = {}, {}, set()
     component_finishes = {}
     previous = None
@@ -642,7 +677,7 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
         _require(_integer(event.get('frame'), zero=True) and _number(event.get('game_time'), positive=True),
                  'invalid atomic event clock')
         if commit:
-            _commit(event, pending, resolutions, components, commit_version, observed_events, target_observations,
+            _commit(event, pending, batch, commit_version, observed_events, target_observations,
                     used_finishes, component_finishes, fresh_floor)
             root = event['proof'][COMMIT]['root_frame_id']
             _require(root not in closed_roots, 'duplicate root receipt')
@@ -659,13 +694,22 @@ def atomic_settlement_resolutions(events, version, commit_version=None, *, accep
         hits, frame_ids = pending.setdefault(root, ({}, set()))
         frame_id = marker['frame_id']
         _require(len(pending) <= MAX_ROOTS and len(hits) < MAX_FRAMES
-                 and event['sequence'] not in resolutions and event['sequence'] not in hits
+                 and event['sequence'] not in batch.hp and event['sequence'] not in hits
                  and frame_id not in frame_ids,
                  'pending roots or frames exceed bounds')
         hits[event['sequence']] = event
         frame_ids.add(frame_id)
     _require(not pending, 'bounded prefix ends before root commit')
-    return resolutions, components
+    return batch
+
+
+def atomic_settlement_resolutions(events, version, commit_version=None, *, accepted_sequence=None,
+                                  baseline_sequence=0, receipts=None, retained_after=None):
+    """Compatibility API for callers asking only about original hits."""
+    batch = preflight_settlements(events, version, commit_version, accepted_sequence=accepted_sequence,
+                                  baseline_sequence=baseline_sequence, receipts=receipts,
+                                  retained_after=retained_after)
+    return batch.hp, batch.components
 
 
 def atomic_hp_resolutions(events, version, commit_version=None, *, accepted_sequence=None,

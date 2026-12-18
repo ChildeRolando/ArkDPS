@@ -1279,7 +1279,7 @@ class MultiplayerBattleStatistics:
             if version == 8 and any(not isinstance(e, dict) or type(e.get('sequence')) is not int
                                    or e['sequence'] > sequence for e in drained.get('events', ())):
                 raise ValueError('atomic HP requires a bounded root-complete prefix')
-            hp_resolutions, components = self._received.resolve_settlements(drained.get('events', ()), version, capability,
+            settlement = self._received.preflight_settlements(drained.get('events', ()), version, capability,
                 accepted_sequence=self._sequence if self._baseline is not None else None,
                 baseline_sequence=partial['after'] if partial is not None else self._baseline or 0,
                 retained_after=partial['retained_after'] if partial is not None else None)
@@ -1354,8 +1354,9 @@ class MultiplayerBattleStatistics:
                 if state == 'elemental' and event['kind'] == 'damage_settlement':
                     elemental_before = {s: (sum(m.hits for m in p.statistics.settled.values()),
                         p.statistics.settlement_unassigned['hits']) for s, p in self._players.items()}
-                hp_evidence = atomic_hp_provenance(event, hp_resolutions)
-                common_payload = event_processing_payload(event, atomic_hp=hp_resolutions, capability=capability)
+                hp_evidence = atomic_hp_provenance(event, settlement.hp)
+                decision = settlement.decision(event)
+                common_payload = event_processing_payload(event, atomic_hp=settlement.hp, capability=capability)
                 for player_side, player in self._players.items():
                     payload = common_payload.copy()
                     if not self._native_mode and payload.get('kind') == 'elemental_burst':
@@ -1400,7 +1401,7 @@ class MultiplayerBattleStatistics:
                     world_receipt = (self._native_mode and (event['kind'] in ENEMY_STATE_KINDS
                         or event['kind'] == 'elemental_burst' and event.get('source') is None))
                     player.stream.accept(None, unresolved_source_keys, skip_scope or world_receipt, False,
-                        state == 'owned' and not entry.is_token, hp_evidence, components.get(event['sequence']),
+                        state == 'owned' and not entry.is_token, hp_evidence, decision,
                         session=player.statistics.session,
                         settlement_identity=identity, replay_record=event, **payload)
                 if self._native_mode and state in ('owned', 'not_collected') and event['kind'] == 'elemental_bar':

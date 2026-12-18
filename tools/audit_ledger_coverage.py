@@ -148,6 +148,9 @@ class LedgerAudit:
             'without_original_writes', 'without_original_targets', 'reported_unassigned',
             'reported_unassigned_targets')})
         self.debit_examples = []
+        self.unassigned_shields = Counter(complete_frames=0, complete_amount=0,
+                                          lower_bound_frames=0, lower_bound_amount=0, targets=0)
+        self.shield_examples = []
         self.zero_resource = Counter()
         self.rank_bound = False
         self.rank_catalog = None
@@ -237,6 +240,7 @@ class LedgerAudit:
                     self.total['recoveries'] += 1
             require(journal.debits == debits, 'resource replay disagrees with HP writers')
             self._audit_debits(event['sequence'], body, journal, hp)
+            self._audit_unassigned_shields(event['sequence'], body, journal)
             for _, cause in journal.breaks.values():
                 if cause.startswith('post_finish_'):
                     self.total[cause] += 1
@@ -412,6 +416,34 @@ class LedgerAudit:
                                                 reported_total=target['total_hp_debit'],
                                                 reported_unassigned=reported, issues=faults))
 
+    def _audit_unassigned_shields(self, commit, body, journal):
+        """Count each positive observation once, whether or not HP moved.
+
+        A layer and its matched accumulator describe the same absorption.
+        A layer without a complete accumulator only proves a lower bound.
+        Neither is an original or belongs in a player's payment totals.
+        """
+        if not body.get('observations'):
+            return
+        targets = set()
+        for frame in body['frames']:
+            if frame['event_sequence'] is not None:
+                continue
+            owner, index = frame['frame_id'], frame['target_index']
+            amount = journal.absorption.get(owner)
+            if not amount:
+                continue
+            targets.add(index)
+            part = 'complete' if owner in journal.complete_shields else 'lower_bound'
+            self.unassigned_shields[part + '_frames'] += 1
+            self.unassigned_shields[part + '_amount'] += amount
+            if len(self.shield_examples) < 32:
+                self.shield_examples.append(dict(commit=commit, target=index, frame=owner,
+                    target_uid=body['targets'][index]['target_uid'], evidence=part, amount=amount))
+        if targets:
+            self.unassigned_shields['targets'] += len(targets)
+            self.issues['unassigned_shield_targets'] += len(targets)
+
     def _verify_coverage(self, batch):
         coverage = batch.get('ledger_coverage') or {}
         unapplied = coverage.get('unapplied', 0)
@@ -461,6 +493,8 @@ class LedgerAudit:
         if not self.total['hits'] and not self.total['unapplied']:
             self.issues['no_original_hits'] = 1
         outside = {'observed_debits': dict(self.debits, examples=self.debit_examples)}
+        if self.unassigned_shields['targets']:
+            outside['unassigned_shields'] = dict(self.unassigned_shields, examples=self.shield_examples)
         if self.coverage.get('non_enemy_calls'):
             queued = self.coverage['non_enemy_samples']
             outside['non_enemy'] = dict(samples=self.non_enemy, undelivered=queued - len(self.non_enemy),

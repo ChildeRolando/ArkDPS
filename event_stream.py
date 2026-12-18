@@ -12,7 +12,7 @@ from math import isfinite
 from stats_core import ENEMY_STATE_KINDS, Statistics
 from deployment_lifecycle import lifecycle_proof
 from atomic_components import ComponentResolution, UnappliedModifier
-from atomic_hp import atomic_settlement_resolutions
+from atomic_hp import ResourceGap, preflight_settlements
 from event_probe import BarrierBusy, StreamGap, contract_for
 
 
@@ -85,10 +85,13 @@ class EventReceipts(Mapping):
     def matches(self, sequence, payload):
         return sequence in self._records and self._records[sequence] == payload
 
-    def resolve_settlements(self, events, version, capability, **bounds):
+    def preflight_settlements(self, events, version, capability, **bounds):
         # The HP preflight compares nested literal types, not Python equality.
-        return atomic_settlement_resolutions(events, version, capability,
-                                             receipts=self._records, **bounds)
+        return preflight_settlements(events, version, capability, receipts=self._records, **bounds)
+
+    def resolve_settlements(self, events, version, capability, **bounds):
+        batch = self.preflight_settlements(events, version, capability, **bounds)
+        return batch.hp, batch.components
 
 
 def validate_event_binding(sample, *payloads):
@@ -265,20 +268,28 @@ class EventStream:
                 self.statistics.unapplied_modifiers += 1
             self._record_receipt(sequence, frame, game_time, payload, replay_record)
             return
-        if damage_components is not None and (type(damage_components) is not ComponentResolution
-                or kind != 'damage_settlement' or self.statistics.damage_settlement_version != 8
-                or self.statistics.atomic_hp_settlement_version not in (4, 5, 6, 7, 8)):
-            self._fail('invalid consumer component decision')
         if kind == 'atomic_hp_commit':
             if (type(self.statistics.damage_settlement_version) is not int
                     or self.statistics.damage_settlement_version != 8 or source is not None
                     or type(amount) not in (int, float) or amount != 0):
                 self._fail('undeclared atomic HP receipt')
-            # Whole-batch reference/arithmetic validation precedes reduction.
-            # The control record advances the raw receipt only, never a hit,
-            # skill transition, amount, or a second deployment observation.
+            # Only the local preflight may withhold coverage. This positional
+            # decision is not a producer field and never creates a hit.
+            gap = damage_components
+            if gap is not None:
+                if (type(gap) is not ResourceGap or self.statistics.atomic_hp_settlement_version != 8
+                        or gap.sequence != sequence):
+                    self._fail('invalid consumer resource decision')
+                if not skip_scope:
+                    self.statistics.settlement_stream_incomplete = True
+                    if gap.hp:
+                        self.statistics.observe_enemy_damage(complete=False)
             self._record_receipt(sequence, frame, game_time, payload, replay_record)
             return
+        if damage_components is not None and (type(damage_components) is not ComponentResolution
+                or kind != 'damage_settlement' or self.statistics.damage_settlement_version != 8
+                or self.statistics.atomic_hp_settlement_version not in (4, 5, 6, 7, 8)):
+            self._fail('invalid consumer component decision')
         if skip_scope:
             # This record belongs to another native phase/round, or its scope
             # cannot be proved. Consume its protocol receipt without letting

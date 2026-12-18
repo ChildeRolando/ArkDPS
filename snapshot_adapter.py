@@ -562,6 +562,12 @@ class BattleStatisticsAdapter:
         raw = event.get('replay_record') or event
         identity = native_autochess_event_identity(raw)
         payload = {key: value for key, value in event.items() if key != 'native_autochess_scope'}
+        if event.get('kind') == 'atomic_hp_commit':
+            # The shared HP account consumes only its own scope's coverage
+            # decision. Foreign commits still advance the raw cursor.
+            skip = self._world_context is None or identity != self._world_identity
+            self.event_stream.accept(None, (), skip, True, False, hp_evidence, damage_components, **payload)
+            return
         world_kind = event.get('kind') in ENEMY_STATE_KINDS or event.get('kind') in (
             'damage_settlement', 'elemental_bar', 'elemental_burst', 'enemy_damage')
         if (identity != self._world_identity or self._world_context is None or not world_kind):

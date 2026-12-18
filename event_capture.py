@@ -3,7 +3,7 @@
 The observer must serialize marks with callback entry/exit and retain numbered
 records until the host has committed the corresponding watermark.
 """
-from atomic_hp import atomic_hp_provenance, atomic_settlement_resolutions
+from atomic_hp import atomic_hp_provenance, preflight_settlements
 from collections import deque
 from copy import deepcopy
 
@@ -615,9 +615,9 @@ class LiveEventCapture:
                 raise StreamGap('retained partial prefix is not this initial captured window')
             try:
                 prior_stream = self.adapter.event_stream
-                resolve = (prior_stream.received.resolve_settlements if prior_stream is not None
-                           else atomic_settlement_resolutions)
-                hp_resolutions, components = resolve(drained.get('events', ()), version, capability,
+                resolve = (prior_stream.received.preflight_settlements if prior_stream is not None
+                           else preflight_settlements)
+                settlement = resolve(drained.get('events', ()), version, capability,
                     accepted_sequence=prior_stream.sequence if self.baseline_sequence is not None and prior_stream is not None else None,
                     baseline_sequence=(partial['after'] if partial is not None else
                                        prior_stream.baseline_sequence if prior_stream is not None else 0),
@@ -630,7 +630,7 @@ class LiveEventCapture:
                     raise StreamGap('retained partial prefix cannot replace a verified zero origin')
                 if origin is not None:
                     try:
-                        hp_resolutions, components = atomic_settlement_resolutions(origin[1], version, capability,
+                        settlement = preflight_settlements(origin[1], version, capability,
                             baseline_sequence=origin[0]['sequence'])
                     except ValueError as exc:
                         raise StreamGap(str(exc)) from exc
@@ -711,8 +711,8 @@ class LiveEventCapture:
                     # Native replays were compared against the original record
                     # before this frame's roster could change its attribution.
                     continue
-                payload = event_processing_payload(event, atomic_hp=hp_resolutions, capability=capability)
-                self.adapter.accept_event(atomic_hp_provenance(event, hp_resolutions), components.get(event['sequence']),
+                payload = event_processing_payload(event, atomic_hp=settlement.hp, capability=capability)
+                self.adapter.accept_event(atomic_hp_provenance(event, settlement.hp), settlement.decision(event),
                                           session=sample['session'], refresh_result=False,
                                           replay_record=event if contract.raw_replay or atomic_mode else None, **payload)
             self._atomic_hp_capability = capability

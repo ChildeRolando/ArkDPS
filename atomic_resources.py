@@ -46,6 +46,7 @@ class _MovementEvidence:
     linked: dict
     stationary: set
     entry_bounds: dict
+    hp_gap: bool
 
 
 def _detached_finish(check, target, remaining):
@@ -275,6 +276,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
     order, entry_positions, bounds = [fresh_floor], {}, {}
     last_change = [-1] * len(targets)
     cursor, remaining = 0, MAX_FRAMES
+    hp_gap = False
     instances = {}
     for index, target in enumerate(targets):
         uid = target['target_uid']
@@ -291,7 +293,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
 
 
     def advance(stop):
-        nonlocal cursor, remaining
+        nonlocal cursor, remaining, hp_gap
         _require(cursor <= stop <= len(flow), 'overlapping transfer spans')
         while cursor < stop:
             item = flow[cursor]
@@ -339,6 +341,10 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
                 balance[2] += after - before
             elif after < before:
                 balance[1] += before - after
+                # A real deduction on an observation-only frame cannot be
+                # represented by any original, even on a rejected target.
+                if node['event_sequence'] is None:
+                    hp_gap = True
                 if target['verified']:
                     state = debits.setdefault(owner, _OwnedDebits(cursor, cursor))
                     state.total += before - after
@@ -437,6 +443,8 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
                      and order[position - 1] <= number < upper, 'disordered resource window')
             previous = number
     for index, (target, balance) in enumerate(zip(targets, balances)):
+        if balance[1] != target['total_hp_debit']:
+            hp_gap = True
         if trace is not None and balance != [target['hp_after'], target['total_hp_debit'],
                                              target['total_hp_heal'], target['total_maxhp_rebase']]:
             trace.interrupt(index, cursor, 'totals')
@@ -445,7 +453,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
                                  target['total_maxhp_rebase']], 'target differs from its transfer journal')
     if 'write_windows' in body:
         _replay_write_windows(body, nodes, trace, owner_steps)
-    return _MovementEvidence(debits, linked, stationary, bounds)
+    return _MovementEvidence(debits, linked, stationary, bounds, hp_gap)
 
 
 def _nonnegative_fixed_bits(value):
