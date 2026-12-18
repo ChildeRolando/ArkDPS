@@ -1,4 +1,5 @@
 """Only an explicitly labelled PC HP core package may advertise capability 8, ledger only."""
+import hashlib
 import json
 import sys
 
@@ -82,6 +83,23 @@ def test_package_manifest_and_offline_startup_expect_the_same_capability(tmp_pat
     assert internal_entry.atomic_hit_evidence(bundle / 'collector') is True
     readme = (bundle / 'README.txt').read_text(encoding='utf-8-sig')
     assert '逐击账本' in readme
+    archive, = (tmp_path / 'out').glob('*.zip')
+    receipt = json.loads(archive.with_name(archive.name + '.acceptance.json').read_bytes())
+    assert receipt['archive'] == archive.name
+    assert receipt['sha256'] == hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert archive.with_name(archive.name + '.sha256').read_text('ascii') == (
+        f"{receipt['sha256']}  {archive.name}\n")
+
+
+def test_pc_candidate_cannot_emit_public_release_or_snapshot(tmp_path):
+    output = tmp_path / 'out'
+    config = dict(dev_label='61', with_native_hooks=True, native_hook_dll=tmp_path / 'missing.dll')
+    with pytest.raises(ValueError, match='must not consume an rc version'):
+        package.build(output, version='1.0.0-rc.2026112401', **config)
+    for extra in (dict(test_release_notes=True), dict(with_events=False), dict(with_events=True)):
+        with pytest.raises(TypeError, match='unexpected keyword argument'):
+            package.build(output, **config, **extra)
+    assert not output.exists()
 
 
 def test_candidate_cli_requires_native_payload_and_dev_label(tmp_path, monkeypatch):

@@ -24,7 +24,7 @@ import release_notes
 from game_assets import MANIFESTS, read_snapshot
 from game_assets_update import stage_game_assets
 from windows_manifest import verify_executable_manifest
-DEFAULT_VERSION = '1.0.0-rc.60'
+DEFAULT_VERSION = '1.0.0'
 UPDATE_PROTOCOL = 1
 PACKAGE_DIRECTORIES = {'collector', 'python', 'metadata', 'licenses'}
 ExecutableName = 'ArkDPS.Desktop.exe'
@@ -583,6 +583,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, native_hook_dll=N
     assert_no_frida_payload(files)
     backend_key = 'native_pc_native_hooks'
     receipts = {'startup': verify_native_hooks_candidate(clean_bundle, inputs, environment)}
+    staged_archive.replace(archive)
+    write_checksum(archive, sha256)
     evidence = dict(head=head, archive=archive.name, sha256=sha256,
                     backend=manifest[backend_key], scenarios=receipts,
                     raw_evidence_directory=inputs.name)

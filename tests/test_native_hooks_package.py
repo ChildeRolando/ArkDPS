@@ -19,8 +19,10 @@ spec.loader.exec_module(package)
 HEAD = 'a' * 40
 
 
-def test_canonical_event_store_is_in_every_backend_package_inventory():
-    for module in ('event_probe_store.js', 'event_probe_runtime.js', 'event_probe_legacy.js'):
+def test_pc_package_contains_only_the_production_probe_modules():
+    modules = ('event_probe_store.js', 'event_probe_runtime.js', 'event_probe_native_pc.js', 'event_probe_autochess.js')
+    assert {s for s in package.BACKEND if s.startswith('event_probe') and s.endswith('.js')} == set(modules)
+    for module in modules:
         assert package.BACKEND.count(module) == 1
         assert (ROOT / module).is_file()
 
@@ -110,8 +112,12 @@ def test_layered_paths_reject_membership_drift():
 def test_invalid_variants_fail_before_any_inputs(tmp_path, monkeypatch, options):
     monkeypatch.setattr(package, 'candidate_head', lambda root: HEAD)
     monkeypatch.setattr(package, 'pinned_input', lambda *a, **kw: pytest.fail('input/network reached'))
-    with pytest.raises(ValueError):
-        package.build(tmp_path / 'output', **options)
+    if set(options) - {'with_native_hooks', 'native_hook_dll'}:
+        with pytest.raises(TypeError, match='unexpected keyword argument'):
+            package.build(tmp_path / 'output', dev_label='61', **options)
+    else:
+        with pytest.raises(ValueError, match='isolated PC candidate'):
+            package.build(tmp_path / 'output', dev_label='61', **options)
     assert not (tmp_path / 'output').exists()
 
 
@@ -121,7 +127,7 @@ def test_dirty_candidate_gate_still_precedes_native_inputs(tmp_path, monkeypatch
     monkeypatch.setattr(package, 'candidate_head', dirty)
     monkeypatch.setattr(package, 'pinned_input', lambda *a, **kw: pytest.fail('input/network reached'))
     with pytest.raises(RuntimeError, match='clean committed'):
-        package.build(tmp_path / 'output', with_events=False, with_native_hooks=True, native_hook_dll=Path('x.dll'))
+        package.build(tmp_path / 'output', dev_label='61', with_native_hooks=True, native_hook_dll=Path('x.dll'))
 
 
 def payload(tmp_path, monkeypatch):
@@ -277,9 +283,11 @@ def test_safe_candidate_check_rejects_wrong_worker_profile(tmp_path, monkeypatch
 def test_cli_selects_native_hooks_without_frida(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(package, 'build', lambda output, **kw: calls.append((output, kw)))
-    monkeypatch.setattr(package.sys, 'argv', ['package_windows.py', '--with-native-hooks', '--native-hook-dll', 'owned.dll', '--output', str(tmp_path)])
+    monkeypatch.setattr(package.sys, 'argv', ['package_windows.py', '--with-native-hooks', '--native-hook-dll', 'owned.dll',
+                                             '--dev-label', '61', '--output', str(tmp_path)])
     package.main()
-    assert calls[0][1]['with_events'] is False
+    assert 'with_events' not in calls[0][1]
+    assert calls[0][1]['dev_label'] == '61' and calls[0][1]['version'] == '1.0.0'
     assert calls[0][1]['with_native_hooks'] is True
     assert calls[0][1]['native_hook_dll'] == Path('owned.dll')
 
@@ -366,8 +374,8 @@ def fake_build_environment(tmp_path, monkeypatch):
 def test_native_hooks_build_integrates_payload_metadata_and_safe_clean_extract(tmp_path, monkeypatch):
     env = fake_build_environment(tmp_path, monkeypatch)
     output = tmp_path / 'output'
-    bundle = package.build(output, version='1.0.0-rc.2026112401', python_zip=env.python_zip,
-                           with_events=False, with_native_hooks=True, native_hook_dll=env.dll)
+    bundle = package.build(output, dev_label='61', python_zip=env.python_zip,
+                           with_native_hooks=True, native_hook_dll=env.dll)
     release = json.loads((bundle / 'metadata/release.json').read_text())
     files = release['files']
     assert env.gates == [env.root]
@@ -384,7 +392,7 @@ def test_native_hooks_build_integrates_payload_metadata_and_safe_clean_extract(t
         assert 'collector/native_pc/' + name not in files
     package.assert_no_frida_payload(files)
     assert all('MetaPathFinder' in cmd[cmd.index('-c') + 1] for cmd, _ in env.runs[1:])
-    archive = output / package.archive_name('1.0.0-rc.2026112401', False, with_native_hooks=True)
+    archive = output / package.archive_name('1.0.0', False, with_native_hooks=True, dev_label='61')
     assert archive.is_file()
     assert (output / (archive.name + '.sha256')).read_text().startswith(package.digest(archive))
     evidence = json.loads((output / (archive.name + '.acceptance.json')).read_text())
@@ -409,9 +417,10 @@ def test_standard_snapshot_build_does_not_gain_candidate_payload_or_flag(tmp_pat
     assert '将整个 runtime 目录复制' in (bundle / 'README.txt').read_text(encoding='utf-8-sig')
 
 
-@pytest.mark.parametrize('other', ['--without-events', '--internal-events', '--with-native-events'])
+@pytest.mark.parametrize('other', ['--without-events', '--internal-events', '--with-native-events', '--test-release-notes'])
 def test_cli_native_hooks_is_mutually_exclusive(monkeypatch, other):
-    monkeypatch.setattr(package.sys, 'argv', ['package_windows.py', '--with-native-hooks', other])
+    monkeypatch.setattr(package.sys, 'argv', ['package_windows.py', '--with-native-hooks', '--native-hook-dll',
+                                              'owned.dll', '--dev-label', '61', other])
     with pytest.raises(SystemExit) as error:
         package.main()
     assert error.value.code == 2
