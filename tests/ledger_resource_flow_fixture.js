@@ -8,12 +8,12 @@ const {executeBlock} = require('./shield_native_branch_oracle');
 const fixed = x => BigInt(Math.round(x * 4294967296));
 const scalar = x => Number(BigInt(x)) / 4294967296;
 
-function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, pre=100, retirement=null}={}) {
+function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, pre=100, retirement=null, hpScope}={}) {
   const {f, source, explicit, enemy} = harness({main:true, hitEvidence:true, shieldExecute:true});
   f.installSyntheticMitigation();
   const target = enemy('enemy_flow', 501);
   f.write(target.add(0x40), fixed(hp));
-  const held = owned && installOwnedShield(f, [source, explicit, target], {finishWitnesses:true});
+  const held = owned && installOwnedShield(f, [source, explicit, target], {finishWitnesses:true,hpScope});
   const apply = f.callback('ApplyModifier', f.entity), take = f.callback('OnTakeDamage', f.unitClass);
   const call = () => ({threadId:1});
   const formula = () => {

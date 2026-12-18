@@ -2576,6 +2576,7 @@ try{
  }catch(e){cfg.skillFinishError=String(e);}
  if(typeof probeAdapter.prepareCaptureMetadata==='function')probeAdapter.prepareCaptureMetadata({found,clock,skillF,mitigationMethods,skillCastStateMethods,characterLifecycleMethods,enemyEntryConfig,enemyStateMethods,terminalMethods,
   atomic_shield_copy:atomicHpMain&&atomicShieldCopyMethod!==null,
+  track_retirement_scope:atomicHitEvidence&&!collectEnemyHpChanges,
   ...(atomicSourceReferenceClasses?{source_reference:atomicSourceReferenceClasses}:{}),
   ...(atomicShieldTotalMethods?{atomic_shield_total:atomicShieldTotalMethods}:{}),
   ...(atomicNominalResult?{atomic_nominal_result:true}:{})});
@@ -6604,9 +6605,10 @@ function hpObservationIo(edge,enemy){
 // inside that same invocation has no spendable balance. Keep its observed
 // boundaries separate from the transfer stream. Never assume that equal
 // endpoints describe the unobserved interior of the notification.
-function retirementMismatch(check,reason,hp=null){
+function retirementMismatch(check,reason,hp=null,scopeState=null){
  // Diagnostic only. Retain the first conflicting field, with no live object.
- if(!check.ledger.hpDiscontinuity)check.issue??={reason,hp:Number.isFinite(hp)?hp:null};
+ if(!check.ledger.hpDiscontinuity)check.issue??={reason,hp:Number.isFinite(hp)?hp:null,
+  ...(scopeState?{scope_state:scopeState}:{})};
  return null;
 }
 function retirementEndpoint(check,receiver,io,entry){
@@ -6619,7 +6621,14 @@ function retirementEndpoint(check,receiver,io,entry){
  const values=io.clock();
  const when=validatedClockValues(values[0],values[1],values[2],false,true,values[3]);
  if(!sameMitigationTime(finish.when,when))return retirementMismatch(check,'clock');
- if(!sameNativeEventScope(finish.when,when))return retirementMismatch(check,'scope');
+ if(!sameNativeEventScope(finish.when,when)){
+  // Revision zero means the record offers no warm proof. It says nothing
+  // about whether the game actually changed stage, round or mode.
+  const rejection=when.native_autochess_scope?.rejection;
+  const state=rejection?.stage===1&&rejection.revision===0?'no_revision':
+   sameNativeEventScope(finish.when,finish.when)&&sameNativeEventScope(when,when)?'conflict':'unverified';
+  return retirementMismatch(check,'scope',null,state);
+ }
  let raw;
  if(entry){
   const [klass,uid]=io.identity(enemy);

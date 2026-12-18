@@ -63,3 +63,8 @@ assert.throws(()=>finish(coldMeta,{...capabilities,lowered_projections:[...requi
 console.log('PASS_CAPTURE_CAPABILITY_GATE fake API only; seven operations/raw-all/cold/owned-points mandatory, requirements retained');
 
 assert.equal(hp.hp_filter.defer_entry_scope,false);for(const name of ['Entity.SetHpInternal','Entity.SetHpInternalDirectly','Entity.OnAttributeDirty']){const plan=context.nativeCapturePlan(name,{toString:()=> '0x9000'},{...meta,coalesce_enemy_hp:true});assert.equal(plan.hp_filter.defer_entry_scope,name==='Entity.SetHpInternal');}
+for(const name of ['Enemy.OnFinish','Entity.OnFinish','Enemy.Born','Entity.SetHpInternal','Entity.OnAttributeDirty']){
+ const plan=extra=>context.nativeCapturePlan(name,{toString:()=> '0x9000'},{...meta,...extra});
+ assert.equal(plan({}).track_retirement_scope,undefined);
+ assert.equal(plan({track_retirement_scope:true}).track_retirement_scope,name.endsWith('.OnFinish')?true:undefined);
+}

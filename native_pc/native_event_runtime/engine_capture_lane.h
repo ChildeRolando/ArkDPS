@@ -57,6 +57,8 @@ inline void record_lane_fault(std::atomic<unsigned>& failure,LaneFault fault,
     unsigned zero=0;
     failure.compare_exchange_strong(zero,requested,std::memory_order_release,std::memory_order_relaxed);
 }
+// Select evidence to capture, never infer a settlement or share a scope.
+enum class HpScopeDemand : std::uint8_t { none, snapshot, finished, notified };
 struct InvocationState {
     void* hook = nullptr;
     bool apply_modifier=false, buff_damage=false, hp_ignored=false;
@@ -65,6 +67,8 @@ struct InvocationState {
     bool planned_hp_omission=false;
     std::uint64_t hp_before=0;
     std::uint32_t hp_uid=0;
+    HpScopeDemand hp_scope=HpScopeDemand::none;
+    bool nested_hp_finish=false;
     std::uint64_t id = 0, parent = 0, mode_epoch = 0;
     std::uintptr_t return_address = 0;
     const CaptureConfiguration* configuration=nullptr;

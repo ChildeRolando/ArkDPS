@@ -235,6 +235,8 @@ C8 只从同目标、同一写入者的正余额到归零退场计算该笔扣�
 
 检查 `retirement_writers` 和 `retirement_notifications` 可区分涉及的写入者与通知次数。失败时 `hp.retirement_open`、`hp.retirement_close`、`hp.retirement_return` 和 `hp.retirement_order` 分别指向入口、出口、写入者返回与次序或容量问题。端点不符时，既有缺证样本的 `retirement_issue` 记录首个失败字段。只有余额不符且可读时附该端点的数值。样本不参与出账。已匹配名义因 HP 失证被撤下时报告 `nominal.hp_unverified`。反例与跨目标对照见 `tests/test_ledger_retirement.py`。
 
+私有 C8 的[轻量写入返回](native-hp-lightweight-contract.md#c8-在原写入者返回时需要的凭据)使用当次保存的作用域。旧样本仅报告 `retirement_issue.reason=scope` 时，无法区分作用域未保留、回放不可核实与实际冲突。新样本在该原因下补充 `scope_state`。值为 `no_revision` 时该记录没有可用的范围版本，`unverified` 表示证据不足，`conflict` 表示两端各自可核实但不同。跨越回合还可能直接阻断整根发布，届时没有可交付的缺证样本。缺范围时端点仍为 `null`。这些标志既不改变转移也不授权付款。
+
 ### 检查原始记录与连局
 
 使用同一桌面运行的完整原始分片和对应战绩。以下命令分别检查单个作用域和连续的官方 PC 普通关。连局模式的目录中每局只放一份对应战绩。

@@ -3,7 +3,7 @@
 // and TLS-like parent checkpoint, then the production bridge consumes bytes.
 const vm=require('vm'),assert=require('assert/strict');
 const {ownedFields}=require('./native_pc_owned_field_fixture.js');
-function install(f,actors,{hpWriters=false,finishWitnesses=false,omitParentCheckpoints=false}={}){
+function install(f,actors,{hpWriters=false,finishWitnesses=false,omitParentCheckpoints=false,hpScope}={}){
  const c=f.context;
  f.write(f.character.add(0x58),f.unitClass);f.write(f.unitClass.add(0x58),f.entity);
  f.write(f.entity.add(0x58),f.bObject);f.write(f.bObject.add(0x58),f.ptr(0));f.write(f.enemyClass.add(0x58),f.entity);
@@ -31,10 +31,17 @@ function install(f,actors,{hpWriters=false,finishWitnesses=false,omitParentCheck
    if(edge==='entry'){call.nativeCaptureInvocation=String(++serial);argumentsByCall.set(call,args);}
    else args=argumentsByCall.get(call);
    const body=h.captureFields(plan.fields.filter(field=>field.phase===edge),args,args,[]);
-   const guard=h.captureFields(graph.fields.map((field,i)=>({...field,field_id:1000+i})),[],[],[]);
+   const scope=hpScope&&label.startsWith('hp.')?hpScope(label.slice(3),edge):true;
+   const round=scope==='other_round'?vm.runInContext('nativeAutoCache.addresses.round',c):null;
+   const saved=round&&h.old.readS32.call(round);
+   if(round)f.write(round,saved+1);
+   const guard=scope?h.captureFields(graph.fields.map((field,i)=>({...field,field_id:1000+i})),[],[],[]):
+    {fields:[],segments:[]};
+   if(round)f.write(round,saved);
    const record={version:1,edge,checkpoint:0,invocation_id:call.nativeCaptureInvocation,thread_id:call.threadId,
     segments:[...body.segments,...guard.segments],fields:[...body.fields,...guard.fields],
-    facts:{mode_epoch:0,scope_mode_epoch:0,scope_revision:700,parent_checkpoints:[]}};
+    facts:{mode_epoch:0,scope_mode_epoch:0,scope_revision:scope==='unknown_revision'?701:scope?700:0,
+     parent_checkpoints:[],...(!scope?{scope_unavailable:true}:{})}};
    c.callbackThread=call.threadId;
    const parentFields=plan.fields.filter(field=>field.phase==='checkpoint');
    const omit=omitParentCheckpoints&&label==='Entity.ApplyModifier'&&edge==='entry';

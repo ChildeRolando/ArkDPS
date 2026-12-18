@@ -84,6 +84,119 @@ static Json spill_pressure(const Snapshot& entry,const Snapshot& leave,const Sna
   {"producer_met_500ms_offering_window",producer_us<=500000},{"hot_cpp_allocations",hot_allocations},
   {"transport_shape_only",true},{"host_claim_bursts",2},{"fifo_complete_for_accepted_prefix",true}};
 }
+// Exercise the configured capture pipeline, including reused stack slots. The
+// JS test takes scope presence from each actual header, not from this scenario.
+static Json retirement_cases(const Json& input,Memory& memory) {
+ const auto& plans=input.at("snapshots");
+ auto configs=std::make_unique<CaptureConfigurations>();
+ const auto compile=[&](const char* kind) {
+  const auto& p=plans.at(kind);
+  auto code=std::make_unique<CompiledPlan>(compile_plan(p,plan_address(p.at("address"))));
+  configs->intern(*code);return code;
+ };
+ auto normal=compile("normal"),direct=compile("direct"),dirty=compile("dirty");
+ auto finish=compile("finish"),baseline=compile("baseline");
+ assert(normal->snapshot_hp&&direct->snapshot_hp&&dirty->snapshot_hp&&dirty->hp_dirty);
+ assert(finish->track_retirement_scope&&!baseline->track_retirement_scope);
+ auto bad=plans.at("normal");bad["track_retirement_scope"]=true;
+ bool refused=false;
+ try{(void)compile_plan(bad,0x9000);}catch(const std::runtime_error&){refused=true;}
+ assert(refused);
+ configs->publish(input.at("scope"),false);
+ auto* pinned=configs->pin(0);assert(pinned);
+ auto lane=std::make_unique<Lane>(CaptureQueue::Config{2,4096},1);
+ const auto enemy=plan_address(input.at("enemy")),other=plan_address(input.at("other"));
+ Json result,edges;
+ const auto start=[&](bool apply=true) {
+  lane->depth=1;
+  auto& root=lane->calls[0];reset_hp_entry(root,false);root.apply_modifier=apply;root.id=1;
+  edges=Json::array();
+  memory.put<std::uint64_t>(enemy+0x40,std::uint64_t(100)<<32);
+ };
+ const auto capture=[&](const char* name,const CompiledPlan& code,Phase phase,std::uintptr_t target,
+                        unsigned attribute=0,bool changed=false) {
+  const bool entry=phase==Phase::entry;
+  if(entry)++lane->depth;
+  auto& call=lane->calls[lane->depth-1];
+  auto& ctx=call.context;
+  if(entry){
+   ctx={};ctx.args[0]=target;ctx.args[1]=attribute;ctx.args_valid=code.plan->arg_mask;
+   ctx.entry_refs=ctx.args;ctx.entry_valid=ctx.args_valid;
+   ctx.globals=code.globals;ctx.globals_valid=code.globals_valid;
+   call.apply_modifier=false;call.id=lane->depth;
+  }
+  assert(ctx.args[0]==target);
+  RecordHeader h;h.invocation=call.id;h.active=h.depth=lane->depth;h.phase=phase;
+  const auto before=allocations.load();
+  capture_scope_point(code,phase,ctx,pinned,Memory::read,&memory,lane->snapshot,h,lane.get());
+  assert(allocations.load()==before);
+  if(changed)assert(lane->snapshot.error==Error::changed_guard);
+  else valid(lane->snapshot);
+  assert(!h.cold_revision&&!h.publication_revision&&!h.planned_hp_omission);
+  assert(h.scope_unavailable==(h.scope_revision==0));
+  if(code.hp_profile) {
+   auto row=measure(lane->snapshot,h);
+   row["name"]=name;row["edge"]=entry?"entry":"leave";
+   edges.push_back(row);
+  }
+  if(!entry)--lane->depth;
+ };
+ const auto begin=[&](const char* name,const CompiledPlan& code,std::uintptr_t target) {
+  capture(name,code,Phase::entry,target);
+ };
+ const auto end=[&](const char* name,const CompiledPlan& code,std::uintptr_t target) {
+  capture(name,code,Phase::leave,target);
+ };
+ const auto retire=[&](const CompiledPlan& code,std::uintptr_t target) {
+  memory.put<std::uint64_t>(target+0x40,0);
+  capture("finish",code,Phase::entry,target,2);end("finish",code,target);
+ };
+ const char* set="Entity.SetHpInternal";
+ const char* inner="Entity.SetHpInternalDirectly";
+ const char* max="Entity.OnAttributeDirty";
+ for(const bool tracing:{false,true}) {
+  const auto& closing=tracing?*finish:*baseline;
+  for(const std::string shape:{"notify","tree","wrapped","inside","rewrite","ordinary","only_finish",
+                               "other_finish","other_writer","ignored","no_apply","returned",
+                               "before_finish","interleaved","wrapped_tree","retry_then_notify"}) {
+   start(shape!="no_apply");
+   const bool wrapper=shape=="wrapped"||shape=="wrapped_tree";
+   if(wrapper)begin(set,*normal,enemy);
+   begin(set,*normal,enemy);
+   if(shape=="before_finish"){begin(max,*dirty,enemy);end(max,*dirty,enemy);}
+   if(shape=="inside"){
+    memory.put<std::uint64_t>(enemy+0x40,0);capture("finish",closing,Phase::entry,enemy,2);
+   }else if(shape!="ordinary")retire(closing,shape=="other_finish"?other:enemy);
+   if(shape=="returned")end(set,*normal,enemy);
+   if(shape=="ignored"){
+    capture(max,*dirty,Phase::entry,enemy,1);end(max,*dirty,enemy);
+   }else if(shape=="rewrite"||shape=="returned"){
+    begin(set,*normal,enemy);end(set,*normal,enemy);
+   }else if(shape!="only_finish"&&shape!="before_finish"){
+    if(shape=="retry_then_notify"){begin(inner,*direct,enemy);end(inner,*direct,enemy);}
+    const auto actor=shape=="other_writer"?other:enemy;
+    begin(max,*dirty,actor);
+    if(shape=="interleaved"){begin(inner,*direct,other);end(inner,*direct,other);}
+    if(shape=="tree"||shape=="wrapped_tree"||shape=="ordinary"||shape=="other_writer"){
+     begin(set,*normal,actor);begin(inner,*direct,actor);end(inner,*direct,actor);end(set,*normal,actor);
+    }
+    end(max,*dirty,actor);
+   }
+   if(shape=="inside")end("finish",closing,enemy);
+   if(shape!="returned")end(set,*normal,enemy);
+   if(wrapper)end(set,*normal,enemy);
+   assert(lane->depth==1);
+   result[tracing?"tracking":"baseline"][shape]=edges;
+  }
+ }
+ // An actual guard conflict on the required writer return remains a failure.
+ start();begin(set,*normal,enemy);retire(*finish,enemy);
+ begin(max,*dirty,enemy);end(max,*dirty,enemy);
+ memory.round_reads=0;memory.change_round=true;
+ capture(set,*normal,Phase::leave,enemy,0,true);
+ memory.change_round=false;
+ return result;
+}
 int main(int argc,char** argv){assert(argc==2||argc==3);std::ifstream stream(argv[1]);Json input;stream>>input;
  assert(input["fixture_only"]==true&&input["not_runtime_readiness"]==true&&input["roster_members"]==41);
  Memory memory;for(const auto& r:input["ranges"]){Region value{plan_address(r["address"]),{}};for(const auto& b:r["bytes"])value.bytes.push_back(static_cast<std::byte>(b.get<unsigned>()));memory.regions.push_back(std::move(value));}
@@ -92,6 +205,9 @@ int main(int argc,char** argv){assert(argc==2||argc==3);std::ifstream stream(arg
  const auto key=std::stoull(input["maxhp_key"].get<std::string>());
  auto configs=std::make_unique<CaptureConfigurations>();
  auto plan=std::make_unique<CompiledPlan>(compile_plan(input["plan"],0x9000));configs->intern(*plan);
+ if(argc==3&&std::string(argv[2])=="--retirement-scope"){
+  std::cout<<retirement_cases(input,memory).dump();return 0;
+ }
  auto dirty=std::make_unique<CompiledPlan>(compile_plan(input["dirty"],0x9100));configs->intern(*dirty);
  configs->publish(input["scope"],false);configs->publish(input["publication"],true);auto* pinned=configs->pin(0);assert(pinned&&plan->hp_normal&&plan->hp_defer_scope&&dirty->hp_dirty);
  auto entry_template=std::make_unique<Snapshot>(),heal_template=std::make_unique<Snapshot>(),publication_template=std::make_unique<Snapshot>();

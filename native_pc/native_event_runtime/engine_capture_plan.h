@@ -104,7 +104,7 @@ struct CompiledPlan {
         return parent_checkpoint_fields && (!parent_leave_only || phase==Phase::leave);
     }
     bool block_execute=false, buff_identity_demand=false, raw_profile=false;
-    bool skill_profile=false;
+    bool skill_profile=false, track_retirement_scope=false;
     bool hp_profile=false, hp_dirty=false, hp_normal=false, hp_defer_scope=false, snapshot_hp=false;
     std::uintptr_t hp_enemy_class=0;
     std::array<std::uintptr_t,16> hp_non_enemy_classes{};
@@ -586,6 +586,9 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
             ||(result.plan->arg_mask!=11&&result.plan->arg_mask!=15)))
         throw std::runtime_error("shield resource modes lack the exact Execute Snapshot");
     const bool finish_callback=profile=="lifecycle"&&(hook_name=="Enemy.OnFinish"||hook_name=="Entity.OnFinish");
+    result.track_retirement_scope=source.value("track_retirement_scope",false);
+    if(result.track_retirement_scope && (!finish_callback || !(result.plan->arg_mask&1u)))
+        throw std::runtime_error("retirement scope needs a finish receiver");
     const bool target_callback=hook_name=="Unit.OnTakeDamage"||hook_name=="Entity.OnTakeDamage";
     if(source.contains("parent_checkpoint_edges")) {
         if(source.at("parent_checkpoint_edges")!="leave" || profile!="modifier" || hook_name!="Unit.OnTakeDamage"

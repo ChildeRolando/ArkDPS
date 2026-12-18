@@ -31,6 +31,7 @@ def test_actual_hp_warm_plan_wire_budget(tmp_path):
         '-I',str(source),'-I',str(header.parent),str(ROOT/'tests/native_hp_wire_budget_owned.cpp'),
         str(source/'native_capture.cpp'),'-o',str(binary)],capture_output=True,text=True,timeout=60)
     assert build.returncode==0,build.stdout+build.stderr
+    verify_retirement_scope(binary,plan,node)
     view_result=subprocess.run([str(binary),str(plan),'--view-initialize'],capture_output=True,text=True,timeout=15)
     assert view_result.returncode==0,(view_result.stdout,view_result.stderr)
     view_receipt=json.loads(view_result.stdout)['view_initialize']
@@ -62,3 +63,64 @@ def test_actual_hp_warm_plan_wire_budget(tmp_path):
     assert large['peak_serialized_bytes']==15000*(heal['entry']['compact_bytes']+heal['leave']['compact_bytes'])+2*(nested['leave']['compact_bytes']-heal['leave']['compact_bytes'])
     assert large['hot_cpp_allocations']==0
     print(json.dumps(receipt,sort_keys=True))
+
+
+def verify_retirement_scope(binary, plan, node):
+    from atomic_hp import atomic_settlement_resolutions
+
+    native = subprocess.run([str(binary), str(plan), '--retirement-scope'],
+                            capture_output=True, timeout=15)
+    assert native.returncode == 0, native.stderr
+    selections = json.loads(native.stdout)
+    base, current = selections['baseline'], selections['tracking']
+    for case in ('ordinary', 'only_finish', 'other_finish', 'other_writer', 'ignored', 'no_apply', 'returned',
+                 'tree', 'rewrite', 'before_finish', 'wrapped_tree', 'retry_then_notify'):
+        assert base[case] == current[case], case
+    assert base['interleaved'][:-1] == current['interleaved'][:-1]
+    assert base['interleaved'][-1]['scope_revision'] == 0
+    assert current['interleaved'][-1]['scope_revision'] == 1
+    for case in ('notify', 'wrapped', 'inside'):
+        assert [edge['scope_revision'] for edge in base[case]] == [
+            int(edge['name'] == 'Entity.OnAttributeDirty') for edge in base[case]]
+        opening = 2 if case == 'wrapped' else 1
+        assert base[case][:opening] == current[case][:opening]
+        assert [edge['scope_revision'] for edge in current[case]] == (
+            [0] * opening + [1] * (len(base[case]) - opening))
+        for before, after in zip(base[case], current[case], strict=True):
+            if before['scope_revision'] == after['scope_revision']:
+                assert before == after
+            else:
+                assert after['read_count'] > before['read_count']
+                assert after['fields'] - before['fields'] == 64
+    replay = subprocess.run([node, 'tests/ledger_scope_selection_fixture.js'], cwd=ROOT,
+                            input=native.stdout, capture_output=True, timeout=30)
+    assert replay.returncode == 0, replay.stderr
+    scenarios = json.loads(replay.stdout)
+
+    def payments(row):
+        hp, _ = atomic_settlement_resolutions(row['events'], 8, 8)
+        return list(hp.values())
+
+    for case in ('inside', 'notify', 'wrapped'):
+        old = scenarios['baseline'][case]
+        assert old['issue'] == {'reason': 'scope', 'hp': None, 'scope_state': 'no_revision'}
+        assert old['gaps']['hp.retirement_return'] == 1 and payments(old) == [None]
+        observed = scenarios['tracking'][case]
+        assert observed['gaps'] == {} and payments(observed) == [25]
+    for group in ('baseline', 'tracking'):
+        for case in ('tree', 'returned'):
+            row = scenarios[group][case]
+            assert row['gaps']['hp.post_finish_hp_setter'] == 1 and payments(row) == [None]
+        tree = scenarios[group]['tree']
+        body = tree['events'][-1]['proof']['atomic_hp_commit']
+        window, = body['write_windows']
+        assert [edge[-1] for edge in window['edges']] == [0, None, None, None, None, 0, None]
+        assert tree['issue']['scope_state'] == 'no_revision'
+    assert len(scenarios['removed']) == 4
+    for row in scenarios['removed']:
+        assert row['issue']['scope_state'] == 'no_revision' and payments(row) == [None]
+    unknown, changed = scenarios['mutated']
+    assert unknown['issue'] == {'reason': 'scope', 'hp': None, 'scope_state': 'unverified'}
+    assert unknown['gaps']['hp.retirement_return'] == 1 and payments(unknown) == [None]
+    assert not changed['events'] and changed['ack']['acknowledged'] == 0
+    assert changed['ack']['error'] == 'atomic HP root crossed its clock or scope'
