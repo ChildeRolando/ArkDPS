@@ -2842,11 +2842,14 @@ function readSettlementDomain(target,modifier,when){
 function settlementDamageOperation(point){
  return !!point&&point.targetType===0&&[1,2,3,5].includes(point.type);
 }
-function sameSettlementDomain(a,b,ignoreUid=false){
+function sameSettlementTarget(a,b,ignoreUid=false){
  return !!a&&!!b&&a.kind!=='unknown'&&b.kind!=='unknown'&&
   a.modifier.equals(b.modifier)&&a.target.equals(b.target)&&a.klass.equals(b.klass)&&
-  a.id===b.id&&(ignoreUid||a.uid===b.uid)&&a.type===b.type&&a.targetType===b.targetType&&
+  a.id===b.id&&(ignoreUid||a.uid===b.uid)&&
   !!a.when&&!!b.when&&sameMitigationTime(a.when,b.when);
+}
+function sameSettlementDomain(a,b,ignoreUid=false){
+ return sameSettlementTarget(a,b,ignoreUid)&&a.type===b.type&&a.targetType===b.targetType;
 }
 function sameNonEnemyCharacterTarget(entry,current){
  return entry?.nonEnemyCharacter===true&&current?.nonEnemyCharacter===true&&
@@ -2888,8 +2891,15 @@ function observeNestedNonEnemyDomain(scope,current){
  // cannot disappear merely because the outer endpoints are friendly again.
  if(current?.kind==='potential')scope.settlementDomainPotential=true;
  if(!sameNonEnemyCharacterTarget(entry,current)){
-  scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,current);
+  noteSettlementDomainFailure(scope,entry,current);
  }
+}
+function noteSettlementDomainFailure(scope,entry,current){
+ scope.settlementDomainUncertain=true;
+ // A later identity failure must survive an earlier operation failure.
+ // Compare only the values held at the two observations.
+ if(ledgerResourceTarget(scope)&&!sameSettlementTarget(entry,current))scope.resourceIdentityUncertain=true;
+ retainSettlementDomainFailure(scope,entry,current);
 }
 function retainSettlementDomainFailure(scope,entry,current){
  // Failed-domain diagnostics use only the values already held by this scope.
@@ -2918,11 +2928,11 @@ function observeSettlementDomain(scope,point){
  // Keep unknown/cross-domain history sticky. A proved non-enemy Character
  // may change UID during its own lifecycle without entering the enemy ledger.
  if(point.kind==='unknown'||point.type===null){
-  scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,point);
+  noteSettlementDomainFailure(scope,entry,point);
  }
  else if(entry&&(scope.tokenRetired||!sameSettlementDomain(entry,point))&&!sameNonEnemyCharacterDomain(entry,point)){
   if(!scope.tokenNestedTarget&&retiredFriendlyToken(scope,entry,point))scope.tokenRetired=true;
-  else{scope.settlementDomainUncertain=true;retainSettlementDomainFailure(scope,entry,point);}
+  else noteSettlementDomainFailure(scope,entry,point);
  }
  if(scope.tracksModifier&&scope.source&&own(scope.source)&&
     (settlementDamageOperation(entry)||settlementDamageOperation(point))&&
@@ -3956,7 +3966,7 @@ function atomicOpenTargetWindow(frame,ledger,domain,hp,enclosing,writer){
  ledger.windows??=[];
  if(!frame.uid||!Number.isFinite(hp)||hp<0||hp!==ledger.lastHpAfter||
     domain?.kind!=='potential'||!domain.id||!domain.klass||domain.uid!==frame.uid||
-    frame.scope.settlementDomainUncertain||frame.scope.nestedCrossThreadActivity||
+    frame.scope.resourceIdentityUncertain||frame.scope.nestedCrossThreadActivity||
     !enclosing||enclosing.length>ATOMIC_MAX_STACK||writer&&!writer.atomicCompleted){
   ledger.hpDiscontinuity??='invalid_target_open';return;
  }
@@ -4817,6 +4827,12 @@ function atomicEmitHpCommit(tx,scope,end){
 function atomicModifierClosingHp(frame,end,terminalCid=frame.postFinishTargetCid,targetClass=null,returnTarget=null){
  const {scope,targetId,uid}=frame;
  if(!uid||!sameAtomicScope(end)||!sameMitigationTime(scope.when,end))return null;
+ // An original already checked its identity at this return. A resource-only
+ // frame needs the same class and CID check from its own held callback.
+ if(!frame.atomicHpEvent&&ledgerResourceTarget(scope)){
+  targetClass??=scope.settlementDomainEntry.klass;
+  terminalCid??=scope.settlementDomainEntry.id;
+ }
  try{
   // This callback owns its modifier target at leave. Never use a child's
   // target address to read the object later from the root callback.
@@ -5050,6 +5066,7 @@ function atomicFrameExit(scope,end){
    if(prior&&prior!==ledger)prior.consistentUid=ledger.consistentUid=false;
    else targetUids.set(frame.uid,ledger);
   }
+  if(atomicHitEvidence&&frame.scope.resourceIdentityUncertain)ledger.hpDiscontinuity??='target_identity_changed';
   if(ledger.windows){
    const window=frame.targetWindow,receipt=window?.receipt,hit=frame.atomicHpEvent;
    // A non-HP envelope observes a target balance but cannot own a
@@ -5060,7 +5077,7 @@ function atomicFrameExit(scope,end){
       !window.hasOwnTransfer&&frame.atomicHpDebit===0)receipt.version=5;
    if(!receipt||((opening&&receipt.version===4)||hit)&&!frame.atomicEventBound||
       hit&&(hit.target!==receipt.target_cid||hit.sequence<=receipt.entry_sequence||hit.sequence>receipt.exit_sequence)||
-      frame.scope.settlementDomainUncertain||frame.scope.nestedCrossThreadActivity)
+      (opening||hit)&&frame.scope.settlementDomainUncertain||frame.scope.nestedCrossThreadActivity)
     ledger.hpDiscontinuity??='unbound_target_window';
    else{
     window.assigned+=frame.atomicHpDebit;

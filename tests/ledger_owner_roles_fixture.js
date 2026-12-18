@@ -100,7 +100,7 @@ function run({actor='npc',type=1,move=25,outer='none',layers=[],fault='',owned=t
 
 // A plan element [target index, player flag, operation, ...actions] holds
 // signed HP costs and nested elements in their actual setter order.
-function tree(plan,owned=true,atReturn=null){
+function tree(plan,owned=true,atReturn=null,before=null){
   const {f,source,enemy}=harness({main:true,hitEvidence:true,shieldExecute:true});
   const npc=enemy('enemy_attacker',803),nil=f.ptr(0);
   f.write(npc.add(0x10),f.alloc());
@@ -113,8 +113,15 @@ function tree(plan,owned=true,atReturn=null){
     const real=steps.reduce((sum,step)=>Array.isArray(step)?sum:sum+step,0);
     const t=targets[i],m=f.modifier(player?source:npc,t,Math.abs(real),0,type);
     const a={threadId:1},u={threadId:1};
+    const edge=phase=>before?.({phase,f,m,t,targets,player,type});
+    const restoreEntry=edge('entry');
     apply.onEnter.call(a,[t,m,nil]);
-    if(type!==4){take.onEnter.call(u,[t,m,nil]);take.onLeave.call(u);}
+    restoreEntry?.();
+    if(type!==4){
+      const restoreUnit=edge('unit');
+      take.onEnter.call(u,[t,m,nil]);take.onLeave.call(u);
+      restoreUnit?.();
+    }
     for(const step of steps){
       if(Array.isArray(step)){visit(step);continue;}
       const w={threadId:1};
@@ -125,7 +132,9 @@ function tree(plan,owned=true,atReturn=null){
     }
     f.write(m.add(0x48),fixed(-real));
     if(atReturn)atReturn({f,m,t,targets,player});
+    const restoreExit=edge('exit');
     apply.onLeave.call(a);
+    restoreExit?.();
   }
   visit(plan);
   const replay=held?held.finish():null,mark=f.mark();
