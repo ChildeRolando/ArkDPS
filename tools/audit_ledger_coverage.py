@@ -26,7 +26,8 @@ from terminal_counters import ROW_FIELDS, archived_terminal_counters
 
 # The bundled collector also owns a top-level package named tools.
 # Load this offline sibling without claiming that package name.
-ObservationAudit = run_path(str(Path(__file__).with_name('ledger_samples.py')))['ObservationAudit']
+_samples = run_path(str(Path(__file__).with_name('ledger_samples.py')))
+ObservationAudit, NominalBounds = _samples['ObservationAudit'], _samples['NominalBounds']
 _boundaries = run_path(str(Path(__file__).with_name('ledger_boundaries.py')))
 BoundaryAudit, BoundaryBatch = _boundaries['BoundaryAudit'], _boundaries['BoundaryBatch']
 AXES = ('hp', 'shield', 'nominal', 'terminal', 'mitigation')
@@ -140,7 +141,7 @@ class LedgerAudit:
         self.sources = defaultdict(Counter)
         self.targets = defaultdict(Counter)
         self.gaps = Counter()
-        self.sampled = Counter()
+        self.nominal_bounds = NominalBounds()
         self.observations = ObservationAudit()
         self.boundaries = BoundaryAudit()
         self.non_enemy = []
@@ -333,10 +334,13 @@ class LedgerAudit:
                 known = loss is not None, complete, nominal is not None, terminal is not None, pair is not None
                 gaps = {k for k, ok in zip(AXES, known) if not ok}
                 self.gaps.update(gaps)
+                if nominal is None:
+                    self.nominal_bounds.observe(fact.get('hit_accumulator'), loss)
                 annotated[seq] = (event['sequence'], owner, gaps), fact, positions.get(owner, (None, None))
                 if gaps and len(self.examples) < 32:
                     self.examples.append(dict(sequence=seq, commit=event['sequence'], target=hit['target_uid'],
                                               source=hit.get('source'), missing=sorted(gaps)))
+        sampled = Counter()
         for note in batch.get('hp_context', ()):
             if note.get('kind') == 'ledger_non_enemy_unit':
                 self._non_enemy_sample(note, end)
@@ -357,11 +361,11 @@ class LedgerAudit:
             if 'retired_write' in note:
                 body = events[note['commit_sequence'] - self.cursor - 1]['proof']['atomic_hp_commit']
                 self._retired_write(note, body, hp[seq], first_writes)
-            self.sampled.update(k + '.' + v for k, v in sample.items())
+            sampled.update(k + '.' + v for k, v in sample.items())
             self.notes += 1
         self.cursor = end
         self.batches += int(bool(events))
-        self._verify_coverage(batch)
+        self._verify_coverage(batch, sampled)
         self.boundaries.add(events, bindings)
 
     def _retired_write(self, note, body, hp, first_writes):
@@ -500,7 +504,7 @@ class LedgerAudit:
             self.unassigned_shields['targets'] += len(targets)
             self.issues['unassigned_shield_targets'] += len(targets)
 
-    def _verify_coverage(self, batch):
+    def _verify_coverage(self, batch, sampled):
         coverage = batch.get('ledger_coverage') or {}
         unapplied = coverage.get('unapplied', 0)
         require(coverage.get('version') == 1 and type(coverage.get('hits')) is int
@@ -529,15 +533,23 @@ class LedgerAudit:
             axis, _, detail = cause.partition('.')
             require(axis in AXES and detail and type(count) is int and count > 0, 'invalid cause')
             counts[axis] += count
-        require(counts == self.gaps and not self.sampled - Counter(reasons), 'diagnostics disagree with facts')
+        require(counts == self.gaps, 'diagnostics disagree with facts')
         orphan = coverage['orphan_hp']
         require(type(coverage['orphan_targets']) is int and coverage['orphan_targets'] >= 0
                 and type(orphan) in (int, float) and isfinite(orphan) and orphan >= 0
                 and bool(coverage['orphan_targets']) == bool(orphan), 'invalid orphan totals')
+        previous = Counter((self.coverage or {}).get('gaps', {}))
+        current = Counter(reasons)
         if self.coverage:
-            require(not Counter(self.coverage['gaps']) - Counter(reasons)
+            require(not previous - current
                     and all(coverage[key] >= self.coverage[key] for key in ('orphan_targets', 'orphan_hp')),
                     'diagnostic rollback')
+        # Samples are bound to fresh originals. Spare counts from earlier
+        # releases cannot justify a different cause on a later sample.
+        fresh = current - previous
+        require(not sampled - fresh, 'sample cause outside release')
+        self.nominal_bounds.close({key.partition('.')[2]: value for key, value in fresh.items()
+                                   if key.startswith('nominal.')})
         self.coverage = coverage
         for key in ('unbound_hp_frames', 'overflowed_transactions', 'hp_context_dropped',
                     'enemy_damage_unknown', 'damage_settlement_unlocalized_unknown'):
@@ -553,6 +565,7 @@ class LedgerAudit:
             outside['observation_checks'] = self.observations.report(self.coverage['gaps'])
         if include_observations:
             outside['observed_boundaries'] = self.boundaries.report()
+            outside['nominal_bounds'] = self.nominal_bounds.report()
         if self.unassigned_shields['targets']:
             outside['unassigned_shields'] = dict(self.unassigned_shields, examples=self.shield_examples)
         if self.loss_examples:

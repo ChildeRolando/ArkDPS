@@ -1,5 +1,6 @@
 """Retained diagnostics can locate a difference, never certify a payment."""
 from copy import deepcopy
+from itertools import combinations
 import json
 from pathlib import Path
 from runpy import run_path
@@ -34,6 +35,65 @@ def review(batch):
     checker = tool['LedgerAudit']()
     checker.add(batch)
     return dict(checker.report(include_observations=True), history=None)
+
+
+@pytest.mark.parametrize('case,observed', [
+    ('before', 'unit_equal'), ('during', 'unit_changed'), ('after', 'unit_changed'),
+    ('incomplete', 'unit_missing'), ('missing', 'unit_equal'),
+])
+def test_all_nominal_gaps_keep_their_own_unit_evidence_without_samples(batches, case, observed):
+    batch = batches[case]
+    plain = review(dict(batch, hp_context=[]))
+    bounds = plain['nominal_bounds']
+    assert bounds == review(batch)['nominal_bounds']
+    assert bounds['observed'][observed] == bounds['observed']['hits'] == 1
+    assert bounds['observed']['effective_known'] == int(case != 'incomplete')
+    assert bounds['batches'] == 1 and not bounds['mixed_batches']
+    intervals, = bounds['by_cause'].values()
+    assert intervals[observed] == [1, 1]
+    assert not plain['samples'] and not plain['totals']['nominal_hits']
+
+
+def test_mixed_causes_report_exact_possible_counts_even_without_an_assignment():
+    # Check each bound against every allocation of two arbitrary reasons.
+    for n in range(2, 8):
+        for changed in range(n + 1):
+            for k in range(1, n):
+                audit = tool['NominalBounds']()
+                for i in range(n):
+                    audit.observe(dict(unit_input=2, unit_output=1 if i < changed else 2,
+                                       apply_return_bits='0'), 1)
+                audit.close({'one': k, 'two': n - k})
+                result = audit.report()
+                assert result['mixed_batches'] == 1
+                for name, size in [('one', k), ('two', n - k)]:
+                    possible = [sum(i < changed for i in s) for s in combinations(range(n), size)]
+                    bounds = result['by_cause'][name]
+                    assert bounds['unit_changed'] == [min(possible), max(possible)]
+                    assert bounds['output_equals_hp'] == bounds['unit_changed']
+                    assert bounds['output_above_hp'] == [size - max(possible), size - min(possible)]
+
+
+def test_separate_releases_preserve_stronger_bounds_and_do_not_conflate_absorption():
+    audit = tool['NominalBounds']()
+    for bits, hp in [('1', 1), ('0', 0), ('0', None)]:
+        audit.observe(dict(unit_input=2, unit_output=1, apply_return_bits=bits), hp)
+    audit.close({'a': 3})
+    first = audit.report()
+    audit.close({})
+    audit.observe(None, 1)
+    audit.close({'b': 1})
+    result = audit.report()
+    assert first['by_cause'] == {'a': result['by_cause']['a']}
+    assert result['batches'] == 2 and not result['mixed_batches']
+    assert result['by_cause']['a']['unit_changed'] == [3, 3]
+    assert result['by_cause']['b']['unit_changed'] == [0, 0]
+    assert result['observed']['effective_known'] == 2
+    assert not result['observed']['positive_hp_zero_shield']
+    assert not result['observed']['output_equals_hp']
+    assert not result['observed']['output_above_hp']
+    with pytest.raises(ValueError, match='outside release'):
+        audit.close({'a': 1})
 
 
 @pytest.mark.parametrize('case,changed', [

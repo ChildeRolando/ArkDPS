@@ -1,4 +1,4 @@
-"""Compare retained observations to their own C8 receipts, never to other hits.
+"""Audit C8 release totals and compare retained observations to their own receipts.
 
 These samples are capped and selected by the producer. They can describe an
 amount change between observed endpoints, not the cause or a payable amount.
@@ -60,6 +60,60 @@ def _changes(note, paired):
         return None
     return [k for k, before, after in zip(
         ('before_unit', 'inside_unit', 'after_unit'), amounts, amounts[1:]) if before != after]
+
+
+class NominalBounds:
+    """Intersect release counts without allocating a reason to an individual hit."""
+
+    _FIELDS = ('unit_changed', 'unit_equal', 'unit_missing', 'effective_known',
+               'positive_hp_zero_shield', 'output_equals_hp', 'output_above_hp')
+
+    def __init__(self):
+        self.pending = Counter()
+        self.observed = Counter()
+        self.lower = defaultdict(Counter)
+        self.upper = defaultdict(Counter)
+        self.batches = self.mixed = 0
+
+    def observe(self, accumulator, hp):
+        # Only called for a counted original with no nominal receipt.
+        counts = self.pending
+        counts['hits'] += 1
+        if accumulator is None:
+            counts['unit_missing'] += 1
+            return
+        output = accumulator['unit_output']
+        counts['unit_equal' if accumulator['unit_input'] == output else 'unit_changed'] += 1
+        if hp is not None:
+            counts['effective_known'] += 1
+            if hp > 0 and accumulator['apply_return_bits'] == '0':
+                counts['positive_hp_zero_shield'] += 1
+                counts['output_equals_hp'] += int(output == hp)
+                counts['output_above_hp'] += int(output > hp)
+
+    def close(self, causes):
+        n = self.pending['hits']
+        if sum(causes.values()) != n:
+            raise ValueError('nominal counts outside release')
+        if not n:
+            return
+        self.batches += 1
+        self.mixed += int(len(causes) > 1)
+        self.observed.update(self.pending)
+        for cause, k in causes.items():
+            # Of the k hits with this reason, at most n - m can lack
+            # a property seen m times. Each interval stands on its own.
+            for field in self._FIELDS:
+                m = self.pending[field]
+                self.lower[cause][field] += max(0, k + m - n)
+                self.upper[cause][field] += min(k, m)
+        self.pending.clear()
+
+    def report(self):
+        bounds = {cause: {field: [low[field], self.upper[cause][field]] for field in self._FIELDS}
+                  for cause, low in sorted(self.lower.items())}
+        counts = {k: self.observed[k] for k in ('hits', *self._FIELDS)}
+        return dict(batches=self.batches, mixed_batches=self.mixed, observed=counts, by_cause=bounds)
 
 
 class ObservationAudit:

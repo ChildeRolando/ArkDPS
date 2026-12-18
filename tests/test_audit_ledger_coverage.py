@@ -167,6 +167,19 @@ def test_snapshots_do_not_leak_and_missing_notes_never_affect_the_ledger(capture
     assert len(report['examples']) == 32
 
 
+def test_a_sample_cannot_use_an_unsampled_reason_from_a_previous_release(captures):
+    *prior, last = deepcopy(captures['regular']['batches'])
+    audit = LedgerAudit()
+    for batch in prior:
+        audit.add(batch)
+    note, = last['hp_context']
+    assert note['gaps']['shield'] == 'unit_binding'
+    assert last['ledger_coverage']['gaps']['shield.unit_absent'] == 81
+    note['gaps']['shield'] = 'unit_absent'
+    with pytest.raises(ValueError, match='sample cause outside release'):
+        audit.add(last)
+
+
 def test_identity_coverage_amounts_and_same_hit_intersection(captures):
     for name, batch in captures['singles'].items():
         audit = LedgerAudit()
