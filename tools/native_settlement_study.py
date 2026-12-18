@@ -203,7 +203,10 @@ def observed_contributors(calls, episodes):
         if (r['domain'] == 5 and integer(r['element']) and r['target_bound']
                 and r['execution_bits'] is not None and r['element'] == r['stages'][0]['element']):
             by_pair[r['target_uid'], r['element']].append(r)
-    triggers = Counter(b['ep_apply'] for b in episodes)
+    # The unit of observation is an executed modifier. A single execution
+    # can notify several listeners, including repeated notifications for the
+    # same element. Keep every boundary but never count the execution twice.
+    observed = set()
     previous = {}
     for b in episodes:
         t, e = b['target_uid'], b['element']
@@ -212,13 +215,19 @@ def observed_contributors(calls, episodes):
         if not t or not integer(e):
             for pair in by_pair:
                 if (not t or t == pair[0]) and (not integer(e) or e == pair[1]):
-                    previous[pair] = b
+                    if pair not in previous or previous[pair]['end'] < b['end']:
+                        previous[pair] = b
             continue
         last = previous.get((t, e))
-        previous[t, e] = b
-        if b['ep_apply'] is None or triggers[b['ep_apply']] != 1:
+        if last is None or last['end'] < b['end']:
+            previous[t, e] = b
+        owner = b['ep_apply']
+        if owner is None or owner in observed:
             continue
+        observed.add(owner)
         start = last['end'] if last else 0
+        if calls[owner]['stages'][0]['id'] <= start:
+            continue
         b['previous_observed_break'] = last['id'] if last else None
         group = [r for r in by_pair[t, e] if r['stages'][0]['id'] > start and
                  (r['stages'][0]['end'] < b['id'] or r['id'] == b['ep_apply'])]
@@ -257,7 +266,7 @@ def analyze(notes):
         awards = [award(c) for c in candidates if c['role']=='award']
         owner = calls.get(chain[n].get('apply'))
         episode = dict(id=n, end=r['end'], target_uid=t, element=e, awards=awards, counted_actor=None,
-                       ep_apply=None, effects=[], actions=[], nested_hp=[])
+                       ep_apply=None, effects=[], actions=[], action_scopes=[], nested_hp=[])
         if integer(e) and t and len(awards)==1 and awards[0]['verified'] and awards[0]['element']==e:
             episode['counted_actor'] = awards[0]['actor_uid']
         if (owner and t and integer(e) and owner['domain']==5 and owner['target_bound']
@@ -276,25 +285,35 @@ def analyze(notes):
                 effects.add(c['buff'])
                 episode['effects'].append(dict(id=c['id'],buff=c['buff'],
                          source_empty=c['source_empty'],ability_empty=c['ability_empty']))
-        actions=set()
+        actions, scopes = set(), set()
         for c in candidates:
             if c['role']!='action':
                 continue
             a,b=c['enter'],c['exit']
-            if (a and b and t and a['buff']==b['buff'] and a['buff'] in effects
-                    and current(identity([a['target'],b['target']]))==t):
+            if not (a and b and t and current(identity([a['target'],b['target']]))==t):
+                continue
+            # Containment and instance equality are distinct observations.
+            # An inner action may run before the outer creation even returns.
+            scopes.add(c['id'])
+            buff = a['buff'] if integer(a['buff']) and a['buff']==b['buff'] else None
+            observed = dict(id=c['id'], buff=buff, snapshot_source=identity([a['source'],b['source']]))
+            creator = chain[c['id']].get('effect')
+            outer = next((x for x in episode['effects'] if x['id']==creator), None)
+            episode['action_scopes'].append(dict(observed, enclosing_effect=creator,
+                same_effect=outer['buff']==buff if outer and buff else None))
+            if buff in effects and (creator is None or outer and outer['buff']==buff):
                 actions.add(c['id'])
-                episode['actions'].append(dict(id=c['id'],buff=a['buff'],
-                        snapshot_source=identity([a['source'],b['source']])))
+                episode['actions'].append(observed)
         for c in candidates:
             call = calls.get(c['id'])
             if call and call['domain']==0:
                 action = chain[c['id']].get('action')
                 # Require the action's own direct observed Apply, not a
                 # descendant's strike. This proves containment, never credit.
-                direct = (action in actions and c['parent']==action and call['target_bound']
+                direct = (action in scopes and c['parent']==action and call['target_bound']
                           and t==call['target_uid'])
-                episode['nested_hp'].append(dict(id=c['id'], observed_action=action if direct else None))
+                episode['nested_hp'].append(dict(id=c['id'], action_scope=action if direct else None,
+                    observed_action=action if direct and action in actions else None))
         episodes.append(episode)
     observed_contributors(calls, episodes)
     result=list(calls.values())
@@ -305,6 +324,7 @@ def analyze(notes):
                             ep=sum(r['domain']==5 for r in result),
                             verified_break_increments=sum(bool(r['counted_actor']) for r in episodes),
                             multi_source_windows=sum(len(r.get('decreasing_source_uids', ()))>1 for r in episodes),
+                            direct_action_calls=sum(bool(x['action_scope']) for r in episodes for x in r['nested_hp']),
                             matched_actions=sum(bool(x['observed_action']) for r in episodes for x in r['nested_hp']),
                             matched_execution_and_log=sum(r['execution_bits'] is not None and
                                 r['log_bits'] is not None for r in result)))

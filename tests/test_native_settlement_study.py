@@ -133,6 +133,14 @@ def test_no_effect_assignment_by_time(rows,change):
     r=analyze(rows)
     assert r['counts']['matched_actions']==0
     assert r['counts']['verified_break_increments']==1
+    if change=='new_effect':
+        ep,=r['episodes']
+        assert ep['action_scopes'][0]['same_effect'] is False
+        assert ep['nested_hp'][0]['action_scope']==a['id']
+        assert ep['nested_hp'][0]['observed_action'] is None
+        assert select(r,100)['source_state']=='empty'
+    if change in ('different_target','missing'):
+        assert r['counts']['direct_action_calls']==0
 
 
 @pytest.mark.parametrize('problem',['duplicate','generation','wrong_parent','cross_thread','bad_amount'])
@@ -206,6 +214,26 @@ def test_contributors_require_isolated_execution(rows,case):
     out=analyze(rows)
     assert out['counts']['multi_source_windows']==int(case=='other_target')
     assert out['counts']['verified_break_increments']==1
+
+
+@pytest.mark.parametrize('depth',[1,4])
+def test_repeated_break_notifications_are_not_new_decrements(rows,depth):
+    prepend_contributor(rows)
+    for r in rows:
+        for k in ('id','end','parent','apply'):
+            if r.get(k): r[k]*=100
+    root = parent = get(rows,'break')
+    for i in range(1,depth+1):
+        extra=copy.deepcopy(root)
+        extra.update(id=root['id']+i,end=root['id']+2*depth+1-i,parent=parent['id'])
+        rows.append(extra)
+        parent=extra
+    out=analyze(rows[::-1])
+    assert len(out['episodes'])==depth+1
+    assert out['counts']['verified_break_increments']==1
+    assert out['counts']['multi_source_windows']==1
+    assert out['episodes'][0]['decreasing_source_uids']==[11,19]
+    assert sum(len(x.get('observed_ep_calls',[])) for x in out['episodes'])==2
 
 
 def test_cli_independent_of_old_events(rows,tmp_path):
