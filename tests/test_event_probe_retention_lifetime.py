@@ -30,3 +30,12 @@ def test_native_queue_discard_retires_uncommitted_atomic_hits_without_ack():
         cwd=root, capture_output=True, text=True, timeout=30,
     )
     assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_c8_has_no_frame_shield_cache_and_preserves_friendly_and_unclocked_observations():
+    root = Path(__file__).resolve().parents[1]
+    run = subprocess.run(
+        ["node", str(root / "tests/ledger_shield_retention_fixture.js")],
+        cwd=root, capture_output=True, text=True, timeout=30,
+    )
+    assert run.returncode == 0, run.stdout + run.stderr

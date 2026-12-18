@@ -2,6 +2,39 @@
 // Shared observations, storage and the canonical ledger remain in event_probe_runtime.js.
 // Function declarations only. Loading this module never installs a callback.
 
+// The old HP and overkill calculations consult frame totals. Create these
+// maps before the first possible scope reset, only in assemblies using them.
+function createLegacyShieldFrames(){
+ return {amounts:new Map(),unknown:new Map(),clear(){this.amounts.clear();this.unknown.clear();}};
+}
+function noteLegacyShieldUnknown(frame,targetId){
+ const frames=legacyShieldFrames.unknown;
+ let set=frames.get(frame);
+ if(!set){
+  set=new Set();frames.set(frame,set);
+  if(frames.size>300)for(const old of frames.keys())if(old<frame-300)frames.delete(old);
+ }
+ set.add(targetId??'*');
+}
+function shieldContextUnknown(frame,target,ownerScope=damageSettlementScope){
+ if(ownerScope!==damageSettlementScope)return true;
+ const set=legacyShieldFrames.unknown.get(frame);
+ return !!set&&(set.has('*')||(!!target&&!target.isNull()&&set.has(target.toString())));
+}
+function noteShield(frame,target,amount,ownerScope=damageSettlementScope){
+ if(ownerScope!==damageSettlementScope||!target||target.isNull())return;
+ const frames=legacyShieldFrames.amounts;
+ let map=frames.get(frame);
+ if(!map){map=new Map();frames.set(frame,map);}
+ const key=target.toString();map.set(key,(map.get(key)||0)+amount);
+ if(frames.size>300)for(const old of frames.keys())if(old<frame-300)frames.delete(old);
+}
+function shieldTotal(frame,target,ownerScope=damageSettlementScope){
+ if(ownerScope!==damageSettlementScope)return 0;
+ const map=legacyShieldFrames.amounts.get(frame);
+ return map&&target?(map.get(target.toString())||0):0;
+}
+
 function captureSettlementFailureSample(scope,when,reason,evidence={}){
  // Diagnostic copies only: never read native memory or authorize a settlement.
  if(!scope||!when||when.settlementScope!==damageSettlementScope)return;

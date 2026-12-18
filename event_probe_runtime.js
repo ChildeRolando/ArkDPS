@@ -2611,7 +2611,8 @@ const enemyHpWrites=new Map();
 // be attached to its hit when it is finally published. Bounded by age/scope.
 const atomicTransactions=new Map();
 let atomicHpPendingFrames=0;
-const shieldByFrame=new Map(),shieldUnknownByFrame=new Map();
+// Only the pre-C8 writer can consume an amount aggregated by frame.
+const legacyShieldFrames=atomicHitEvidence?null:createLegacyShieldFrames();
 const formulaScopes=new Map(),pendingFormulaDamage=new Map(),activeDamageFactories=new Set();
 // Recoverable per-event gaps do not close the whole event stream.
 const unknownSources=new Set();
@@ -2748,7 +2749,7 @@ function resetDamageSettlementScope(){
  damageSettlementSourceIssues.clear();
  damageSettlementFailureSamples.clear();publicationFailureSamples=null;
  damageSettlementController=null;
- shieldByFrame.clear();shieldUnknownByFrame.clear();
+ legacyShieldFrames?.clear();
  // Receivers can still own an old batch. Retire only the lookup references,
  // never its contents, so their normal return cleanup remains valid.
  pendingFormulaDamage.clear();
@@ -5401,10 +5402,9 @@ function markShieldUnknown(frame,target,ownerScope=damageSettlementScope){
   atomicMarkUnclockedShield(null);
   return;
  }
- let set=shieldUnknownByFrame.get(frame);
- if(!set){set=new Set();shieldUnknownByFrame.set(frame,set);if(shieldUnknownByFrame.size>300)for(const old of shieldUnknownByFrame.keys())if(old<frame-300)shieldUnknownByFrame.delete(old);}
- set.add(target&&!target.isNull()?target.toString():'*');
- atomicMarkUnclockedShield(target&&!target.isNull()?target.toString():null);
+ const targetId=target&&!target.isNull()?target.toString():null;
+ if(legacyShieldFrames)noteLegacyShieldUnknown(frame,targetId);
+ atomicMarkUnclockedShield(targetId);
 }
 // An unmeasured shield change on this target cannot be reconciled. Flag any
 // open root transaction that already touches it so conservation refuses it.
@@ -5416,13 +5416,6 @@ function atomicMarkUnclockedShield(targetId){
   if(ledger)ledger.hasUnclockedShield=true;
  }
 }
-function shieldContextUnknown(frame,target,ownerScope=damageSettlementScope){
- if(ownerScope!==damageSettlementScope)return true;
- const set=shieldUnknownByFrame.get(frame);
- return !!set&&(set.has('*')||(!!target&&!target.isNull()&&set.has(target.toString())));
-}
-function noteShield(frame,target,amount,ownerScope=damageSettlementScope){if(ownerScope!==damageSettlementScope||!target||target.isNull())return;let map=shieldByFrame.get(frame);if(!map){map=new Map();shieldByFrame.set(frame,map);}const key=target.toString();map.set(key,(map.get(key)||0)+amount);if(shieldByFrame.size>300)for(const old of shieldByFrame.keys())if(old<frame-300)shieldByFrame.delete(old);}
-function shieldTotal(frame,target,ownerScope=damageSettlementScope){if(ownerScope!==damageSettlementScope)return 0;const map=shieldByFrame.get(frame);return map&&target?(map.get(target.toString())||0):0;}
 function damageTargetUid(target,verifiedFields=null){
  if(!enemyEntryConfig||!target||target.isNull())return null;
  if(verifiedFields!==null)return verifiedFields.targetUid||null;
@@ -7464,7 +7457,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      }
      if(!this.legacyShield)return;
      try{record(this.source,'shield_absorbed',this.amount,end,{method:this.name,buff:this.buff.key,before:this.before,after,incoming:this.incoming},undefined,this.sourceCharacterUid);}catch(e){reportEventRecordFailure(e);}
-     noteShield(this.when.frame,this.damageTarget,this.amount,this.when.settlementScope);
+      if(legacyShieldFrames)noteShield(this.when.frame,this.damageTarget,this.amount,this.when.settlementScope);
     }
    }catch(e){
     if(this.skillStart||this.skillEnd){skillUnknown=true;}
@@ -7712,7 +7705,7 @@ function clearAutoChessRoundQuality(previousScope){
  }
  unknownSources.clear();engagementUnknownSources.clear();
  shieldUnknown=false;damageUnknown=false;engagementUnknown=false;skillUnknown=false;
- shieldByFrame.clear();shieldUnknownByFrame.clear();
+ legacyShieldFrames?.clear();
  awaitingEnemyTile.clear();enemyBirthProofs.clear();enemyHealthPhases.clear();pendingEnemyRebirth.clear();enemyHpWrites.clear();
  enemyEntryFrame=0;enemyEntryUnknown=false;enemyPhaseUnknown=false;enemyStateUnknown=false;bossDamageUnknown=false;
 }
@@ -7806,7 +7799,7 @@ function resetCaptureContexts(reason='manual_capture_pause'){
  resetDamageSettlementScope();
  stacks.clear();atomicShieldBuffScopes.clear();nativeSkillCastCalls.clear();activeModifiers.clear();activeApplyScopes.clear();
  formulaScopes.clear();pendingFormulaDamage.clear();activeDamageFactories.clear();
- shieldByFrame.clear();shieldUnknownByFrame.clear();enemyHpWrites.clear();
+ legacyShieldFrames?.clear();enemyHpWrites.clear();
  awaitingEnemyTile.clear();enemyBirthProofs.clear();enemyHealthPhases.clear();pendingEnemyRebirth.clear();
  enemyEntryFrame=null;terminalBoundary=null;autoChessRoundStart=null;autoChessUnclaimedZero=null;
  if(typeof probeAdapter.discardInitialBoundary==='function')probeAdapter.discardInitialBoundary(reason);
@@ -7921,8 +7914,10 @@ function __arkdpsRetentionDiagnostics(){
   class_name_entries:immutableClassNames.size,class_namespace_entries:immutableClassNamespaces.size,
   class_lineage_entries:immutableClassLineages.size,terminal_class_entries:terminalClassNames.size,
   auto_layout_entries:nativeAutoLayouts.size,
-  shield_frames:shieldByFrame.size,shield_targets:total(shieldByFrame,b=>b.size),
-  shield_unknown_frames:shieldUnknownByFrame.size,shield_unknown_targets:total(shieldUnknownByFrame,b=>b.size)};
+  shield_frames:legacyShieldFrames?.amounts.size??0,
+  shield_targets:legacyShieldFrames?total(legacyShieldFrames.amounts,b=>b.size):0,
+  shield_unknown_frames:legacyShieldFrames?.unknown.size??0,
+  shield_unknown_targets:legacyShieldFrames?total(legacyShieldFrames.unknown,b=>b.size):0};
  if(typeof __arkdpsPublicationJournal==='object'){
   result.journal_marks=__arkdpsPublicationJournal.marks.length;
   result.journal_metadata_bytes=__arkdpsPublicationJournal.metadataBytes;
