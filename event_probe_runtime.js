@@ -77,6 +77,7 @@ if(domain.isNull())throw new Error('IL2CPP domain is not initialized');
 const thread=api('il2cpp_thread_attach','pointer',['pointer'])(domain);
 if(thread.isNull())throw new Error('IL2CPP thread could not attach');
 const cfg={methods:[]};let clock;let skillF=null;
+const settlementStudy=typeof arkNativeStudy==='undefined'?null:arkNativeStudy;
 let probeHooksReady=false;
 let enemyEntryConfig=null,enemyPhaseMethods=null,enemyStateMethods=null,enemyAttributesReady=false;
 let mitigationMethods=null;
@@ -422,6 +423,7 @@ try{
   const k=classAt(im,i);if(probeAdapter.allowNullClassRows&&k.isNull())continue;
 
   const name=className(k);
+  if(settlementStudy)settlementStudy.consider(k,name);
   if(!wanted.has(name)&&!optionalClasses.has(name))continue;
   const ns=classNamespace(k);
   const expectedNs=(['BuffContainer','BlockDamage'].includes(name)?'':
@@ -446,6 +448,7 @@ try{
  // FIXED_FRAME_COUNT is verified from the current class metadata, not an old battle object.
  expectFields(found.BattleController,probeAdapter.controllerFields);
  probeAdapter.validateClasses(found);
+ if(settlementStudy)settlementStudy.prepare(found);
  if(observeSourceCharacterUid){
   try{
    expectFields(found.Character,{'<data>k__BackingField':characterDataOffset});
@@ -4831,6 +4834,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
 
    activeHooks.set(this.name,(activeHooks.get(this.name)||0)+1);
    if(this.name==='Entity.ApplyModifier'){
+    if(settlementStudy)settlementStudy.open(this,args);
     for(const parent of atomicShieldBuffScopes.get(this.tid)??[])
      if(parent.active)atomicShieldCopyReject(parent,'intervening_modifier',this);
     let raw=activeApplyScopes.get(this.tid);
@@ -5192,6 +5196,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
      atomicShieldCopyReject(this.shieldCopyParent,'execute_return_unavailable',this);this.shieldCopyParent.active=null;
     }
     if(this.name==='Entity.ApplyModifier'){
+     if(settlementStudy)settlementStudy.close(this,result);
      const raw=activeApplyScopes.get(this.tid);
      const index=raw?.lastIndexOf(this)??-1;
      if(index>=0)raw.splice(index,1);
@@ -5211,6 +5216,7 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
  if(characterLifecycleMethods&&m.owner==='BattleController'&&m.name==='OnCharacterFinished'
     &&ptr(m.address).equals(characterLifecycleMethods.finish))characterLifecycleFinishedReady=true;
 }
+if(settlementStudy)settlementStudy.install();
 installEnemyEntryHooks();
 installCharacterBornHook();
 installEnemyPhaseHook();

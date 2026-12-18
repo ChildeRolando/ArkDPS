@@ -472,7 +472,7 @@ DEV_LABEL = re.compile(r'[1-9][0-9]{0,8}')
 
 
 def build(output, *, version=DEFAULT_VERSION, python_zip=None, native_hook_dll=None,
-          with_native_hooks=False, dev_label=None, game_assets_candidate=None):
+          with_native_hooks=False, dev_label=None, game_assets_candidate=None, with_native_study=False):
     release_notes.version_key(version)
     if not isinstance(dev_label, str) or not DEV_LABEL.fullmatch(dev_label):
         raise ValueError('dev-label must be a small positive integer, e.g. --dev-label 7')
@@ -512,6 +512,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, native_hook_dll=N
     stage_dotnet_runtime(dotnet_root, bundle / DOTNET_BUNDLE_PATH, dotnet_version)
     for name in BACKEND:
         shutil.copy2(ROOT / name, collector / name)
+    if with_native_study:
+        shutil.copy2(ROOT / 'event_probe_study.js', collector / 'event_probe_study.js')
     for name in ('vendor', 'native_pc'):
         # The separately built ArkFramework DLL belongs to its host, outside the Python worker.
         ignored = ('__pycache__', '*.pyc')
@@ -616,11 +618,14 @@ def main():
     parser.add_argument('--native-hook-dll', type=Path, required=True,
                         help='validated native runtime with its manifest and licenses')
     parser.add_argument('--game-assets-candidate', type=Path)
+    parser.add_argument('--with-native-study', action='store_true',
+                        help='include the opt-in PC settlement research module')
     parser.add_argument('--dev-label', required=True, help='positive development build number')
     args=parser.parse_args()
     build(args.output.resolve(), version=args.version, python_zip=args.python_zip,
           with_native_hooks=args.with_native_hooks, native_hook_dll=args.native_hook_dll,
-          dev_label=args.dev_label, game_assets_candidate=args.game_assets_candidate)
+          dev_label=args.dev_label, game_assets_candidate=args.game_assets_candidate,
+          with_native_study=args.with_native_study)
 
 
 if __name__=='__main__':

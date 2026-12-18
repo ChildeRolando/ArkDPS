@@ -616,6 +616,8 @@ const probeAdapter={
 // Capture plans are compiled before native hooks enable. No live values are
 // inferred here: pointers below identify read roots, never ownership or amounts.
 function nativeCapturePlan(name,address,metadata){
+ if(typeof arkNativeStudy!=='undefined'&&arkNativeStudy.observer(name))
+  return arkNativeStudy.plan(name,address,metadata);
  const characterDataOffset=metadata.character_data_offset??0x538,enemyTileOffset=metadata.enemy_tile_offset??0x360;
  const normalized=name.replace(/^hp\./,'').replace(/^enemy entry /,'Enemy.');
  const fields=[],globals=[metadata.clock.toString()];let next=1,counterProjections=null;
@@ -703,6 +705,8 @@ function nativeCapturePlan(name,address,metadata){
   const targetCallback=normalized.endsWith('.OnTakeDamage');
   profile='modifier';for(const phase of ['entry','leave']){
    clock(phase);modifier(phase,1,{source:!targetCallback||phase==='entry',sourceData:targetCallback?'uid':true,origin:normalized==='Entity.ApplyModifier'});
+   if(typeof arkNativeStudy!=='undefined'&&normalized==='Entity.ApplyModifier')
+    add(phase,'study.intent',phase==='entry'?'arg':'entry_ref',1,[],0,124,{required:false,role:'study.intent'});
    if((normalized==='Entity.ApplyModifier'||normalized==='Unit.OnTakeDamage'))
     add(phase,'hit.accumulator',phase==='entry'?'arg':'entry_ref',1,[],0x50,8,{required:false,role:'hit.accumulator'});
    if(targetCallback)entity(phase,'receiver',0,[],true,null,false,{born:false});

@@ -10,6 +10,7 @@
 
 ## 实验与实证
 
+- [PC 原生结算与责任链实验](native-settlement-study.md) — 同次执行、记功、效果与目标的独立证据，以及和 C8 对照的边界。
 - [采集性能与伤害账本联合重构章程](ledger-performance-integration.md) — 伤害账本退役路线图、账本与性能对照、实测时机、分配置验收、同局归因和公开放行边界。
 - [rc.47 维护者验收记录](release-evidence/rc47.md) — 完整保留原发布准备、采集实现、验证结果与未完成事项。
 - [rc.42 维护者验收记录](release-evidence/rc42.md) — 完整保留原重构说明、性能证据与发行验收记录。

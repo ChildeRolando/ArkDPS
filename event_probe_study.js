@@ -1,0 +1,280 @@
+// Private PC study. Loaded only in explicitly requested research sessions.
+// All reads are declared, optional copies in the existing replay transport.
+// No credentials, verdicts, event emission, actor cache or payment callbacks.
+const arkNativeStudy=(()=>{
+ const wanted={
+  'Entity.DoApplyModifier':['execute',2,2,3],
+  'BattleLogger.LogModifier':['log',1,2,3],
+  'EPController.OnElementBreak':['break',1,2,3],
+  'BattleLogger.LogEpBreakModifier':['award',2,3,7],
+  'EPController._CreateBrokenBuff':['create',2,1,1],
+  'Entity.AddBuffById':['effect',4,4,13],
+  'NoSourceDamage.Execute':['action',3,4,9],
+  'NoSourceDamageNew.Execute':['action',3,4,9]
+ };
+ const types=new Map(),stacks=new Map(),methods=[];
+ const paths={
+  BattleLogger:'Torappu.Battle.BattleLogger',EPController:'Torappu.Battle.Entity.EPController',
+  NoSourceDamage:'Torappu.Battle.Action.Nodes.NoSourceDamage',
+  NoSourceDamageNew:'Torappu.Battle.Action.Nodes.NoSourceDamageNew',
+  Snapshot:'Torappu.Battle.Context.Snapshot',CharAdvancedStats:'Torappu.Battle.BattleLogger.BattleStats.CharAdvancedStats',
+  BattleStats:'Torappu.Battle.BattleLogger.BattleStats'
+ };
+ let serial=0;
+ const full=(k,depth=0)=>{
+  const ns=classNamespace(k);
+  if(ns)return ns+'.'+className(k);
+  if(depth>=3)return '';
+  const owner=api('il2cpp_class_get_declaring_type','pointer',['pointer'])(k);
+  return owner.isNull()?'':full(owner,depth+1)+'.'+className(k);
+ };
+ function consider(k,n){
+  if(!Object.prototype.hasOwnProperty.call(paths,n)||full(k)!==paths[n])return;
+  if(types.has(n))throw Error('ambiguous study class '+n);
+  types.set(n,k);
+ }
+ function prepare(found){
+  if(!probeAdapter.diagnosticObserverAvailable())throw Error('native study requires diagnostic copies');
+  for(const n of Object.keys(paths))if(!types.has(n))throw Error('missing study class '+n);
+  expectFields(found.Modifier,{'<elementType>k__BackingField':0x88,'<deltaType>k__BackingField':0x74,sharedFlagMask:0x4c});
+  expectFields(found.BObject,{'<instanceUid>k__BackingField':0x18,'<side>k__BackingField':0x1c,'<playerSide>k__BackingField':0x20});
+  expectFields(found.Entity,{m_es:0x48});
+  expectFields(types.get('EPController'),{m_owner:0x18});
+  expectFields(types.get('Snapshot'),{source:0x10,target:0x18,buff:0x20,ability:0x28,modifier:0x30});
+  expectFields(types.get('BattleLogger'),{m_stats:0x30});
+  expectFields(types.get('BattleStats'),{charAdvancedStats:0x30,totalDamage:0xbc});
+  expectFields(types.get('CharAdvancedStats'),{outputEpBreakCnt:0x30});
+  for(const [name,[role,count]] of Object.entries(wanted)){
+   const [type,method]=name.split('.');
+   const address=uniqueMethod(types.get(type)??found[type],method,count);
+   if(methods.some(m=>m.address.equals(address)))throw Error('shared study method');
+   methods.push({name,role,address});
+  }
+ }
+ // Rare EP break only. Read the native rows at the entry and exit of the
+ // counter writer. An absent row is never a fabricated starting value of zero.
+ function counters(meta){
+  const t=meta.terminal_counter_types;
+  if(!t)throw Error('EP observation requires verified stats layout');
+  const obj=(path,bytes,children=[],max_visits=1,extra={})=>({kind:'object',pointer_offsets:path,offset:0,bytes,max_visits,children,...extra});
+  const list=(element_bytes,max_count,max_visits,children)=>({kind:'array',pointer_offsets:[],offset:0,bytes:0,
+   count_offset:24,items_offset:16,data_offset:32,element_bytes,max_count,max_visits,children});
+  const array=(n)=>obj([16],32,[],n,{allow_null:true});
+  const values=obj([48],32,[array(128),list(4,16,128,[])],128);
+  const stat=obj([8],56,[values],128,{gate:'exact',expected_class:t.summary});
+  const key={kind:'utf16',pointer_offsets:[0],offset:0,bytes:0,max_visits:128,max_units:110,expected_class:meta.string_class,children:[]};
+  const rows=obj([48],32,[array(1),list(16,128,1,[obj([],16,[key,stat],128)])],1,{gate:'exact',expected_class:t.rows});
+  const root=obj([],56,[obj([48],56,[rows],1,{gate:'exact',expected_class:t.stats})],1,{gate:'exact',expected_class:t.logger});
+  const nodes=[null];
+  function fill({children,...node},i){
+   const at=nodes.length;nodes[i]={...node,child_begin:at,child_count:children.length};
+   nodes.push(...children.map(()=>null));children.forEach((c,j)=>fill(c,at+j));
+  }
+  fill(root,0);return nodes;
+ }
+ function plan(name,address,meta){
+  const [role,,arg_count,arg_mask]=wanted[name],fields=[];
+  const projections=role==='award'?counters(meta):[];
+  for(const phase of ['entry','leave']){
+   const root=phase==='entry'?'arg':'entry_ref';
+   const field=(label,index,path,offset,bytes,extra={})=>fields.push({field_id:fields.length+1,phase,
+    name:'study.'+label,role:'study.'+label,root,root_index:index,pointer_offsets:path,offset,bytes,
+    kind:'bytes',guard_id:0,guard_side:'none',required:false,...extra});
+   const actor=(label,index,path)=>field(label,index,path,16,20);
+   if(role==='execute'||role==='log'){
+    field('modifier',1,[],0,124);
+    actor('target',1,[16]);actor('source',1,[0]);actor('original',1,[32]);
+    if(role==='execute')field('balances',0,[],64,16);
+    else {
+     field('stats',0,[],48,8);field('total',0,[48],188,4);
+     if(phase==='entry'){
+      field('keyRef',1,[0],0x148,8);
+      field('key',1,[0,0x148],0,0,{kind:'utf16',expected_class:meta.string_class,max_units:110});
+     }
+    }
+   }else if(role==='break'||role==='create'){
+    field('owner',0,[],24,8);actor('target',0,[24]);
+   }else if(role==='award'){
+    actor('source',1,[]);
+    field('actorData',1,[],meta.character_data_offset,8);
+    field('actorId',1,[meta.character_data_offset],80,8);
+    field('key',1,[meta.character_data_offset,80],0,0,{kind:'utf16',expected_class:meta.string_class,max_units:110});
+    field('counts',0,[],0,0,{kind:'projection_tree',projection_root:0});
+   }else if(role==='effect'){
+    actor('target',0,[]);
+    if(phase==='leave')field('buff',0,[],0x218,4,{root:'return_value'});
+   }else if(role==='action'){
+    field('snapshot',3,[],0,32);
+    actor('from',3,[0]);actor('to',3,[8]);field('buff',3,[16],0x218,4);
+   }
+  }
+  return {schema_version:1,complete:false,raw_collection:'all',name,address:address.toString(),abi:'win64-gp',
+   profile:'diagnostic_observer',arg_count,arg_mask,globals:[],fields,projections,
+   max_bytes:projections.length?1048576:4096,max_reads:projections.length?65536:64,required_projections:[]};
+ }
+ // Optional witness reads have no fallback to live state. Cross-callback
+ // comparison uses copied numbers or opaque identities, never borrowed data.
+ function read(label,body){
+  const result=__arkdpsReplayOptional('study.'+label,body);
+  return result.available?result.value:null;
+ }
+ const view=(p,n)=>new DataView(p.readByteArray(n));
+ const pointer=(p,i)=>ptr(p.getBigUint64(i,true));
+ const uid=(p)=>p?.isNull()?null:p;
+ function actor(label,p,cached){
+  if(!p)return ['missing'];
+  if(p.isNull())return [cached==null||cached===0?'empty':'conflict'];
+  return read(label,()=>{
+   const v=view(p.add(16),20),id=v.getUint32(8,true);
+   if(!id||v.getBigUint64(0,true)===0n||cached!=null&&id!==cached)return ['conflict'];
+   return ['ok',id,v.getInt32(12,true),v.getInt32(16,true)];
+  })??['missing'];
+ }
+ function modifier(p,role){
+  return read(role==='apply'?'intent':'modifier',()=>{
+   const v=view(p,124),i=x=>v.getInt32(x,true),u=x=>v.getUint32(x,true);
+   return {ids:[0,16,32].map(k=>pointer(v,k)),
+    values:[v.getBigInt64(48,true).toString(),v.getBigInt64(72,true).toString(),
+     i(96),i(100),i(104),i(120),u(60),i(112),u(8),u(24),u(40)]};
+  });
+ }
+ function counter(logger,key,element){
+  if(!key||element<1||element>16)return null;
+  return read('counts',()=>{
+   const stats=logger.add(48).readPointer(),rows=stats.add(48).readPointer();
+   const n=rows.add(24).readS32(),items=rows.add(16).readPointer();
+   if(n<0||n>128||n>0&&items.isNull())return null;
+   let found=null;
+   for(let i=0;i<n;i++){
+    const pair=items.add(32+i*16);
+    if(str(pair.readPointer())!==key)continue;
+    if(found)return null;
+    const row=pair.add(8).readPointer(),list=row.add(48).readPointer();
+    const length=list.add(24).readS32(),array=list.add(16).readPointer();
+    if(length<element||length>16||array.isNull())return null;
+    const value=array.add(32+4*(element-1)).readS32();
+    if(value<0)return null;
+    found={row,stats,value};
+   }
+   return found;
+  });
+ }
+ function sample(node,args,result){
+  const r=node.r,role=r.role,entry=args!==null,p=node.receiver;
+  if(role==='apply'||role==='execute'||role==='log'){
+   const m=modifier(node.mod,role);
+   if(!m)return null;
+   if(entry){node.ids=m.ids;node.request=m.values;}
+   else r.same_refs=m.ids.map((v,i)=>!!node.ids&&v.equals(node.ids[i]));
+   if(m.values[2]!==0&&m.values[2]!==5)return null;
+   const [s,t,o]=m.ids;
+   if(role==='apply'){
+    if(entry)r.receiver=p.equals(t);
+    return m.values;
+   }
+   const a={values:m.values,source:actor('source',s,m.values[8]),
+            target:actor('target',t,m.values[9]),original:actor('original',o,m.values[10])};
+   if(role==='execute'){
+    a.receiver=t.equals(p);
+    a.balances=read('balances',()=>{
+     const v=view(p.add(64),16);return [v.getBigInt64(0,true).toString(),v.getBigInt64(8,true).toString()];
+    });
+   }else{
+    if(entry&&a.source[0]==='ok'){
+     const q=read('keyRef',()=>s.add(0x148).readPointer());
+     r.entity_key=uid(q)?read('key',()=>str(q)):null;
+    }
+    const stats=read('stats',()=>p.add(48).readPointer());
+    if(entry)node.stats=stats;
+    else r.same_stats=!!uid(stats)&&!!node.stats&&stats.equals(node.stats);
+    a.global=uid(stats)?read('total',()=>stats.add(188).readFloat()):null;
+   }
+   return a;
+  }
+  if(role==='break'||role==='create'){
+   if(entry&&role==='break')r.element=args[1].toInt32();
+   const owner=read('owner',()=>p.add(24).readPointer());
+   return actor('target',owner);
+  }
+  if(role==='award'){
+   if(entry){node.character=args[1];r.element=args[2].toInt32();}
+   const c=node.character,s=actor('source',c);
+   const data=s[0]==='ok'?read('actorData',()=>c.add(nativeCaptureMetadata.character_data_offset).readPointer()):null;
+   const ref=uid(data)?read('actorId',()=>data.add(80).readPointer()):null;
+   const key=uid(ref)?read('key',()=>str(ref)):null;
+   const counts=counter(p,key,r.element);
+   if(entry)node.counts=counts;
+   else r.same_row=!!counts&&!!node.counts&&node.counts.row.equals(counts.row)&&node.counts.stats.equals(counts.stats);
+   return {actor:s,key,count:counts?.value??null};
+  }
+  if(role==='effect'){
+   if(entry){r.source_empty=args[2].isNull();r.ability_empty=args[3].isNull();}
+   else r.buff=uid(result)?read('buff',()=>result.add(0x218).readU32()):null;
+   return actor('target',p);
+  }
+  if(entry)node.snapshot=args[3];
+  const v=read('snapshot',()=>view(node.snapshot,32));
+  if(!v)return null;
+  const b=pointer(v,16);
+  return {source:actor('from',pointer(v,0)),target:actor('to',pointer(v,8)),
+    buff:uid(b)?read('buff',()=>b.add(0x218).readU32()):null,ability_empty:pointer(v,24).isNull()};
+ }
+ function enter(scope,role,args,name){
+  const thread=scope.threadId;
+  let stack=stacks.get(thread);
+  if(!stack){stack=[];stacks.set(thread,stack);}
+  const parent=stack.at(-1);
+  if(role==='effect'&&!stack.some(x=>x.r.role==='create')){
+   if(!stack.length)stacks.delete(thread);
+   return;
+  }
+  const r={kind:'native_settlement_study',version:1,id:++serial,role,thread,parent:parent?.r.id??null};
+  const node=scope.nativeStudy={r,receiver:args[0]};
+  stack.push(node);
+  if(role==='action')r.method=name;
+  if(role==='execute'||role==='log'||role==='apply'){
+   node.mod=args[1];
+   if(role!=='apply'){
+    let a=null;
+    for(let i=stack.length-2;i>=0;i--)if(stack[i].r.role==='apply'){a=stack[i];break;}
+    r.apply=a?.r.id??null;
+    r.same_request=!!a?.mod&&a.mod.equals(node.mod);
+    node.applyIds=a?.ids;
+   }
+  }
+  r.enter=sample(node,args,null);
+  if(node.applyIds&&node.ids)r.same_apply_refs=node.ids.map((v,i)=>v.equals(node.applyIds[i]));
+ }
+ function leave(scope,result){
+  const node=scope.nativeStudy;if(!node)return;
+  const r=node.r,stack=stacks.get(r.thread);
+  if(stack?.pop()!==node){stacks.delete(r.thread);throw Error('study scope mismatch');}
+  if(!stack.length)stacks.delete(r.thread);
+  r.end=++serial;
+  r.exit=sample(node,null,result);
+  if(node.request&&![0,5].includes(node.request[2])&&!r.exit&&!node.child)return;
+  if(r.role==='apply'||r.role==='execute'){
+   const value=result.toInt32()&255;
+   r.completed=value<=1?value:null;
+   if(r.role==='apply'){
+    r.frame=scope.when?.frame??null;
+    r.frame_id=scope.atomicFrameId??null; // C8 cross-reference only
+   }
+  }
+  if(stack.length)stack.at(-1).child=true;
+  recordHpContext(r);
+ }
+ function open(scope,args,role='apply',name){
+  try{enter(scope,role,args,name);}catch(_){hpContextDropped++;}
+ }
+ function close(scope,result){
+  try{leave(scope,result);}catch(_){hpContextDropped++;}
+ }
+ function install(){
+  for(const {address,name,role} of methods){
+   hooks.push(registerProbeHook(address,{arkdpsName:name,
+    onEnter(args){open(this,args,role,name);},onLeave(result){close(this,result);}}));
+  }
+ }
+ return {consider,prepare,observer:n=>Object.prototype.hasOwnProperty.call(wanted,n),plan,install,open,close};
+})();
