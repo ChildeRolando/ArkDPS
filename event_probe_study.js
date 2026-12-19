@@ -47,7 +47,7 @@ const arkNativeStudy=(()=>{
   for(const n of Object.keys(paths))if(!types.has(n))throw Error('missing study class '+n);
   expectFields(found.Modifier,{'<elementType>k__BackingField':0x88,'<deltaType>k__BackingField':0x74,sharedFlagMask:0x4c});
   if(scales){
-   expectFields(found.Modifier,{m_value:64,'<applyWay>k__BackingField':124,'<attackType>k__BackingField':132});
+   expectFields(found.Modifier,{m_value:64,extraData:96,'<applyWay>k__BackingField':124,'<attackType>k__BackingField':132});
    expectFields(types.get('DamageScale'),{_isOneMinus:48,_isStackable:49,_isValidStackCnt:50,_cachedDeltaValueToBBKey:56});
   }
   expectFields(found.BObject,{'<instanceUid>k__BackingField':0x18,'<side>k__BackingField':0x1c,'<playerSide>k__BackingField':0x20});
@@ -210,14 +210,22 @@ const arkNativeStudy=(()=>{
   }
   return out;
  }
- function modifierValues(v){
+ function modifierValues(v,scope,entry){
    const i=x=>v.getInt32(x,true),u=x=>v.getUint32(x,true);
+   // Already in this owned unboxed copy. The slot can be inherited or
+   // overwritten. It is an observation, never a shield payment.
+   if(scales&&scope){
+    const raw=v.getBigInt64(80,true).toString();
+    if(entry)scope.extra_bits=[raw,null];
+    else if(scope.extra_bits)scope.extra_bits[1]=raw;
+   }
    return {ids:[0,16,32].map(k=>pointer(v,k)),way:scales?i(108):null,attack:scales?i(116):null,
     values:[v.getBigInt64(48,true).toString(),v.getBigInt64(72,true).toString(),
      i(96),i(100),i(104),i(120),u(60),i(112),u(8),u(24),u(40)]};
  }
- function modifier(p,role){
-  return read(role==='apply'?'intent':'modifier',()=>modifierValues(view(p,124)));
+ function modifier(p,row,entry){
+  return read(row.role==='apply'?'intent':'modifier',()=>modifierValues(view(p,124),
+    row.role==='log'?null:row,entry));
  }
  function scaleSample(node,args){
   const r=node.r;
@@ -233,7 +241,7 @@ const arkNativeStudy=(()=>{
   }
   const v=read('scale',()=>view(node.snapshot,156));
   if(!v)return null;
-  const m=modifierValues(new DataView(v.buffer,v.byteOffset+32,124));
+  const m=modifierValues(new DataView(v.buffer,v.byteOffset+32,124),r,!!args);
   const active=pointer(v,16);
   if(args){
    node.ids=m.ids;node.active=active;
@@ -268,7 +276,7 @@ const arkNativeStudy=(()=>{
   const r=node.r,role=r.role,entry=args!==null,p=node.receiver;
   if(role==='scale')return scaleSample(node,args);
   if(role==='apply'||role==='execute'||role==='log'){
-   const m=modifier(node.mod,role);
+   const m=modifier(node.mod,r,entry);
    if(!m)return null;
    if(entry){node.ids=m.ids;node.request=m.values;}
    else r.same_refs=m.ids.map((v,i)=>!!node.ids&&v.equals(node.ids[i]));

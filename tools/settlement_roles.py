@@ -36,35 +36,60 @@ def read_sealed(directory):
     return rows, dict(battle=header['battle_id'], receipts=digest, confirmed=end)
 
 
-def _role(action, execution, call, episodes, by_id):
-    """Keep the mechanism and trigger association distinct from the HP source."""
-    if call['source_state'] != 'empty':
-        return 'direct' if call['source_state'] == 'ok' else 'unknown', execution['source'], 'execution'
+def _trigger(episode, by_id):
+    if not episode or not episode['counted_actor']:
+        return None
+    counter = by_id[episode['awards'][0]['id']]
+    actor = identity([counter['enter']['actor'], counter['exit']['actor']])
+    return actor if current(actor) == episode['counted_actor'] else None
+
+
+def _path_issue(action):
     if not action:
-        return 'unknown', None, 'no_action'
-    path = action['path']
-    if not path or action['lineage'] not in ('break_instance', 'no_parent_observed'):
-        return 'unknown', None, action['lineage']
+        return 'no_action'
+    if not action['path'] or action['lineage'] not in ('break_instance', 'no_parent_observed'):
+        return action['lineage']
     if action.get('changed_effect') or any(
             item['consistency'] not in ('ok', 'empty') for item in action['source_checks']):
-        return 'unknown', None, 'effect_changed'
-    source = path[0].get('source', ['missing'])
+        return 'effect_changed'
+
+
+def _role(action, execution, call, episode):
+    """Keep the mechanism and trigger association distinct from the HP source."""
+    if call['source_state'] == 'ok':
+        return 'direct', execution['source'], 'execution'
+    if call['source_state'] != 'empty':
+        return 'unknown', None, call['source_state']
+    issue = _path_issue(action)
+    if issue:
+        return 'unknown', None, issue
+    path = action['path']
+    snapshot = action['snapshot_source']
     if action['lineage'] == 'break_instance':
-        ep = episodes[action['break_id']]
-        # The counter identifies one trigger. It is not a payment for every
-        # descendant. A separate caster or original must not be overwritten.
-        if any(part.get('source') != ['empty'] for part in path) or call['original_state'] != 'empty':
+        # The creation, action snapshot and registered instances must all
+        # agree. No counter is needed to observe a mechanical origin.
+        root, = (e for e in episode['effects'] if e['buff'] == path[-1]['uid'])
+        if (root['source_empty'] is not True or root['ability_empty'] is not True
+                or snapshot != ['empty'] or call['original_state'] != 'empty'
+                or any(v is not True for v in action['snapshot_ability_empty'])
+                or any(p.get('source') != ['empty'] or p.get('cached') != 0
+                       or p.get('ability', {}).get('owner') != ['empty']
+                       or p.get('projectile') != ['empty'] for p in path)):
             return 'break_link', None, 'other_origin'
-        if not ep['counted_actor']:
-            return 'break_link', None, 'no_counter'
-        counter = by_id[ep['awards'][0]['id']]
-        actor = identity([counter['enter']['actor'], counter['exit']['actor']])
-        if current(actor) != ep['counted_actor']:
-            return 'break_link', None, 'invalid_counter'
-        return 'break_link', actor, 'counted_trigger'
+        return 'break_link', ['mechanism', episode['id']], 'registered_mechanism'
+    if call['original_state'] not in ('ok', 'empty'):
+        return 'effect', None, 'witness_conflict'
+    return _caster(action, [execution['original']])
+
+
+def _caster(action, witnesses):
+    path = action['path']
+    source = path[0].get('source', ['missing'])
+    snapshot = action['snapshot_source']
     if not current(source) or path[0].get('cached') != current(source):
         return 'effect', None, 'caster_unverified'
-    witnesses = [execution['original']]
+    if snapshot != ['empty'] and snapshot != source:
+        return 'effect', None, 'snapshot_disagreement'
     ability = path[0].get('ability', {})
     if current(ability.get('owner', ['missing'])):
         if ability.get('same_owner') is not True or not integer(ability.get('id')):
@@ -75,12 +100,46 @@ def _role(action, execution, call, episodes, by_id):
         witnesses.append(path[0].get('launcher', ['missing']))
     elif projectile != ['empty']:
         return 'effect', None, 'projectile_unverified'
-    if call['original_state'] not in ('ok', 'empty') or any(
-            w != ['empty'] and w != source for w in witnesses):
+    if any(w != ['empty'] and w != source for w in witnesses):
         return 'effect', None, 'witness_conflict'
     if source not in witnesses:
         return 'effect', None, 'no_corroboration'
     return 'effect', source, 'corroborated_caster'
+
+
+def effect_requests(receipts, native):
+    """Observe the issuer even if a request never reaches HP execution.
+
+    A request carries no payment. Cached UIDs may disprove an association,
+    never establish a caster, an empty source or the existence of a loss.
+    """
+    by_id = {n['id']: n for n in receipts}
+    calls = {c['id']: c for c in native['calls']}
+    requests = {}
+    for action in native['effect_actions']:
+        for child in action['executions']:
+            k = child['id']
+            require(k not in requests, 'duplicate effect request')
+            call, note = calls[k], by_id[k]
+            row = requests[k] = dict(request=k, action=action['id'], target=action['target'],
+                frame_id=call['frame_id'], execute_count=call['execute_count'], log_count=call['log_count'],
+                issuer=None, status='unbound_request')
+            start, end = note['enter'], note['exit']
+            refs = note.get('same_refs')
+            if not (start and end and note.get('receiver') is True and type(refs) is list
+                    and len(refs) == 3 and all(v is True for v in refs)
+                    and current(action['target']) == start[9] and start[8:] == end[8:] and start[2] == end[2]):
+                continue
+            issue = _path_issue(action)
+            if issue:
+                row['status'] = issue
+                continue
+            _, caster, reason = _caster(action, [])
+            if caster and (action['snapshot_source'] != caster
+                           or any(uid not in (0, current(caster)) for uid in (start[8], start[10]))):
+                caster, reason = None, 'request_disagreement'
+            row.update(issuer=caster, status=reason)
+    return list(requests.values())
 
 
 def roles(receipts, native):
@@ -103,22 +162,20 @@ def roles(receipts, native):
         action, child = parents.get(request, (None, None))
         if child is not None and not child['bound']:
             action = None
-        role, actor, reason = _role(action, e, call, episodes, by_id)
+        episode = episodes.get(action['break_id']) if action else None
+        role, origin, reason = _role(action, e, call, episode)
         matched = e.get('net_matches') is True and e.get('es_net') == 0 and e['hp_net'] == call['execution_bits']
         # Counting a trigger and casting the resulting effect are independent.
         # A mechanism can have a stable identity even without a trigger counter.
-        actor = actor if actor and current(actor) else None
-        trigger = None
-        if role == 'break_link':
-            trigger, actor = actor, None
-        origin = actor
-        if role == 'break_link' and reason in ('counted_trigger', 'no_counter', 'invalid_counter'):
-            origin = ['mechanism', action['break_id']]
+        actor = origin if origin and current(origin) else None
+        trigger = _trigger(episode, by_id)
+        element = episode['element'] if episode and integer(episode['element']) else None
         # No other source may turn uncertain HP into a zero or supply a missing UID.
         rows.append(dict(request=request, execution=e['id'], target=e['target'], frame=call['frame'],
                          source=e['source'], original=e['original'], direct_state=call['source_state'],
                          role=role, actor=actor, trigger=trigger, origin=origin, reason=reason,
                          effect=action['buff'] if action else None, episode=action['break_id'] if action else None,
+                         break_element=element,
                          isolated=e['end'] == e['id']+1,
                          execution_bits=call['execution_bits'], hp_bits=-call['execution_bits'] if matched else None))
     return rows
@@ -150,7 +207,12 @@ def summarize(rows):
     require(len({r['execution'] for r in rows}) == len(rows), 'duplicate execution')
     require(sum(v['hp_bits'] for v in origins.values()) == sum(v['hp_bits'] for v in contributions.values()),
             'association changed HP')
-    return dict(mechanisms=origins, by_side_player_instance=contributions, rows=rows)
+    # A second view of the same mechanism subtotal. Group by the game's
+    # observed break type, never the name of an action or the triggering unit.
+    elements = group((r for r in rows if r['origin'] and r['origin'][0] == 'mechanism'),
+                     lambda r: str(r['break_element']) if r['break_element'] else 'unknown')
+    return dict(mechanisms=origins, by_side_player_instance=contributions,
+                by_break_element=elements, rows=rows)
 
 
 def main():
@@ -159,7 +221,9 @@ def main():
     parser.add_argument('output', type=Path)
     args = parser.parse_args()
     receipts, header = read_sealed(args.directory)
-    result = summarize(roles(receipts, analyze(receipts)))
+    native = analyze(receipts)
+    result = summarize(roles(receipts, native))
+    result['effect_requests'] = effect_requests(receipts, native)
     with args.output.open('x', encoding='utf8') as out:
         json.dump(dict(header=header, **result), out, ensure_ascii=False, allow_nan=False, indent=1)
     print(result['mechanisms'])

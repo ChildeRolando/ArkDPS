@@ -153,6 +153,19 @@ if(process.argv.includes('--chain')){
  assert.equal(notes.filter(r=>r.role==='derive').length,2);
  assert.equal(notes.at(-1).enter.effect.ability.owner[1],13);
 }
+if(process.argv.includes('--without-hp')){
+ // The request may stop before an HP callback. The observer has no authority
+ // to distinguish a full shield absorption from rejection or a zero request.
+ target.put(28,2);
+ const skill=make().link(80,B).put(88,12).put(128,711);
+ const source=make().link(16,holder).link(24,B).put(32,12).link(40,skill).put(48,12)
+    .link(0x208,text('other')).put(0x218,777);
+ const snap=make().link(0,B).link(8,target).link(16,source);
+ for(const [i,current,original] of [[900,nil,B],[901,B,nil],[902,nil,C]]){
+  const m=request(current,7,0,43,original);
+  run('FixedValueDamage.Execute',[nil,nil,nil,snap],()=>run('apply',[target,m],()=>m.fixed(48,0),nil,1,i));
+ }
+}
 if(process.argv.includes('--scale')){
  target.put(28,2);
  const mode=make(),buff=(id,caster)=>make().link(16,holder).link(24,caster).put(32,caster.add(24).readU32())
@@ -168,7 +181,12 @@ if(process.argv.includes('--scale')){
   target.fixed(64,opening).fixed(72,0);
   const m=request(A,8,0,23).put(116,7);
   run('apply',[target,m],()=>{
-   for(const [e,next] of changes)scale(m,e,next);
+   for(const [e,next] of changes){
+    // Equal outer endpoints cannot exclude activity at an inner boundary.
+    if(id===701&&e===other&&process.argv.includes('--accumulator'))m.fixed(80,3);
+    scale(m,e,next);
+    if(id===701&&e===other&&process.argv.includes('--accumulator'))m.fixed(80,0);
+   }
    const loss=Math.min(opening,Number(bytes.readBigInt64LE(m.n+48)>>32n));
    execute(m,opening-loss,0,-loss);log(m,loss);
   },ptr(1),1,id);
@@ -200,5 +218,6 @@ if(process.argv.includes('--scale')){
   }
  assert.equal(context.hpContextDropped,0);
 }
+if(!scales)assert(!notes.some(r=>Object.hasOwn(r,'extra_bits')));
 if(process.argv.includes('--json'))process.stdout.write(JSON.stringify(notes));
 else console.log('PASS: '+callbacks.size+' research plans, HP/ES, EP, roles, unowned log and missing data');

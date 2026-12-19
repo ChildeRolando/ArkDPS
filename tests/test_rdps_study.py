@@ -19,8 +19,8 @@ _research.__path__ = [str(ROOT/'tools')]
 sys.modules[_research.__name__] = _research
 from _settlement_research.native_settlement_study import analyze
 from _settlement_research.rdps_calculation import MAX_BITS, MAX_EXTERNAL, Q, Unproved, multiply, shares, single_rate
-from _settlement_research.rdps_study import study
-from _settlement_research.settlement_roles import read_sealed, roles, summarize
+from _settlement_research.rdps_study import conditional_accounts, study
+from _settlement_research.settlement_roles import effect_requests, read_sealed, roles, summarize
 
 
 @pytest.fixture(scope='module')
@@ -47,6 +47,14 @@ def test_fixed_actor_partition_and_actual_cap(notes):
         assert [Fraction(*r['effective']) / Q for r in split] == actual
         assert sum(actual) * Q == row['hp_bits'] and sum(nominal) * Q == row['nominal_bits']
     assert rows[-1]['hp_bits'] == 12*Q and 'counterfactual' not in rows[-1]
+    subset = result['fixed_subset']
+    assert (subset['observed'], subset['replayed'], subset['external_gain_hits']) == (4, 3, 2)
+    accounts = {r['origin'][1]: r for r in subset['accounts']}
+    assert accounts[11]['initial_hp_bits'] == 57*Q
+    assert accounts[11]['given'] == [29*Q, 1]
+    assert [accounts[k]['conditional_hp'] for k in (11, 12, 13)] == [[28*Q, 1], [14*Q, 1], [15*Q, 1]]
+    with pytest.raises(ValueError, match='duplicate'):
+        conditional_accounts(rows+[rows[0]])
 
 
 def test_player_joins_do_not_use_amount_frame_name_type_or_delivery_order(notes):
@@ -131,6 +139,32 @@ def test_fail_closed_locally_preserves_other_hits(notes, fault):
     assert good['status'] == 'fixed_actions_only' and good['hp_bits'] == 17*Q
 
 
+def test_owned_copies_observe_an_inner_change_even_at_equal_outer_endpoints():
+    obs = json.loads(subprocess.check_output(
+        ['node', 'tests/native_settlement_study.js', '--scale', '--accumulator', '--json'], cwd=ROOT))
+    result = study(obs)['rows']
+    changed, clean = result[:2]
+    by_id = {row['id']: row for row in obs}
+    assert by_id[changed['request']]['extra_bits'] == ['0', '0']
+    assert by_id[changed['execution']]['extra_bits'] == ['0', '0']
+    assert by_id[changed['steps'][1]['receipt']]['extra_bits'] == [str(3*Q)]*2
+    assert changed['accumulator'] == 'nonzero' and changed['status'] == 'unverified_resource_path'
+    assert changed['hp_bits'] == 36*Q and 'counterfactual' not in changed
+    assert clean['accumulator'] == 'zero_at_observed_edges' and clean['counterfactual']
+
+
+def test_an_unreadable_edge_is_distinct_from_an_older_research_capture(notes):
+    sample = study(notes)['rows'][0]
+    next(r for r in notes if r['id'] == sample['execution'])['extra_bits'][0] = None
+    partial = study(notes)['rows'][0]
+    assert partial['accumulator'] == 'incomplete' and 'counterfactual' not in partial
+    for r in notes:
+        r.pop('extra_bits', None)
+    historical = study(notes)['rows'][0]
+    assert historical['accumulator'] == 'not_observed'
+    assert historical['counterfactual'] == sample['counterfactual']
+
+
 def test_malformed_tree_cannot_reassign_a_multiplier(notes):
     r = next(r for r in notes if r['role'] == 'scale')
     r['apply'] = None
@@ -156,9 +190,14 @@ def test_net_equal_with_intervening_call_keeps_observation_but_does_not_allocate
     assert result['rows'][1]['status'] == 'fixed_actions_only'
 
 
-def test_trigger_corroborated_actor_and_actual_modifier_are_distinct():
-    notes = json.loads(subprocess.check_output(
+@pytest.fixture(scope='module')
+def with_origins():
+    return json.loads(subprocess.check_output(
         ['node', 'tests/native_settlement_study.js', '--scale', '--origins', '--json'], cwd=ROOT))
+
+
+def test_trigger_corroborated_actor_and_actual_modifier_are_distinct(with_origins):
+    notes = deepcopy(with_origins)
     mechanism, added = study(notes)['rows'][-2:]
     trigger = ['ok', 11, 1, 0]
     assert mechanism['origin'] == ['mechanism', mechanism['episode']]
@@ -166,6 +205,9 @@ def test_trigger_corroborated_actor_and_actual_modifier_are_distinct():
     assert added['origin'] == added['actor'] == trigger and added['trigger'] is None
     assert [x['effective'] for x in mechanism['counterfactual']['allocations']] == [[8*Q, 1], [4*Q, 1]]
     assert [x['effective'] for x in added['counterfactual']['allocations']] == [[12*Q, 1]]
+    assigned = conditional_accounts([mechanism, added])['accounts']
+    assert [a['origin'] for a in assigned] == [['break_element', 1], trigger]
+    assert [a['conditional_hp'] for a in assigned] == [[8*Q, 1], [16*Q, 1]]
     award = next(r for r in notes if r['role'] == 'award')
     award['exit']['count'] = award['enter']['count']
     changed = study(notes)['rows'][-2]
@@ -175,6 +217,85 @@ def test_trigger_corroborated_actor_and_actual_modifier_are_distinct():
         extra[phase]['effect'].update(cached=77, source=['ok', 77, 1, 0])
     uncertain = study(notes)['rows'][-1]
     assert uncertain['actor'] is None and uncertain['hp_bits'] == 12*Q and 'counterfactual' not in uncertain
+
+
+@pytest.mark.parametrize('witness', ['registration', 'context', 'ability', 'projectile', 'caster'])
+def test_a_contradiction_cannot_convert_an_unknown_into_a_mechanism_or_actor(with_origins, witness):
+    notes = deepcopy(with_origins)
+    action = next(r for r in notes if r['role'] == 'action' and r['enter']['buff'] == 700
+                  and r['enter']['source'] == ['empty'])
+    extra = next(r for r in notes if r['role'] == 'action' and r['enter']['buff'] == 903)
+    if witness == 'registration':
+        next(r for r in notes if r['role'] == 'effect')['source_empty'] = False
+    for phase in ('enter', 'exit'):
+        if witness == 'context':
+            action[phase]['source'] = ['ok', 77, 1, 0]
+        elif witness == 'ability':
+            action[phase]['ability_empty'] = False
+        elif witness == 'projectile':
+            action[phase]['effect']['projectile'] = ['missing']
+        elif witness == 'caster':
+            extra[phase]['source'] = ['ok', 77, 1, 0]
+    main, added = study(notes)['rows'][-2:]
+    assert main['trigger'] == ['ok', 11, 1, 0]
+    blocked, valid = (added, main) if witness == 'caster' else (main, added)
+    assert blocked['origin'] is None and 'counterfactual' not in blocked
+    assert blocked['hp_bits'] == valid['hp_bits'] == 12*Q
+    assert valid['counterfactual']
+
+
+def test_mechanism_totals_follow_the_break_element_without_a_counter_or_multipliers(with_origins):
+    notes = deepcopy([r for r in with_origins if r['role'] not in ('scale', 'award')])
+    episode = next(r for r in notes if r['role'] == 'break')
+    for value in (1, 713, None):
+        episode['element'] = value
+        result = summarize(roles(notes, analyze(notes)))
+        group = result['by_break_element']
+        assert group == {str(value) if value else 'unknown': result['by_side_player_instance']['mechanism']}
+        assert sum(v['hp_bits'] for v in group.values()) == 12*Q
+        assert result['rows'][-2]['trigger'] is None
+        assert result['rows'][-1]['actor'] == ['ok', 11, 1, 0]
+
+
+def test_unknown_route_and_malformed_action_are_not_neutral_steps(notes):
+    first = min((r for r in notes if r['role'] == 'scale'), key=lambda r: r['id'])
+    assert first['apply']
+    first['mode']['valid_stacks'] = 1
+    assert study(notes)['rows'][0]['status'] == 'stateful_or_unknown_mode'
+    first['mode']['valid_stacks'] = 0
+    first['completed'] = False
+    first['exit']['values'][0] = first['enter']['values'][0]
+    assert study(notes)['rows'][0]['status'] == 'action_return'
+    next(r for r in notes if r['id'] == first['apply']).pop('attack')
+    assert study(notes)['rows'][0]['status'] == 'nested_or_changed_route'
+
+
+def test_request_source_survives_without_hp_execution_but_creates_no_payment():
+    obs = json.loads(subprocess.check_output(
+        ['node', 'tests/native_settlement_study.js', '--without-hp', '--json'], cwd=ROOT))
+    native = analyze(obs)
+    intent = {r['frame_id']: r for r in effect_requests(obs, native)}
+    for i in (900, 901):
+        assert intent[i]['issuer'] == ['ok', 12, 1, 0]
+        assert intent[i]['execute_count'] == intent[i]['log_count'] == 0
+    assert intent[902]['issuer'] is None and intent[902]['status'] == 'request_disagreement'
+    assert not {r['request'] for r in roles(obs, native)} & {r['request'] for r in intent.values()}
+    request = next(r for r in obs if r['id'] == intent[900]['request'])
+    request['same_refs'][1] = False
+    changed = {r['frame_id']: r for r in effect_requests(obs, analyze(obs))}
+    assert changed[900]['issuer'] is None and changed[901] == intent[901]
+
+
+def test_execution_and_log_disagreeing_on_a_source_cannot_pay_either(notes):
+    first = study(notes)['rows'][0]
+    log = next(r for r in notes if r['role'] == 'log' and r['parent'] == first['request'])
+    for end in ('enter', 'exit'):
+        log[end]['source'] = ['ok', 71, 1, 0]
+        log[end]['values'][8] = 71
+    row = study(notes)['rows'][0]
+    assert row['direct_state'] == 'conflict'
+    assert row['actor'] is row['origin'] is None and 'counterfactual' not in row
+    assert row['hp_bits'] == first['hp_bits']
 
 
 def test_factor_must_be_unique_and_reproducible():
@@ -252,6 +373,7 @@ def test_absent_multiplier_receipts_are_unknown_not_zero(notes):
     rows = [r for r in notes if r['role'] != 'scale']
     result = study(rows)
     assert result['outcomes'] == {'change_without_steps': 4}
+    assert result['fixed_subset'] == dict(observed=4, replayed=0, external_gain_hits=0, accounts=[])
     assert all('counterfactual' not in r for r in result['rows'])
     data = roles(rows, analyze(rows))
     with pytest.raises(ValueError, match='duplicate'):
