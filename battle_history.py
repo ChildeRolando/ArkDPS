@@ -21,7 +21,7 @@ from boss_catalog import valid_rank_catalog
 from event_probe import settlement_failure_samples
 from game_assets import row_unit
 from source_classification import classify_unmapped_source, DIAGNOSTIC_LABELS
-from stats_core import DAMAGE_TYPE_KEYS, LEDGER_ONLY_BASIS
+from stats_core import DAMAGE_TYPE_KEYS, DIRECT_SOURCE_POLICY, LEDGER_ONLY_BASIS
 
 
 POLICIES = {
@@ -46,10 +46,20 @@ LEGACY_POLICIES = {key: value for key, value in POLICIES.items()
 # settlement value as post-shield. Keep those files readable instead of
 # rejecting them; their stored values are still validated as before.
 _PREVIOUS_OVERKILL_POLICY = 'observed_settlement_value_minus_actual_hp_at_kill_after_shield'
+DIRECT_SOURCE_POLICIES = {**POLICIES, 'burst': DIRECT_SOURCE_POLICY}
 ACCEPTED_POLICIES = (
-    POLICIES, PRE_BY_TYPE_POLICIES, LEGACY_POLICIES,
+    POLICIES, DIRECT_SOURCE_POLICIES, PRE_BY_TYPE_POLICIES, LEGACY_POLICIES,
     {**POLICIES, 'overkill': _PREVIOUS_OVERKILL_POLICY},
     {**PRE_BY_TYPE_POLICIES, 'overkill': _PREVIOUS_OVERKILL_POLICY})
+
+
+def _policies_for(statistics):
+    # Old C8 summaries keep their historical policy and their original rows.
+    if isinstance(statistics, dict) and statistics.get('source_policy') == DIRECT_SOURCE_POLICY:
+        return dict(DIRECT_SOURCE_POLICIES)
+    return dict(POLICIES)
+
+
 _LOCK = RLock()
 VALIDATED_HISTORY_CACHE_LIMIT = 128
 VALIDATED_HISTORY_CACHE_BYTES = 64 * 1024 * 1024
@@ -210,6 +220,8 @@ def _validate_hp_evidence(lane, statistics):
 
 def _validate_statistics_hp_evidence(statistics):
     ledger_only = statistics.get('atomic_hp_settlement_version') == 8
+    if 'source_policy' in statistics:
+        _require(ledger_only and statistics['source_policy'] == DIRECT_SOURCE_POLICY, 'invalid ledger source policy')
     if 'resource_coverage' in statistics:
         # These are counts of commits, not hits. An unreconciled resource
         # interval can also have an allocation gap. Neither supplies money.
@@ -656,7 +668,7 @@ def _record_read_view(raw, *, authenticated=False):
         return raw
     view = dict(raw)
     if authenticated:
-        view['policies'] = dict(POLICIES)
+        view['policies'] = _policies_for(raw.get('statistics'))
     original = raw.get('statistics')
     if isinstance(original, dict):
         statistics = view['statistics'] = dict(original)
@@ -829,7 +841,7 @@ class BattleRecord:
                 raise HistoryError('invalid observed_at') from exc
         data.update(schema_version=1, recorded_at=datetime.now(timezone.utc).isoformat(),
                     observed_at=observed, duration=stats.get('game_time'),
-                    policies=deepcopy(POLICIES))
+                    policies=_policies_for(stats))
         # Older handoffs lack interval history; unknown must not imply full coverage.
         data.setdefault('snapshot_intervals', None)
         return cls.from_dict(data)
@@ -864,11 +876,13 @@ class BattleRecord:
             if data['observed_at'] is not None:
                 _date(data['observed_at'])
             policies = data['policies']
+            expected = _policies_for(data.get('statistics'))
             _require(isinstance(policies, dict)
-                     and set(policies) <= set(POLICIES)
-                     and all(POLICIES.get(key) == value for key, value in policies.items()),
+                     and set(policies) <= set(expected)
+                     and all(expected.get(key) == value for key, value in policies.items())
+                     and (expected == POLICIES or 'burst' in policies),
                      'unsupported statistics policies')
-            data['policies'] = deepcopy(POLICIES)
+            data['policies'] = expected
             _number(data['duration'], 'duration')
             metadata = data['metadata']
             _require(isinstance(metadata, dict), 'invalid metadata')

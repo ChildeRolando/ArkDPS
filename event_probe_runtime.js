@@ -964,8 +964,10 @@ function ledgerResourceTarget(scope){
 }
 // Classification belongs to the damage interpreter. An unrecognised
 // operation may still own resource writes, but cannot create a hit.
-function damageOriginalAllowed(scope,type){
- return [1,2,3,5].includes(type)&&(scope.source?own(scope.source):type===5&&explicitNullSource(scope.atomicSourceReference));
+function damageOriginalAllowed(scope,domain){
+ // A witnessed null identifies the direct source field, not a player. Apply
+ // the same HP operation and ownership checks as for a named original.
+ return settlementDamageOperation(domain)&&(scope.source?own(scope.source):explicitNullSource(scope.atomicSourceReference));
 }
 function captureSettlementAnchor(scope,type){
  const explicitNull=(scope.source===null)&&explicitNullSource(scope.atomicSourceReference);
@@ -974,7 +976,7 @@ function captureSettlementAnchor(scope,type){
  if(!enemyDamageReady||
     !explicitNull&&!instance&&(!scope.source||!own(scope.source))||
     scope.mod.add(0x60).readS32()!==0||settlementScopeQualification(scope,scope.when)==='outside')return;
- scope.settlementCandidate=damageOriginalAllowed(scope,type);
+ scope.settlementCandidate=damageOriginalAllowed(scope,scope.settlementDomainEntry);
  try{
   const source=scope.nativeModifierSource,target=scope.target;
   scope.settlementAnchor={source,explicitNull,sourceClass:explicitNull?null:source.readPointer(),
@@ -1028,7 +1030,7 @@ function registerLedgerHit(scope,when){
  if(!enemyDamageReady||!scope.tracksModifier)return;
  const domain=scope.settlementDomainEntry;
  if(!settlementDamageOperation(domain)&&!scope.settlementCandidate)return;
- if(!damageOriginalAllowed(scope,domain?.type)&&scope.settlementAnchor)return;
+ if(!damageOriginalAllowed(scope,domain)&&scope.settlementAnchor)return;
  const issue=reason=>markDamageSettlementUnknown(when??scope.when,reason,scope);
  try{
   const qualification=settlementScopeQualification(scope,when);
@@ -1047,14 +1049,13 @@ function registerLedgerHit(scope,when){
   }
   const {frame,tx}=pending,type=frame.damageType;
   if(frame.atomicHpEvent){fatal='ledger frame already has an original';return;}
-  const {identity,explicitNull}=scope.settlementAnchor??{};
+  const {identity}=scope.settlementAnchor??{};
   if(!identity||identity.target_instance!==frame.targetId||identity.target_uid!==String(frame.uid)||
      identity.target!==domain?.id||frame.source!==(scope.source??null)||
      frame.sourceCharacterUid!==(scope.sourceCharacterUid??null)||
      !stableSettlementAnchor(scope,when,false)){
    issue('ledger original identity changed');return;
   }
-  if(explicitNull)recordTriggeringElementalBar(scope,when);
   const proof={method:scope.name,settlement_wire_version:2,
    atomic_hp_pending:{version:1,root_frame_id:tx.frames.values().next().value.frameId,frame_id:frame.frameId}};
   const evidence={...identity,damage_type:type};
@@ -3181,37 +3182,6 @@ function markUnmatchedShield(thread,modifier,target,when){
   }
  }
 }
-function recordElementalBar(scope,when,amount){
- if(scope.elementalBarRecorded)return;
- const target=scope.elementalBarTarget;
- if(!target)return;
- const evidence={target_instance:target.pointer.toString()};
- if(target.uid&&damageTargetUid(target.pointer)===target.uid)evidence.target_uid=String(target.uid);
- const proof={method:scope.name,type:0,target:5},tokenHost=autoTokenHostEvidence(scope,when);
- if(tokenHost)proof.native_autochess_token_host=tokenHost;
- const characterForm=autoCharacterFormEvidence(scope,when);
- if(characterForm)proof.native_autochess_character_form=characterForm;
- if(scope.elementalBarBirthReturn)proof.native_enemy_bar_birth=scope.elementalBarBirthReturn;
- record(scope.source,'elemental_bar',amount,when,proof,evidence,scope.sourceCharacterUid);
- scope.elementalBarRecorded=true;
-}
-function recordTriggeringElementalBar(burst,when){
- const target=burst.target;
- if(!target||target.isNull())return;
- const uid=target.add(0x18).readU32();
- if(!uid)return;
- const candidates=(activeModifiers.get(burst.tid)||[]).filter(scope=>
-  scope.elementalBarTarget?.uid===uid&&scope.elementalBarTarget.pointer.equals(target)&&
-  sameMitigationTime(scope.when,when));
- if(candidates.length!==1)return;
- const bar=candidates[0];
- if(bar.mitigationModifierReused||captureInvocationRead(bar,()=>bar.mod.add(0x60).readS32())!==5||
-    captureInvocationRead(bar,()=>bar.mod.add(0x68).readS32())!==0||
-    !captureInvocationRead(bar,()=>bar.mod.add(0x10).readPointer()).equals(target)||captureInvocationRead(bar,()=>entityId(bar.mod.readPointer()))!==bar.source)return;
- // A full bar can invoke the HP settlement before its own ApplyModifier
- // returns. Publish the verified triggering bar first, once per invocation.
- recordElementalBar(bar,when,captureInvocationRead(bar,()=>fp(bar.mod.add(0x30))));
-}
 function markUnclockedShield(frame,ownerScope=damageSettlementScope){
  if(ownerScope!==damageSettlementScope)return;
  if(!Number.isFinite(frame)){
@@ -5010,18 +4980,6 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
       }
       if(!resourceTarget&&type!==4)
        atomicFrameEnter(this,this.hpBefore,this.tid,type);
-      if(settlementSource&&this.source&&this.target&&!this.target.isNull()&&this.mod.add(0x60).readS32()===5&&
-         type===0){
-       this.elementalBarTarget={pointer:this.target,uid:null};
-       try{
-        this.elementalBarTarget.uid=this.target.add(0x18).readU32();
-        const birth=enemyBirthProofs.get(this.elementalBarTarget.uid);
-        if(birth&&birth.target_instance===this.target.toString()&&birth.klass===this.target.readPointer().toString()
-           &&birth.target===entityId(this.target)&&this.callbackEpoch>birth.epoch_after_born&&sameNativeEventScope(birth,this.when))
-         this.elementalBarBirthReturn={version:1,sequence_after_born:birth.sequence_after_born,
-          epoch_after_born:birth.epoch_after_born,modifier_enter_epoch:this.callbackEpoch};
-       }catch(e){/* The normal bar record still has its target pointer. */}
-      }
      }
      traceModifierPhase(this,'enter');
      return;
@@ -5157,13 +5115,9 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
        if(this.tracksModifier)finalizeModifierSettlement(this,end);
       return;
      }
-     const amount=fp(this.mod.add(0x30));
-     if(owned&&type===0&&targetType===5){
-      try{recordElementalBar(this,end,amount);}catch(e){reportEventRecordFailure(e);}
-      return;
-     }
      if(!owned||targetType!==0)return;
      if(type!==4){unknownSources.add(this.source);engagementUnknownSources.add(this.source);return;}
+     const amount=fp(this.mod.add(0x30));
      const proof={method:this.name,type,target:targetType};
      if(probeAdapter.directHealingProof)proof.direct_healing=directHealingProof(this,amount);
      try{

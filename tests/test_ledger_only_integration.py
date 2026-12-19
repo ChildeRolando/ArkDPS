@@ -176,27 +176,37 @@ def test_unavailable_ledger_cannot_become_a_legacy_feed():
     assert 'atomic HP: legacy damage event in ledger stream' in result['reasons']
 
 
-def test_elemental_bar_precedes_its_sourceless_child_without_a_second_payout():
-    report = node("""
+def nested_after_ep(kind, *, direct=False):
+    return node("""
 const {harness}=require('./tests/event_probe_atomic_ledger_fixture');
 const h=harness({main:true,hitEvidence:true,shieldExecute:true}),{f,source,apply,spawn,writeHp}=h;
 const t=h.enemy('enemy_burst',501);
 f.write(t.add(0x40),100n<<32n);
 const bar=f.modifier(source,t,8,0,0);f.write(bar.add(0x60),5);
 const b=spawn(bar,t);
-const m=f.modifier(source,t,9,0,5);
-f.write(m,f.ptr(0));f.write(m.add(8),0);
+const m=f.modifier(source,t,9,0,KIND);
+if(!DIRECT){f.write(m,f.ptr(0));f.write(m.add(8),0);}
 const u=spawn(m,t);
 writeHp(t,91);
 apply.onLeave.call(u);apply.onLeave.call(b);
 const mark=f.mark(),batch=f.context.rpc.exports.readEvents(0,mark.sequence);
 console.log(JSON.stringify({mark,batch,events:batch.events}));
-""")
+""".replace("KIND", str(kind)).replace("DIRECT", str(direct).lower()))
+
+
+@pytest.mark.parametrize('kind,direct', [(1, False), (2, False), (3, False), (5, False), (5, True)])
+def test_nested_ep_preserves_the_debit_without_a_second_payout(kind, direct, tmp_path):
+    report = nested_after_ep(kind, direct=direct)
     events = report['events']
-    assert [e['kind'] for e in events] == ['elemental_bar', 'damage_settlement', 'atomic_hp_commit']
-    assert events[1]['source'] is None and events[1]['damage_type'] == 5
-    assert atomic_settlement_resolutions(events, 8, 8) == ({2: 9}, {})
-    # Use the actual certified owner of the bar in the ordinary-stage roster.
+    assert [e['kind'] for e in events] == ['damage_settlement', 'atomic_hp_commit']
+    assert events[0]['source'] == (ROOT_CID if direct else None) and events[0]['damage_type'] == kind
+    hp, components = atomic_settlement_resolutions(events, 8, 8)
+    assert hp == {1: 9}
+    if direct:
+        assert set(components) == {1} and components[1].terminal == 'alive' and components[1].nominal is None
+    else:
+        assert components == {}
+    # Only the direct-source positive control can be assigned to the actor.
     from test_event_probe_parity import CanonicalCollector, BoundedObserver
     from event_capture import LiveEventCapture
     from event_probe import NATIVE_PC_CONTRACT
@@ -214,10 +224,69 @@ console.log(JSON.stringify({mark,batch,events:batch.events}));
         event.pop('native_autochess_scope', None)
     observer.append(raw)
     result = capture.sample()
-    lane = result['rows'][ROOT_CID]['settled_damage']
-    assert lane['observed_hits'] == 1 and lane['known_hp_damage'] == 9
-    assert lane['nominal_hits'] == 0 and not lane['complete']
-    assert observer.acknowledged == 3
+    assert observer.acknowledged == 2
+    observer.records = deepcopy(raw)
+    assert capture.sample() == result and observer.acknowledged == 2
+    saved = terminal_history_roundtrip(report, tmp_path, capability=8)
+    for stats in (result, saved):
+        lane = stats['rows'][ROOT_CID]['settled_damage']
+        assert lane['nominal_hits'] == 0
+        gap = stats['settlement_unassigned']
+        if direct:
+            assert lane['observed_hits'] == 1 and lane['known_hp_damage'] == 9
+            assert not lane['complete']
+            assert gap['hits'] == gap['hp'] == 0
+        else:
+            assert gap['hits'] == gap['unscoped_hits'] == 1 and gap['hp'] == 9
+            assert stats['overkill_coverage_complete'] is False and stats['overkill_damage'] is None
+            assert lane['observed_hits'] == lane['known_hp_damage'] == 0
+            assert not stats['rows'][ROOT_CID]['burst_count'] and not stats['rows'][ROOT_CID]['burst_damage']
+            assert stats['source_policy'] == 'direct_source_only_without_element_bar'
+
+
+def test_unknown_damage_operation_keeps_resource_evidence_without_inventing_a_hit():
+    from atomic_hp import preflight_settlements
+    events = nested_after_ep(99)['events']
+    assert [event['kind'] for event in events] == ['atomic_hp_commit']
+    batch = preflight_settlements(events, 8, 8)
+    assert batch.hp == {} and batch.resources[1].hp_reconciled and batch.gaps[1].hp
+
+
+def test_old_bar_cannot_allocate_a_ledger_hit_even_in_the_same_tick():
+    from stats_core import Statistics
+    for uid in (101, 301):
+        stats = Statistics('same-tick', 0, event_coverage=True)
+        stats.damage_settlement_version = stats.atomic_hp_settlement_version = 8
+        stats.record_settlement_bar('501', 'enemy_burst', 'same', 'local', ROOT_CID, uid,
+                                    sequence=1, frame=30, game_time=1)
+        assert not stats.settlement_bars and not stats.settlement_bar_origins
+        for kind in (1, 2, 3, 5):
+            stats.record_damage_settlement(1, 'local', ROOT_CID, uid, None, 'enemy_burst', '501',
+                                           'same', 9, None, False, kind, None, None, None, hp_evidence=True)
+        assert not stats.settled and not stats.settled_boss and not stats.settlement_supplements
+        assert stats.settlement_unassigned == {'hits': 4, 'hp': 36, 'shield': 0}
+
+
+def test_multiplayer_empty_source_cannot_be_paid_to_every_player_or_borrow_a_bar():
+    report = nested_after_ep(2)
+    events = report['events']
+    identity = events[0]['native_autochess_scope']
+    members = [member(3, uid=301, cid=ROOT_CID), member(1, uid=999, cid=ROOT_CID)]
+
+    def native(when):
+        return dict(context(when, root=identity['scope_key'], phase=identity['phase'],
+                            native_round=identity['round'], members=members), collection_mode='all')
+
+    meter = MultiplayerBattleStatistics()
+    declared = quality(report, capability=8)
+    consume(meter, 0, native=native(0), quality=declared)
+    result = consume(meter, 1, events, native=native(1), quality=declared)
+    assert consume(meter, 1, events, native=native(1), quality=declared) == result
+    assert [v['reason'] for v in meter._unknown.values()] == ['direct_source_empty']
+    for p in meter._players.values():
+        assert not p.statistics.settled and not p.statistics.settlement_unassigned['hits']
+        assert p.stream.sequence == 2
+    assert not player(result, 3)['coverage_complete'] and not player(result, 1)['coverage_complete']
 
 
 def test_each_extra_hit_returns_to_its_original_actor_across_players_and_orders():

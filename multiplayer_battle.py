@@ -648,7 +648,7 @@ class MultiplayerBattleStatistics:
         # Unknown scope can hide an intervening bar. A later source-null hit
         # cannot inherit an older owner until the shared core confirms a new
         # current-scope bar for that exact target. No amount is calculated here.
-        if (event.get('kind') in ('elemental_bar', 'elemental_burst')
+        if self._atomic_hp_capability != 8 and (event.get('kind') in ('elemental_bar', 'elemental_burst')
                 or event.get('kind') == 'damage_settlement' and event.get('damage_type') == 5):
             target = self._scope_target(event)
             if target is None:
@@ -717,6 +717,8 @@ class MultiplayerBattleStatistics:
         if scope is not None:
             return scope, None, None, None
         source = event.get('source')
+        if self._atomic_hp_capability == 8 and source is None and event.get('kind') == 'damage_settlement':
+            return 'direct_source_empty', None, None, None
         if source is None and event.get('kind') == 'elemental_burst':
             # The native settled event owns the amount. Its legacy callback
             # can lack target_uid and must not invalidate other target bars.
@@ -831,6 +833,8 @@ class MultiplayerBattleStatistics:
         if self._native_mode:
             return self._native_identity(event)
         source = event.get('source')
+        if self._atomic_hp_capability == 8 and source is None and event.get('kind') == 'damage_settlement':
+            return 'direct_source_empty', None, None, None
         if (source is None and event.get('damage_type') == 5
                 and event.get('kind') in ('damage_settlement', 'elemental_burst')):
             # The core can recover a sourceless elemental settlement from a
@@ -1371,7 +1375,9 @@ class MultiplayerBattleStatistics:
                     else:
                         self._reasons.add('部署生命周期待归属前缀超限')
                         self._lifecycle_unknown_all = True
-                skip_scope = state in ('foreign_scope', 'event_scope_unverified',
+                # Preserve one global diagnostic and one world receipt. A missing
+                # player must not multiply a debit by the number of players.
+                skip_scope = state in ('direct_source_empty', 'foreign_scope', 'event_scope_unverified',
                                        'event_scope_mismatch', 'elemental_scope_unverified')
                 if state == 'foreign_scope':
                     self._scope_foreign_events += 1
@@ -1436,7 +1442,7 @@ class MultiplayerBattleStatistics:
                         state == 'owned' and not entry.is_token, hp_evidence, player_decision,
                         session=player.statistics.session,
                         settlement_identity=identity, replay_record=event, **payload)
-                if self._native_mode and state in ('owned', 'not_collected') and event['kind'] == 'elemental_bar':
+                if capability != 8 and self._native_mode and state in ('owned', 'not_collected') and event['kind'] == 'elemental_bar':
                     self._confirm_scope_bar(event, side, actor)
                 if elemental_before is not None:
                     resolved = any(sum(m.hits for m in p.statistics.settled.values()) > elemental_before[s][0]

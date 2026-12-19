@@ -21,6 +21,7 @@ from source_classification import classify_unmapped_source
 # 0=NONE, 4=HEAL and unknown values cannot be attributed to a damage segment.
 NATIVE_DAMAGE_TYPES = {1: 'physical', 2: 'arts', 3: 'true', 5: 'elemental'}
 LEDGER_ONLY_BASIS = 'atomic_hp_v8_ledger_only'
+DIRECT_SOURCE_POLICY = 'direct_source_only_without_element_bar'
 DAMAGE_TYPE_KEYS = ('physical', 'arts', 'elemental', 'true')
 DAMAGE_SCOPE_MISMATCH = '伤害事件与原生累计的统计范围不一致'
 PRE_OBSERVER_DAMAGE = '观察者就绪前已有伤害'
@@ -298,7 +299,7 @@ class Statistics:
                                                      or damage_type not in NATIVE_DAMAGE_TYPES))):
             self.enemy_damage_incomplete = True
             return
-        if owner is None and source is None and damage_type == 5:
+        if not self._ledger_only and owner is None and source is None and damage_type == 5:
             owner = self.last_elemental.get(instance)
         if owner is None:
             if classify_unmapped_source(source) is None:
@@ -379,6 +380,9 @@ class Statistics:
                 self.discard_settlement_bar(uid)
 
     def record_settlement_bar(self, target_uid, target, instance, state, owner, actor, *, sequence=None, frame=None, game_time=None, birth=None):
+        # Compatibility input only. An EP change carries no HP execution ID.
+        if self._ledger_only:
+            return
         if (not self._enemy_identity(target if target is not None else 'elemental_bar', target_uid)
                 or not isinstance(instance, str) or not instance):
             if isinstance(instance, str) and instance:
@@ -557,7 +561,14 @@ class Statistics:
         if previous and previous['eid'] != target:
             valid_target = False
         element = type(kind) is int and kind == 5
-        if source is None and element and valid_target:
+        ledger_only = self._ledger_only
+        if ledger_only and source is None:
+            if state == 'foreign':
+                return
+            # Even a caller-provided roster match has no authority to turn
+            # an empty source into a player, skill or boss payment.
+            state, owner, actor = 'unknown', None, None
+        elif source is None and element and valid_target:
             bar = self.discard_settlement_bar(target_uid)
             if bar and bar[0] in (None, target) and bar[1] == instance:
                 _, _, state, owner, actor = bar
@@ -566,7 +577,6 @@ class Statistics:
         if source is not None and classify_unmapped_source(source) is not None:
             return
         kind_name = NATIVE_DAMAGE_TYPES.get(kind) if type(kind) is int else None
-        ledger_only = self._ledger_only
         shield_total = None
         if ledger_only:
             # The raw amount is a transport placeholder unless this very hit
@@ -609,7 +619,7 @@ class Statistics:
             # All identity, HP and elemental-witness validation above is shared.
             if not ledger_only and not complete:
                 self.observe_enemy_damage(complete=False)
-            if source is not None and element:
+            if not ledger_only and source is not None and element:
                 self.discard_settlement_bar(target_uid)
             return
         independent_pair = damage_components is not None and damage_components.mitigation is not None
@@ -652,7 +662,7 @@ class Statistics:
                       hp_evidence=hp_evidence, independent_effective=independent_effective, ledger_shield_total=shield_total)
         elif boss is None:
             self.settlement_boss_missing[owner] = self.settlement_boss_missing.get(owner, 0) + 1
-        if source is not None and element:
+        if not ledger_only and source is not None and element:
             self.discard_settlement_bar(target_uid)
 
     def _settlement_skill(self, owner, actor):
@@ -2246,6 +2256,7 @@ class Statistics:
             if self._ledger_only:
                 result['atomic_hp_settlement_version'] = 8
                 result['hp_settlement_basis'] = LEDGER_ONLY_BASIS
+                result['source_policy'] = DIRECT_SOURCE_POLICY
                 # Older C8 archives are compared literally at replay. Only
                 # publish this optional summary after seeing the new evidence.
                 if self.resource_identity_observed:
