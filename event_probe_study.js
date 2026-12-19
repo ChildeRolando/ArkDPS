@@ -12,7 +12,8 @@ const arkNativeStudy=(()=>{
   'NoSourceDamage.Execute':['action',3,4,9],
   'NoSourceDamageNew.Execute':['action',3,4,9],
   'FixedValueDamage.Execute':['action',3,4,9],
-  'Buff.AddDerivedBuff':['derive',1,2,3]
+  'Buff.AddDerivedBuff':['derive',1,2,3],
+  'DamageScale.Execute':['scale',3,4,13]
  };
  const types=new Map(),stacks=new Map(),methods=[];
  const paths={
@@ -22,6 +23,7 @@ const arkNativeStudy=(()=>{
   Snapshot:'Torappu.Battle.Context.Snapshot',CharAdvancedStats:'Torappu.Battle.BattleLogger.BattleStats.CharAdvancedStats',
   BattleStats:'Torappu.Battle.BattleLogger.BattleStats',
   Projectile:'Torappu.Battle.Projectile',
+  DamageScale:'Torappu.Battle.Action.Nodes.DamageScale',
   FixedValueDamage:'Torappu.Battle.Action.Nodes.FixedValueDamage'
  };
  let serial=0;
@@ -40,7 +42,9 @@ const arkNativeStudy=(()=>{
  function prepare(found){
   if(!probeAdapter.diagnosticObserverAvailable())throw Error('native study requires diagnostic copies');
   for(const n of Object.keys(paths))if(!types.has(n))throw Error('missing study class '+n);
-  expectFields(found.Modifier,{'<elementType>k__BackingField':0x88,'<deltaType>k__BackingField':0x74,sharedFlagMask:0x4c});
+  expectFields(found.Modifier,{'<elementType>k__BackingField':0x88,'<deltaType>k__BackingField':0x74,sharedFlagMask:0x4c,
+    m_value:64,'<applyWay>k__BackingField':124,'<attackType>k__BackingField':132});
+  expectFields(types.get('DamageScale'),{_isOneMinus:48,_isStackable:49,_isValidStackCnt:50,_cachedDeltaValueToBBKey:56});
   expectFields(found.BObject,{'<instanceUid>k__BackingField':0x18,'<side>k__BackingField':0x1c,'<playerSide>k__BackingField':0x20});
   expectFields(found.Entity,{m_es:0x48});
   expectFields(found.Buff,{m_container:16,m_source:24,m_ability:40,m_sourceProjectile:56,m_derivedBuffs:0x270,
@@ -133,6 +137,15 @@ const arkNativeStudy=(()=>{
    }else if(role==='action'){
     field('snapshot',3,[],0,32);
     actor('from',3,[0]);actor('to',3,[8]);buff('active',3,[16],true);
+   }else if(role==='scale'){
+    // The snapshot is an unboxed value. Its embedded modifier is a copy,
+    // not the Apply argument. Only the diagnostic stream receives these.
+    field('scale',3,[],0,32+124);
+    buff('active',3,[16],false);
+    if(phase==='entry'){
+     field('scaleMode',0,[],48,16);
+     field('scaleCache',0,[56],0,0,{kind:'utf16',expected_class:meta.string_class,max_units:128});
+    }
    }else if(role==='derive'){
     buff('parent',0,[],true);buff('child',1,[0],false);
     field('ref',1,[],0,12);field('derived',0,[],0x270,8);
@@ -192,13 +205,38 @@ const arkNativeStudy=(()=>{
   }
   return out;
  }
- function modifier(p,role){
-  return read(role==='apply'?'intent':'modifier',()=>{
-   const v=view(p,124),i=x=>v.getInt32(x,true),u=x=>v.getUint32(x,true);
-   return {ids:[0,16,32].map(k=>pointer(v,k)),
+ function modifierValues(v){
+   const i=x=>v.getInt32(x,true),u=x=>v.getUint32(x,true);
+   return {ids:[0,16,32].map(k=>pointer(v,k)),way:i(108),attack:i(116),
     values:[v.getBigInt64(48,true).toString(),v.getBigInt64(72,true).toString(),
      i(96),i(100),i(104),i(120),u(60),i(112),u(8),u(24),u(40)]};
-  });
+ }
+ function modifier(p,role){
+  return read(role==='apply'?'intent':'modifier',()=>modifierValues(view(p,124)));
+ }
+ function scaleSample(node,args){
+  const r=node.r;
+  if(args){
+   node.snapshot=args[3];
+   r.source_type=args[2].toInt32();
+   r.mode=read('scaleMode',()=>{
+    const mode=view(node.receiver.add(48),16),key=pointer(mode,8);
+    const cache=key.isNull()?'':read('scaleCache',()=>str(key));
+    return {one_minus:mode.getUint8(0),stackable:mode.getUint8(1),valid_stacks:mode.getUint8(2),
+     writes_delta:typeof cache==='string'?cache.length>0:null};
+   });
+  }
+  const v=read('scale',()=>view(node.snapshot,156));
+  if(!v)return null;
+  const m=modifierValues(new DataView(v.buffer,v.byteOffset+32,124));
+  const active=pointer(v,16);
+  if(args){
+   node.ids=m.ids;node.active=active;
+  }else{
+   r.same_refs=m.ids.map((p,i)=>!!node.ids&&p.equals(node.ids[i]));
+   r.same_effect=!!node.active&&active.equals(node.active)&&!active.isNull();
+  }
+  return {values:m.values,way:m.way,attack:m.attack,effect:evidence('active',active)};
  }
  function counter(logger,key,element){
   if(!key||element<1||element>16)return null;
@@ -223,6 +261,7 @@ const arkNativeStudy=(()=>{
  }
  function sample(node,args,result){
   const r=node.r,role=r.role,entry=args!==null,p=node.receiver;
+  if(role==='scale')return scaleSample(node,args);
   if(role==='apply'||role==='execute'||role==='log'){
    const m=modifier(node.mod,role);
    if(!m)return null;
@@ -231,7 +270,8 @@ const arkNativeStudy=(()=>{
    if(m.values[2]!==0&&m.values[2]!==5)return null;
    const [s,t,o]=m.ids;
    if(role==='apply'){
-    if(entry)r.receiver=p.equals(t);
+    if(entry){r.receiver=p.equals(t);r.way=m.way;r.attack=m.attack;}
+    else r.route_stable=m.way===r.way&&m.attack===r.attack;
     return m.values;
    }
    const a={values:m.values,source:actor('source',s,m.values[8]),
@@ -309,14 +349,14 @@ const arkNativeStudy=(()=>{
   const r={kind:'native_settlement_study',version:1,id:++serial,role,thread,parent:parent?.r.id??null};
   const node=scope.nativeStudy={r,receiver:args[0]};
   stack.push(node);
-  if(role==='action')r.method=name;
-  if(role==='execute'||role==='log'||role==='apply'){
-   node.mod=args[1];
+  if(role==='action'||role==='scale')r.method=name;
+  if(role==='execute'||role==='log'||role==='apply'||role==='scale'){
+   if(role!=='scale')node.mod=args[1];
    if(role!=='apply'){
     let a=null;
     for(let i=stack.length-2;i>=0;i--)if(stack[i].r.role==='apply'){a=stack[i];break;}
     r.apply=a?.r.id??null;
-    r.same_request=!!a?.mod&&a.mod.equals(node.mod);
+    if(role!=='scale')r.same_request=!!a?.mod&&a.mod.equals(node.mod);
     node.applyIds=a?.ids;
    }
   }
@@ -331,7 +371,7 @@ const arkNativeStudy=(()=>{
   r.end=++serial;
   r.exit=sample(node,null,result);
   if(node.request&&![0,5].includes(node.request[2])&&!r.exit&&!node.child)return;
-  if(r.role==='apply'||r.role==='execute'){
+  if(r.role==='apply'||r.role==='execute'||r.role==='scale'){
    const value=result.toInt32()&255;
    r.completed=value<=1?value:null;
    if(r.role==='apply'){

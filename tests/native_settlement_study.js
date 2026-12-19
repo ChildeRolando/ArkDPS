@@ -46,11 +46,11 @@ const api=vm.runInContext(moduleCode+'\n'+planCode.slice(planCode.indexOf('funct
 const type=(name,ns='Torappu.Battle',owner=null)=>({name,ns,owner,isNull:()=>false});
 const Entity=type('Entity'),statsType=type('BattleStats','',type('BattleLogger'));
 for(const t of [type('BattleLogger'),type('Projectile'),type('EPController','',Entity),type('Snapshot','',type('Context')),statsType,
-    type('CharAdvancedStats','',statsType),...['NoSourceDamage','NoSourceDamageNew','FixedValueDamage'].map(x=>type(x,'',type('Nodes','Torappu.Battle.Action')))])
+    type('CharAdvancedStats','',statsType),...['NoSourceDamage','NoSourceDamageNew','FixedValueDamage','DamageScale'].map(x=>type(x,'',type('Nodes','Torappu.Battle.Action')))])
  api.consider(t,t.name);
 api.prepare({Entity,Modifier:type('Modifier'),BObject:type('BObject'),Buff:type('Buff'),
  BuffContainer:type('BuffContainer'),Ability:type('Ability')});api.install();
-assert.equal(callbacks.size,10);
+assert.equal(callbacks.size,11);
 function run(name,args,body,ret=ptr(1),threadId=1,frameId=null){
  const scope={threadId,when:{frame:382},atomicFrameId:frameId};
  const cfg=callbacks.get(name);
@@ -76,6 +76,7 @@ function log(m,delta){
  });
 }
 const ctrl=make().link(24,target),effect=make().put(0x218,700),shot=make().link(0,A).link(8,target).link(16,effect);
+if(process.argv.includes('--origins'))target.put(28,2);
 const holder=make().link(16,target);
 effect.link(16,holder).link(0x208,text('root'));
 const ep=request(A,40,5,0),hp=request(nil,65,0,5,B);
@@ -146,5 +147,52 @@ if(process.argv.includes('--chain')){
  assert.equal(notes.filter(r=>r.role==='derive').length,2);
  assert.equal(notes.at(-1).enter.effect.ability.owner[1],13);
 }
+if(process.argv.includes('--scale')){
+ target.put(28,2);
+ const mode=make(),buff=(id,caster)=>make().link(16,holder).link(24,caster).put(32,caster.add(24).readU32())
+   .link(0x208,text('same')).put(0x218,id);
+ const self=buff(501,A),other=buff(502,B),third=buff(503,C);
+ function scale(m,e,next){
+  const s=make().link(0,A).link(8,target).link(16,e);
+  bytes.copy(bytes,s.n+32,m.n,m.n+124);
+  run('DamageScale.Execute',[mode,nil,ptr(2),s],()=>s.fixed(32+48,next));
+  m.fixed(48,next);
+ }
+ function hit(id,opening,changes){
+  target.fixed(64,opening).fixed(72,0);
+  const m=request(A,8,0,23).put(116,7);
+  run('apply',[target,m],()=>{
+   for(const [e,next] of changes)scale(m,e,next);
+   const loss=Math.min(opening,Number(bytes.readBigInt64LE(m.n+48)>>32n));
+   execute(m,opening-loss,0,-loss);log(m,loss);
+  },ptr(1),1,id);
+ }
+ hit(701,80,[[self,12],[other,18],[third,36]]);
+ hit(702,17,[[self,12],[other,18]]);
+ hit(703,4,[[other,12]]);
+ const last=notes.find(r=>r.role==='scale');
+ assert.deepEqual(Array.from(last.same_apply_refs),[true,true,true]);
+ assert.equal(last.enter.effect.source[1],11);
+ assert.equal(last.exit.values[0],String(12n<<32n));
+ assert.equal(last.exit.attack,7);
+ assert.equal(last.mode.writes_delta,false);
+ masked.add('study.scale');hit(704,16,[[other,12]]);masked.clear();
+ scale(request(A,8),third,12);
+ assert.equal(notes.at(-1).apply,null);
+  if(process.argv.includes('--origins')){
+   // Same amplifier, different original sources. Counting a break does not
+   // turn the amplifier's rate into an intrinsic rate of the mechanism.
+   function delayed(active,origin,id){
+    const snap=make().link(8,target).link(16,active),m=request(nil,8,0,23,origin);
+    target.fixed(64,20);
+    run('NoSourceDamage.Execute',[nil,nil,nil,snap],()=>run('apply',[target,m],()=>{
+     scale(m,self,12);execute(m,8,0,-12);log(m,12);
+    },ptr(1),1,id));
+   }
+   delayed(effect,nil,705);
+   delayed(buff(903,A),A,706);
+  }
+ assert.equal(context.hpContextDropped,0);
+}
 if(process.argv.includes('--json'))process.stdout.write(JSON.stringify(notes));
-else console.log('PASS: ten research plans, HP/ES, EP, roles, unowned log and missing data');
+else console.log('PASS: eleven research plans, HP/ES, EP, roles, unowned log and missing data');

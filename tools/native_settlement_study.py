@@ -8,7 +8,7 @@ from pathlib import Path
 import struct
 
 Q = 1 << 32
-ROLES = {'apply', 'execute', 'log', 'break', 'award', 'create', 'effect', 'action', 'derive'}
+ROLES = {'apply', 'execute', 'log', 'break', 'award', 'create', 'effect', 'action', 'derive', 'scale'}
 
 
 def require(ok, reason):
