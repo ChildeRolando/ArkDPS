@@ -76,10 +76,24 @@ def shares(base, steps, owner, cap, nominal, paid):
     count = 1 << n
     if scenario(count-1) != (nominal, paid):
         raise Unproved('full_replay_mismatch')
-    values = [scenario(mask) for mask in range(count)]
+    return distribute(owner, slots, [scenario(mask) for mask in range(count)])
+
+
+def distribute(owner, slots, values):
+    """Exact average marginal contributions for already replayed coalitions.
+
+    Bit i toggles every contribution of one provider. Entry zero keeps the
+    recipient and their own actions. The last entry is the full scenario.
+    """
+    n = len(slots)
+    if (owner in slots or set(slots.values()) != set(range(n))
+            or n > MAX_EXTERNAL or len(values) != 1 << n or not values[0]
+            or any(len(row) != len(values[0]) for row in values)):
+        raise Unproved('invalid_coalitions')
+    count = len(values)
     weights = [Fraction(1, n*comb(n-1, k)) for k in range(n)]
 
-    def distribute(index):
+    def column(index):
         allocation = {owner: Fraction(values[0][index])}
         for actor, bit in slots.items():
             flag = 1 << bit
@@ -89,4 +103,4 @@ def shares(base, steps, owner, cap, nominal, paid):
             raise Unproved('distribution_mismatch')
         return allocation
 
-    return distribute(0), distribute(1)
+    return tuple(column(i) for i in range(len(values[0])))
