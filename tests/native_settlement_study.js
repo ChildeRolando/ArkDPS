@@ -45,11 +45,12 @@ const planCode=fs.readFileSync(path.join(root,'event_probe_native_pc.js'),'utf8'
 const api=vm.runInContext(moduleCode+'\n'+planCode.slice(planCode.indexOf('function nativeCapturePlan('))+'\narkNativeStudy',context);
 const type=(name,ns='Torappu.Battle',owner=null)=>({name,ns,owner,isNull:()=>false});
 const Entity=type('Entity'),statsType=type('BattleStats','',type('BattleLogger'));
-for(const t of [type('BattleLogger'),type('EPController','',Entity),type('Snapshot','',type('Context')),statsType,
-    type('CharAdvancedStats','',statsType),...['NoSourceDamage','NoSourceDamageNew'].map(x=>type(x,'',type('Nodes','Torappu.Battle.Action')))])
+for(const t of [type('BattleLogger'),type('Projectile'),type('EPController','',Entity),type('Snapshot','',type('Context')),statsType,
+    type('CharAdvancedStats','',statsType),...['NoSourceDamage','NoSourceDamageNew','FixedValueDamage'].map(x=>type(x,'',type('Nodes','Torappu.Battle.Action')))])
  api.consider(t,t.name);
-api.prepare({Entity,Modifier:type('Modifier'),BObject:type('BObject')});api.install();
-assert.equal(callbacks.size,8);
+api.prepare({Entity,Modifier:type('Modifier'),BObject:type('BObject'),Buff:type('Buff'),
+ BuffContainer:type('BuffContainer'),Ability:type('Ability')});api.install();
+assert.equal(callbacks.size,10);
 function run(name,args,body,ret=ptr(1),threadId=1,frameId=null){
  const scope={threadId,when:{frame:382},atomicFrameId:frameId};
  const cfg=callbacks.get(name);
@@ -75,6 +76,8 @@ function log(m,delta){
  });
 }
 const ctrl=make().link(24,target),effect=make().put(0x218,700),shot=make().link(0,A).link(8,target).link(16,effect);
+const holder=make().link(16,target);
+effect.link(16,holder).link(0x208,text('root'));
 const ep=request(A,40,5,0),hp=request(nil,65,0,5,B);
 run('apply',[target,ep],()=>{
  run('Entity.DoApplyModifier',[target,ep],()=>{
@@ -115,5 +118,33 @@ assert.equal(logs[0].enter.original[1],12);
 assert.equal(logs[2].enter.source[0],'conflict');
 assert.equal(logs[3].enter.original[0],'missing');
 assert.equal(logs[4].apply,null);
+if(process.argv.includes('--chain')){
+ // An independent holder, caster, ability owner, triggerer and original source.
+ const skill=make().link(80,C).put(88,13).put(128,301);
+ const attach=(parent,id,source,tag)=>{
+  const child=make().link(16,holder).link(24,source).put(32,source.add(24).readU32())
+   .link(40,skill).put(48,13).link(0x208,text(tag)).put(0x218,id);
+  const ref=make().link(0,child).put(8,id),list=make().put(24,1).put(28,1);
+  run('Buff.AddDerivedBuff',[parent,ref],()=>parent.link(0x270,list));
+  return child;
+ };
+ const level=attach(effect,767,nil,'middle'),leaf=attach(level,825,B,'pulse');
+ const shotBody=actor(85).link(256,B).put(264,12);
+ leaf.link(56,shotBody).put(64,85);
+ const extra=make().link(16,holder).link(24,A).put(32,11).link(0x208,text('independent')).put(0x218,930);
+ function tick(buff,method,original,frameId,left){
+  const snapshot=make().link(8,target).link(16,buff).link(24,skill);
+  const m=request(nil,5,0,5,original);
+  run(method+'.Execute',[nil,nil,nil,snapshot],()=>run('apply',[target,m],()=>{
+   execute(m,left,0,-5);log(m,0);
+  },ptr(1),1,frameId));
+ }
+ tick(leaf,'NoSourceDamage',B,110,45);
+ tick(extra,'FixedValueDamage',nil,111,40);
+ tick(leaf,'NoSourceDamage',B,112,35);
+ assert.equal(context.hpContextDropped,0);
+ assert.equal(notes.filter(r=>r.role==='derive').length,2);
+ assert.equal(notes.at(-1).enter.effect.ability.owner[1],13);
+}
 if(process.argv.includes('--json'))process.stdout.write(JSON.stringify(notes));
-else console.log('PASS: eight research plans, HP/ES, EP, roles, unowned log and missing data');
+else console.log('PASS: ten research plans, HP/ES, EP, roles, unowned log and missing data');

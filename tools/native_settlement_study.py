@@ -8,7 +8,7 @@ from pathlib import Path
 import struct
 
 Q = 1 << 32
-ROLES = {'apply', 'execute', 'log', 'break', 'award', 'create', 'effect', 'action'}
+ROLES = {'apply', 'execute', 'log', 'break', 'award', 'create', 'effect', 'action', 'derive'}
 
 
 def require(ok, reason):
@@ -238,6 +238,123 @@ def observed_contributors(calls, episodes):
         b['trigger_apply_source_uid'] = calls[b['ep_apply']]['source_uid']
 
 
+def effect_id(x):
+    """An instance alone cannot bridge a changed key or holder."""
+    if not x or not integer(x.get('uid')) or not x.get('key'):
+        return None
+    holder = identity([x.get('owner', ['missing'])])
+    return (x['uid'], x['key'], tuple(holder)) if current(holder) else None
+
+
+def registration(r):
+    """Keep attempted links separate from a completed one-item list append."""
+    a, b = r.get('enter'), r.get('exit')
+    if not a or not b or r.get('same_list') is not True:
+        return False
+    parent, child = (effect_id(a.get(k)) for k in ('parent_buff', 'child_buff'))
+    if not parent or not child or parent[0] == child[0]:
+        return False
+    if (parent != effect_id(b.get('parent_buff')) or child != effect_id(b.get('child_buff'))
+            or a.get('cached') != child[0] or b.get('cached') != child[0]):
+        return False
+    start, end = a.get('length'), b.get('length')
+    return bool(start and len(start) == 2 and all(type(v) is int and v >= 0 for v in start)
+                and end == [start[0]+1, start[1]+1])
+
+
+def effect_chains(ordered, calls, seen, episodes):
+    """Project actual actions without a break/award gate or any damage-based join.
+
+    A derived edge means the two instances were registered together. It is
+    neither a permanent lifetime guarantee nor permission to inherit a caster.
+    """
+    roots, links, direct = defaultdict(list), defaultdict(list), defaultdict(list)
+    for ep in episodes:
+        for e in ep['effects']:
+            roots[e['buff']].append((seen[e['id']], ep))
+    for r in ordered:
+        if r['role'] == 'derive':
+            # Both endpoints of a conflicting receipt prevent a clean join.
+            for uid in {v.get('uid') for x in (r['enter'], r['exit']) if x
+                        for v in [x.get('child_buff')] if v and integer(v.get('uid'))}:
+                links[uid].append(r)
+        elif r['role'] == 'apply' and calls[r['id']]['domain'] == 0:
+            direct[r['parent']].append(calls[r['id']])
+
+    def walk(action, leaf, row):
+        visited = set()
+        while True:
+            child = effect_id(leaf)
+            if not child:
+                return 'incomplete_instance'
+            uid = child[0]
+            if uid in visited:
+                return 'cycle'
+            visited.add(uid)
+            row['path'].append(leaf)
+            # A link registered after a synchronous trigger is not a
+            # pre-existing link, even if the new child has the expected UID.
+            edges = [v for v in links[uid] if v['id'] < action['id']]
+            anchors = [(v, ep) for v, ep in roots[uid] if v['id'] < action['id']]
+            if len(edges) + len(anchors) > 1:
+                return 'ambiguous'
+            if anchors:
+                root, ep = anchors[0]
+                if (tuple(root['enter']) != child[2] or root['thread'] != action['thread']
+                        or root.get('key') != child[1]):
+                    return 'root_conflict'
+                if row['target'] != root['enter']:
+                    return 'different_recipient'
+                row['break_id'] = ep['id']
+                return 'break_instance'
+            if not edges:
+                return 'no_parent_observed'
+            edge, = edges
+            if (edge['end'] >= action['id'] or edge['thread'] != action['thread']
+                    or not registration(edge) or effect_id(edge['exit']['child_buff']) != child):
+                return 'unverified_link'
+            row['links'].append(edge['id'])
+            registered = [edge[k]['child_buff'].get('source', ['missing']) for k in ('enter','exit')]
+            row['source_checks'].append(dict(at_link=registered, consistency=identity(
+                    registered + [leaf.get('source', ['missing'])])[0]))
+            leaf = edge['exit']['parent_buff']
+
+    result = []
+    for r in ordered:
+        if r['role'] != 'action':
+            continue
+        a, b = r['enter'] or {}, r['exit'] or {}
+        target = identity([v.get('target', ['missing']) for v in (a, b)])
+        source = identity([v.get('source', ['missing']) for v in (a, b)])
+        row = dict(id=r['id'], method=r.get('method'), target=target, snapshot_source=source,
+                   snapshot_ability_empty=[v.get('ability_empty') for v in (a, b)],
+                   buff=a.get('buff') if a.get('buff') == b.get('buff') else None,
+                   path=[], links=[], source_checks=[], break_id=None, executions=[])
+        before, after = a.get('effect'), b.get('effect')
+        if (integer(row['buff']) and effect_id(before) and effect_id(before)==effect_id(after)
+                and row['buff']==before['uid']):
+            leaf = dict(before)
+            leaf['source'] = identity([v.get('source',['missing']) for v in (before,after)])
+            if before != after:
+                row['changed_effect'] = after
+            row['lineage'] = walk(r, leaf, row)
+        else:
+            row['lineage'] = ('not_observed' if not before and not after else
+                              'incomplete_instance' if not effect_id(before) or not effect_id(after)
+                              else 'instance_changed')
+        for call in direct[r['id']]:
+            actual = identity([s.get('target', ['missing']) for s in call['stages']])
+            bound = (call['target_bound'] and bool(current(target)) and actual == target
+                     and call['completed'] == 1 and call['execution_bits'] is not None)
+            executions = [v for v in call['stages'] if v['role']=='execute']
+            row['executions'].append(dict(id=call['id'], bound=bound,
+                 net_matches=executions[0].get('net_matches') if len(executions)==1 else None,
+                 source=[call['source_state'],call['source_uid']],
+                 original=[call['original_state'],call['original_uid']]))
+        result.append(row)
+    return result
+
+
 def analyze(notes):
     seen, chain = ancestry(notes)
     ordered = sorted(notes, key=lambda r: r['id'])
@@ -279,8 +396,8 @@ def analyze(notes):
             if c['role'] != 'effect':
                 continue
             creation = seen.get(chain[c['id']].get('create'))
-            if (creation and chain[creation['id']].get('break')==n and t
-                    and current(identity([creation['enter'],creation['exit'],c['enter'],c['exit']]))==t
+            if (creation and c['parent']==creation['id'] and chain[creation['id']].get('break')==n and t
+                    and current(identity([r['enter'],r['exit'],creation['enter'],creation['exit'],c['enter'],c['exit']]))==t
                     and integer(c.get('buff')) and used_effects[c['buff']]==1):
                 effects.add(c['buff'])
                 episode['effects'].append(dict(id=c['id'],buff=c['buff'],
@@ -290,7 +407,7 @@ def analyze(notes):
             if c['role']!='action':
                 continue
             a,b=c['enter'],c['exit']
-            if not (a and b and t and current(identity([a['target'],b['target']]))==t):
+            if not (a and b and t and current(identity([r['enter'],r['exit'],a['target'],b['target']]))==t):
                 continue
             # Containment and instance equality are distinct observations.
             # An inner action may run before the outer creation even returns.
@@ -301,7 +418,8 @@ def analyze(notes):
             outer = next((x for x in episode['effects'] if x['id']==creator), None)
             episode['action_scopes'].append(dict(observed, enclosing_effect=creator,
                 same_effect=outer['buff']==buff if outer and buff else None))
-            if buff in effects and (creator is None or outer and outer['buff']==buff):
+            if buff in effects and (outer and outer['buff']==buff or creator is None and any(
+                    e['buff']==buff and seen[e['id']]['end'] < c['id'] for e in episode['effects'])):
                 actions.add(c['id'])
                 episode['actions'].append(observed)
         for c in candidates:
@@ -311,7 +429,8 @@ def analyze(notes):
                 # Require the action's own direct observed Apply, not a
                 # descendant's strike. This proves containment, never credit.
                 direct = (action in scopes and c['parent']==action and call['target_bound']
-                          and t==call['target_uid'])
+                          and t==call['target_uid'] and r['enter']==identity([
+                              s.get('target',['missing']) for s in call['stages']]))
                 episode['nested_hp'].append(dict(id=c['id'], action_scope=action if direct else None,
                     observed_action=action if direct and action in actions else None))
         episodes.append(episode)
@@ -319,6 +438,7 @@ def analyze(notes):
     result=list(calls.values())
     roles=Counter(r['role'] for r in notes)
     return dict(version=1, roles=roles, calls=result, episodes=episodes, detached_stages=unbound,
+                effect_actions=effect_chains(ordered, calls, seen, episodes),
                 detached_awards=[award(r) for r in ordered if r['role']=='award' and 'break' not in chain[r['id']]],
                 counts=dict(hp=sum(r['domain']==0 for r in result),
                             ep=sum(r['domain']==5 for r in result),

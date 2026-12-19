@@ -10,7 +10,9 @@ const arkNativeStudy=(()=>{
   'EPController._CreateBrokenBuff':['create',2,1,1],
   'Entity.AddBuffById':['effect',4,4,13],
   'NoSourceDamage.Execute':['action',3,4,9],
-  'NoSourceDamageNew.Execute':['action',3,4,9]
+  'NoSourceDamageNew.Execute':['action',3,4,9],
+  'FixedValueDamage.Execute':['action',3,4,9],
+  'Buff.AddDerivedBuff':['derive',1,2,3]
  };
  const types=new Map(),stacks=new Map(),methods=[];
  const paths={
@@ -18,7 +20,9 @@ const arkNativeStudy=(()=>{
   NoSourceDamage:'Torappu.Battle.Action.Nodes.NoSourceDamage',
   NoSourceDamageNew:'Torappu.Battle.Action.Nodes.NoSourceDamageNew',
   Snapshot:'Torappu.Battle.Context.Snapshot',CharAdvancedStats:'Torappu.Battle.BattleLogger.BattleStats.CharAdvancedStats',
-  BattleStats:'Torappu.Battle.BattleLogger.BattleStats'
+  BattleStats:'Torappu.Battle.BattleLogger.BattleStats',
+  Projectile:'Torappu.Battle.Projectile',
+  FixedValueDamage:'Torappu.Battle.Action.Nodes.FixedValueDamage'
  };
  let serial=0;
  const full=(k,depth=0)=>{
@@ -39,6 +43,11 @@ const arkNativeStudy=(()=>{
   expectFields(found.Modifier,{'<elementType>k__BackingField':0x88,'<deltaType>k__BackingField':0x74,sharedFlagMask:0x4c});
   expectFields(found.BObject,{'<instanceUid>k__BackingField':0x18,'<side>k__BackingField':0x1c,'<playerSide>k__BackingField':0x20});
   expectFields(found.Entity,{m_es:0x48});
+  expectFields(found.Buff,{m_container:16,m_source:24,m_ability:40,m_sourceProjectile:56,m_derivedBuffs:0x270,
+   '<key>k__BackingField':0x208,'<instanceUid>k__BackingField':0x218});
+  expectFields(found.BuffContainer,{'<owner>k__BackingField':16});
+  expectFields(found.Ability,{m_owner:80,'<abilityUniqueId>k__BackingField':128});
+  expectFields(types.get('Projectile'),{m_source:0x100});
   expectFields(types.get('EPController'),{m_owner:0x18});
   expectFields(types.get('Snapshot'),{source:0x10,target:0x18,buff:0x20,ability:0x28,modifier:0x30});
   expectFields(types.get('BattleLogger'),{m_stats:0x30});
@@ -81,6 +90,21 @@ const arkNativeStudy=(()=>{
     name:'study.'+label,role:'study.'+label,root,root_index:index,pointer_offsets:path,offset,bytes,
     kind:'bytes',guard_id:0,guard_side:'none',required:false,...extra});
    const actor=(label,index,path)=>field(label,index,path,16,20);
+   const buff=(label,index,path,detail)=>{
+    field(label+'Base',index,path,16,detail?52:32);
+    field(label+'Info',index,path,0x208,20);
+    field(label+'Key',index,[...path,0x208],0,0,{kind:'utf16',expected_class:meta.string_class,max_units:128});
+    field(label+'Holder',index,[...path,16],16,8);
+    actor(label+'Owner',index,[...path,16,16]);
+    actor(label+'Caster',index,[...path,24]);
+    if(detail){
+     field(label+'Skill',index,[...path,40],80,52);
+     actor(label+'Agent',index,[...path,40,80]);
+     actor(label+'Projectile',index,[...path,56]);
+     field(label+'Launch',index,[...path,56],256,12);
+     actor(label+'Launcher',index,[...path,56,256]);
+    }
+   };
    if(role==='execute'||role==='log'){
     field('modifier',1,[],0,124);
     actor('target',1,[16]);actor('source',1,[0]);actor('original',1,[32]);
@@ -102,10 +126,17 @@ const arkNativeStudy=(()=>{
     field('counts',0,[],0,0,{kind:'projection_tree',projection_root:0});
    }else if(role==='effect'){
     actor('target',0,[]);
-    if(phase==='leave')field('buff',0,[],0x218,4,{root:'return_value'});
+    if(phase==='leave'){
+     field('buff',0,[],0x208,20,{root:'return_value'});
+     field('rootKey',0,[0x208],0,0,{root:'return_value',kind:'utf16',expected_class:meta.string_class,max_units:128});
+    }
    }else if(role==='action'){
     field('snapshot',3,[],0,32);
-    actor('from',3,[0]);actor('to',3,[8]);field('buff',3,[16],0x218,4);
+    actor('from',3,[0]);actor('to',3,[8]);buff('active',3,[16],true);
+   }else if(role==='derive'){
+    buff('parent',0,[],true);buff('child',1,[0],false);
+    field('ref',1,[],0,12);field('derived',0,[],0x270,8);
+    field('length',0,[0x270],24,8);
    }
   }
   return {schema_version:1,complete:false,raw_collection:'all',name,address:address.toString(),abi:'win64-gp',
@@ -129,6 +160,37 @@ const arkNativeStudy=(()=>{
    if(!id||v.getBigUint64(0,true)===0n||cached!=null&&id!==cached)return ['conflict'];
    return ['ok',id,v.getInt32(12,true),v.getInt32(16,true)];
   })??['missing'];
+ }
+ // The receiver of an effect, its recorded source and its ability's owner
+ // are different roles. A failed optional copy never substitutes a neighbour.
+ function evidence(label,p,detail=false){
+  if(!uid(p))return null;
+  const info=read(label+'Info',()=>view(p.add(0x208),20));
+  if(!info)return null;
+  const key=pointer(info,0);
+  const out={uid:info.getUint32(16,true),key:uid(key)?read(label+'Key',()=>str(key)):null};
+  const base=read(label+'Base',()=>view(p.add(16),detail?52:32));
+  if(!base)return out;
+  const container=pointer(base,0);
+  const holder=uid(container)?read(label+'Holder',()=>container.add(16).readPointer()):null;
+  out.owner=actor(label+'Owner',holder);
+  out.cached=base.getUint32(16,true);
+  out.source=actor(label+'Caster',pointer(base,8),out.cached);
+  if(detail){
+   const projectile=pointer(base,40);
+   out.projectile=actor(label+'Projectile',projectile,base.getUint32(48,true));
+   if(out.projectile[0]==='ok'){
+    const launch=read(label+'Launch',()=>view(projectile.add(256),12));
+    out.launcher=launch?actor(label+'Launcher',pointer(launch,0),launch.getUint32(8,true)):['missing'];
+   }
+   // Ability.instanceUid is its owner's cached UID, not abilityUniqueId.
+   const ability=pointer(base,24),cached=base.getUint32(32,true);
+   const data=uid(ability)?read(label+'Skill',()=>view(ability.add(80),52)):null;
+   out.ability=data?{id:data.getUint32(48,true),owner:actor(label+'Agent',pointer(data,0),data.getUint32(8,true)),
+     same_owner:cached>0&&data.getUint32(8,true)===cached}:
+     {owner:[uid(ability)?'missing':cached?'conflict':'empty']};
+  }
+  return out;
  }
  function modifier(p,role){
   return read(role==='apply'?'intent':'modifier',()=>{
@@ -209,15 +271,31 @@ const arkNativeStudy=(()=>{
   }
   if(role==='effect'){
    if(entry){r.source_empty=args[2].isNull();r.ability_empty=args[3].isNull();}
-   else r.buff=uid(result)?read('buff',()=>result.add(0x218).readU32()):null;
+   else{
+    const info=uid(result)?read('buff',()=>view(result.add(0x208),20)):null;
+    const key=info?pointer(info,0):null;
+    r.buff=info?.getUint32(16,true)??null;
+    r.key=uid(key)?read('rootKey',()=>str(key)):null;
+   }
    return actor('target',p);
+  }
+  if(role==='derive'){
+   if(entry)node.ref=args[1];
+   const ref=read('ref',()=>view(node.ref,12));
+   const list=read('derived',()=>p.add(0x270).readPointer());
+   const length=uid(list)?read('length',()=>[list.add(24).readS32(),list.add(28).readS32()]):
+    list?[0,0]:null;
+   if(entry)node.list=list;
+   else r.same_list=!!list&&!!node.list&&(node.list.isNull()||node.list.equals(list));
+   return {parent_buff:evidence('parent',p,true),child_buff:ref?evidence('child',pointer(ref,0)):null,
+    cached:ref?.getUint32(8,true)??null,length};
   }
   if(entry)node.snapshot=args[3];
   const v=read('snapshot',()=>view(node.snapshot,32));
   if(!v)return null;
-  const b=pointer(v,16);
+  const effect=evidence('active',pointer(v,16),true);
   return {source:actor('from',pointer(v,0)),target:actor('to',pointer(v,8)),
-    buff:uid(b)?read('buff',()=>b.add(0x218).readU32()):null,ability_empty:pointer(v,24).isNull()};
+    buff:effect?.uid??null,effect,ability_empty:pointer(v,24).isNull()};
  }
  function enter(scope,role,args,name){
   const thread=scope.threadId;

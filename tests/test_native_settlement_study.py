@@ -160,6 +160,147 @@ def test_active_instance_and_player():
     assert identity([['empty'],['empty']])==['empty']
 
 
+@pytest.fixture(scope="module")
+def recorded():
+    return json.loads(subprocess.check_output(
+        ['node.exe', 'tests/native_settlement_study.js', '--chain', '--json'], cwd=ROOT))
+
+
+def test_delayed_receipts_are_independent_of_ep_credit_and_keys(recorded):
+    before = analyze(recorded)
+    rows = copy.deepcopy(recorded)
+    get(rows,'award')['same_row'] = False
+    get(rows,'effect')['key']='all_the_same'
+    for r in rows:
+        for v in (r['enter'], r['exit']):
+            if isinstance(v,dict):
+                for k in ('effect','parent_buff','child_buff'):
+                    if v.get(k):
+                        v[k]['key'] = 'all_the_same'
+        if r['role'] in ('execute','log','apply'):
+            for v in (r['enter'], r['exit']):
+                if v:
+                    (v if isinstance(v,list) else v['values'])[4] = 731
+    result = analyze(rows[::-1])
+    assert result['counts']['verified_break_increments']==0
+    assert [c['execution_bits'] for c in before['calls']]==[c['execution_bits'] for c in result['calls']]
+    first, delayed, independent, again = result['effect_actions']
+    assert first['break_id'] == delayed['break_id'] == again['break_id'] == get(rows,'break')['id']
+    assert [v['uid'] for v in delayed['path']] == [825,767,700]
+    assert independent['break_id'] is None and not independent['links']
+    assert delayed['path'] == again['path']
+    leaf=delayed['path'][0]
+    assert [leaf['owner'][1],leaf['source'][1],leaf['ability']['owner'][1]] == [10,12,13]
+    assert leaf['projectile'][1]==85 and leaf['launcher'][1]==12
+    assert delayed['snapshot_source'] == ['empty']
+    assert delayed['executions'][0]['original'] == ['ok',12]
+    assert independent['executions'][0]['original'] == ['empty',None]
+    assert [x['id'] for r in (delayed,independent,again) for x in r['executions'] if x['bound']] == [
+        select(result,i)['id'] for i in (110,111,112)]
+
+
+@pytest.mark.parametrize('failure', ['no_append','cached','changed','side','conflict','cycle','future','cross_thread','root_key'])
+def test_registration_failure_local_to_lineage(recorded,failure):
+    rows=copy.deepcopy(recorded)
+    first, last=sorted((r for r in rows if r['role']=='derive'),key=lambda x:x['id'])
+    if failure=='root_key':
+        get(rows,'effect')['key']='another'
+    elif failure=='no_append':
+        last['exit']['length']=[0,0]
+    elif failure=='cached':
+        last['enter']['cached']+=1
+    elif failure=='changed':
+        last['exit']['child_buff']['key']='other'
+    elif failure=='side':
+        for k in ('enter','exit'):
+            last[k]['child_buff']['owner'][2]+=1
+    elif failure=='cross_thread':
+        last['thread']+=1
+    elif failure=='cycle':
+        for k in ('enter','exit'):
+            first[k]['parent_buff']=last[k]['child_buff']
+    elif failure=='future':
+        last['id']=max(r['end'] for r in rows)+1
+        last['end']=last['id']+1
+    else:
+        extra=copy.deepcopy(last)
+        for r in rows:
+            for k in ('id','end','parent','apply'):
+                if r.get(k) and r[k]>last['end']:
+                    r[k]+=2
+        extra.update(id=last['end']+1,end=last['end']+2)
+        rows.append(extra)
+    result=analyze(rows)
+    for row in result['effect_actions'][1:]:
+        assert row['break_id'] is None
+        assert row['executions'][0]['bound']
+    assert select(result,110)['execution_bits']==-5*Q
+
+
+def test_cast_change_does_not_erase_registration_or_override_original(recorded):
+    rows=copy.deepcopy(recorded)
+    edge=max((r for r in rows if r['role']=='derive'),key=lambda v:v['id'])
+    for k in ('enter','exit'):
+        edge[k]['child_buff']['source'][1]=13
+    delayed=analyze(rows)['effect_actions'][1]
+    assert delayed['source_checks'][0]['consistency']=='conflict'
+    assert delayed['break_id'] and delayed['executions'][0]['original']==['ok',12]
+
+
+def test_different_recipient_does_not_inherit_trigger(recorded):
+    rows=copy.deepcopy(recorded)
+    hit=next(r for r in rows if r.get('frame_id')==110)
+    for r in rows:
+        if r['id']==hit['parent'] or r.get('apply')==hit['id']:
+            for k in ('enter','exit'):
+                r[k]['target'][3]=1
+    delayed=analyze(rows)['effect_actions'][1]
+    assert delayed['lineage']=='different_recipient' and delayed['break_id'] is None
+    assert delayed['executions'][0]['bound']
+
+
+def test_inner_registration_before_outer_and_source_changes(recorded):
+    rows=copy.deepcopy(recorded)
+    a,b=[r for r in rows if r['role']=='derive']
+    for k in ('id','end'):
+        a[k], b[k] = b[k], a[k]
+    last=max((r for r in rows if r['role']=='action'),key=lambda r:r['id'])
+    last['exit']['effect']['source']=['empty']
+    delayed=analyze(rows)['effect_actions'][-1]
+    assert delayed['break_id']==get(rows,'break')['id']
+    assert delayed['path'][0]['source']==['conflict']
+    assert delayed['source_checks'][0]['consistency']=='conflict'
+    assert delayed['executions'][0]['original']==['ok',12]
+
+
+def test_earlier_action_cannot_use_later_creation(rows):
+    effect, action = get(rows,'effect'),get(rows,'action')
+    start,end=effect['id'],effect['end']
+    # Move the entire action out of creation, immediately before it.
+    for r in rows:
+        for k in ('id','end','parent','apply'):
+            if r.get(k) and start < r[k] < end:
+                r[k]-=1
+    action['parent']=effect['parent']
+    effect['id']=end-1
+    result=analyze(rows)
+    assert result['counts']['matched_actions']==0
+    assert result['effect_actions'][0]['break_id'] is None
+    assert select(result,100)['execution_bits']==-30*Q
+
+
+def test_side_change_and_failed_execution_not_bound(rows):
+    for k in ('enter','exit'):
+        get(rows,'action')[k]['target'][2:]=[2,7]
+    result=analyze(rows)
+    assert result['counts']['matched_actions']==0
+    assert not result['effect_actions'][0]['executions'][0]['bound']
+    for k in ('enter','exit'):
+        get(rows,'action')[k]['target'][2:]=[1,0]
+    get(rows,'apply')['completed']=0
+    assert not analyze(rows)['effect_actions'][0]['executions'][0]['bound']
+
+
 def prepend_contributor(rows):
     # A different EP decrease in the same target window, before the break.
     ep = next(x for x in rows if x['role']=='apply' and x['frame_id']==101)
