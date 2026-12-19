@@ -267,11 +267,14 @@ def test_old_bar_cannot_allocate_a_ledger_hit_even_in_the_same_tick():
         assert stats.settlement_unassigned == {'hits': 4, 'hp': 36, 'shield': 0}
 
 
-def test_multiplayer_empty_source_cannot_be_paid_to_every_player_or_borrow_a_bar():
-    report = nested_after_ep(2)
+@pytest.mark.parametrize('direct', [False, True])
+def test_multiplayer_unresolved_debit_belongs_to_one_round_not_each_account(direct):
+    report = nested_after_ep(2, direct=direct)
     events = report['events']
     identity = events[0]['native_autochess_scope']
-    members = [member(3, uid=301, cid=ROOT_CID), member(1, uid=999, cid=ROOT_CID)]
+    # Keep an eligible actor for the empty-source case. For the named case
+    # neither of the same-name actors has the observed UID.
+    members = [member(3, uid=777 if direct else 301, cid=ROOT_CID), member(1, uid=999, cid=ROOT_CID)]
 
     def native(when):
         return dict(context(when, root=identity['scope_key'], phase=identity['phase'],
@@ -282,11 +285,49 @@ def test_multiplayer_empty_source_cannot_be_paid_to_every_player_or_borrow_a_bar
     consume(meter, 0, native=native(0), quality=declared)
     result = consume(meter, 1, events, native=native(1), quality=declared)
     assert consume(meter, 1, events, native=native(1), quality=declared) == result
-    assert [v['reason'] for v in meter._unknown.values()] == ['direct_source_empty']
+    item, = result['unknown_attribution']
+    assert item['reason'] == ('source_uid_unmapped' if direct else 'direct_source_empty')
+    assert item['events'] == 1
+    assert item['observed_resources'] == {'hp': 9, 'hp_hits': 1, 'shield_hits': 0, 'shield_total_hits': 0}
     for p in meter._players.values():
         assert not p.statistics.settled and not p.statistics.settlement_unassigned['hits']
         assert p.stream.sequence == 2
     assert not player(result, 3)['coverage_complete'] and not player(result, 1)['coverage_complete']
+
+
+@pytest.mark.parametrize('case, hits, hp, shield, total_hits', [
+    ('rebase', 1, 30, 10, 1), ('rebase_copy_change', 1, 30, 10, 0),
+    ('cross_good', 2, 5, 40, 1)])
+def test_shared_resource_totals_count_zero_hp_and_partial_shield_independently(
+        reports, case, hits, hp, shield, total_hits):
+    report = reports[case]
+    events = deepcopy(report['events'])
+    scope = events[0]['native_autochess_scope']
+    members = [member(3, uid=777, cid=ROOT_CID), member(1, uid=999, cid=ROOT_CID)]
+
+    def native(when):
+        return dict(context(when, root=scope['scope_key'], phase=scope['phase'],
+                            native_round=scope['round'], members=members), collection_mode='all')
+
+    meter = MultiplayerBattleStatistics()
+    declared = quality(report, capability=8)
+    consume(meter, 0, native=native(0), quality=declared)
+    result = consume(meter, 1, events, native=native(1), quality=declared)
+    item, = result['unknown_attribution']
+    assert item['events'] == hits
+    assert item['observed_resources'] == dict(hp=hp, hp_hits=hits, shield=shield,
+                                               shield_hits=1, shield_total_hits=total_hits)
+    assert all(not p.statistics.settlement_unassigned['hits'] and not p.statistics.settled
+               for p in meter._players.values())
+    assert all(p.stream.sequence == events[-1]['sequence'] for p in meter._players.values())
+    assert consume(meter, 1, events, native=native(1), quality=declared) == result
+
+    # The exact same physical facts cannot become a receipt of a different scope.
+    wrong = MultiplayerBattleStatistics()
+    consume(wrong, 0, native=dict(native(0), collection_mode='local'), quality=declared)
+    other = consume(wrong, 1, events, native=dict(native(1), collection_mode='local'), quality=declared)
+    assert any(x['reason'] == 'event_scope_mismatch' for x in other['unknown_attribution'])
+    assert all('observed_resources' not in x for x in other['unknown_attribution'])
 
 
 def test_each_extra_hit_returns_to_its_original_actor_across_players_and_orders():

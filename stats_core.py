@@ -434,13 +434,21 @@ class Statistics:
         return self.damage_settlement_version == 8 and self.atomic_hp_settlement_version == 8
 
     @staticmethod
+    def ledger_shield(facts):
+        """Separate an observed shield debit from proof of its full amount."""
+        if facts is None:
+            return None, False
+        shield = facts.shield if observed_amount(facts.shield) else None
+        shield_total = (facts.shield_total_authority == 'hit_accumulator'
+                        and facts.shield_total_known is True and shield is not None)
+        return shield, shield_total
+
+    @staticmethod
     def _ledger_components(hp, facts):
         """Reduce only independently checked facts for the current hit."""
         if facts is None:
             return None, False, None, None, None, None
-        shield = facts.shield if observed_amount(facts.shield) else None
-        shield_total = (facts.shield_total_authority == 'hit_accumulator'
-                        and facts.shield_total_known is True and shield is not None)
+        shield, shield_total = Statistics.ledger_shield(facts)
         nominal = facts.nominal
         if not observed_amount(nominal) or nominal < (hp or 0.0) + (shield or 0.0):
             nominal = None

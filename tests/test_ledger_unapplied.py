@@ -377,3 +377,23 @@ def test_multiplayer_receipts_keep_unapplied_children_out_of_both_players(report
         actor, = player(result, side)['actor_ledgers']
         assert actor['ledger']['observed_hits'] == count
         assert actor['ledger']['known_hp_damage'] == 60 * count
+
+
+@pytest.mark.parametrize('case', ['cancelled', 'unrelated'])
+def test_unresolved_unapplied_calls_never_become_shared_debits(reports, case):
+    report = reports[case]
+    events = deepcopy(report['events'])
+    stamp = events[0]['native_autochess_scope']
+
+    def native(when):
+        return dict(context(when, root=stamp['scope_key'], phase=stamp['phase'],
+                            native_round=stamp['round'], members=[member(1, uid=999, cid=ROOT_CID)]),
+                    collection_mode='all')
+
+    meter = MultiplayerBattleStatistics()
+    declared = quality(report, capability=8)
+    consume(meter, 0, native=native(0), quality=declared)
+    result = consume(meter, 1, events, native=native(1), quality=declared)
+    assert result['status'] == 'observing' and not result['unknown_attribution']
+    assert all(p.stream.sequence == events[-1]['sequence'] and not p.statistics.unapplied_modifiers
+               and not p.statistics.settlement_unassigned['hits'] for p in meter._players.values())

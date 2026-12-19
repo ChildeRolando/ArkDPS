@@ -21,6 +21,7 @@ from event_probe import (atomic_hp_declared, atomic_hp_settlement_capability, co
                          verified_autochess_settlement_source_issues, settlement_failure_samples)
 from roster import CharacterEntry, RosterSnapshot
 from source_classification import classify_unmapped_source
+from atomic_components import UnappliedModifier
 from atomic_hp import ResourceDecision, atomic_hp_provenance
 from stats_core import ENEMY_STATE_KINDS, Statistics
 
@@ -864,7 +865,7 @@ class MultiplayerBattleStatistics:
             return 'player_side_unverified', None, None, None
         return 'owned', actor.player_side, actor, entry
 
-    def _diagnose(self, event, reason):
+    def _diagnose(self, event, reason, *, resources=None):
         # Retain real missing values, never assign them to a side by CID.
         key = (reason, event.get('source'), event.get('source_character_uid'), event.get('kind'))
         item = self._unknown.setdefault(key, dict(reason=reason, source=event.get('source'),
@@ -872,6 +873,19 @@ class MultiplayerBattleStatistics:
             events=0, first_sequence=event['sequence'], last_sequence=event['sequence']))
         item['events'] += 1
         item['last_sequence'] = event['sequence']
+        if resources is not None:
+            # This is one round-level observation, never a fifth player.
+            # A measured zero has a receipt. Missing evidence has no amount.
+            hp, components = resources
+            shield, complete = Statistics.ledger_shield(components)
+            known = item.setdefault('observed_resources', dict(hp_hits=0, shield_hits=0, shield_total_hits=0))
+            if hp is not None:
+                known['hp_hits'] += 1
+                known['hp'] = known.get('hp', 0) + hp
+            if shield is not None:
+                known['shield_hits'] += 1
+                known['shield'] = known.get('shield', 0) + shield
+                known['shield_total_hits'] += int(complete)
         if reason == 'event_scope_unverified':
             stamp = event.get('native_autochess_scope')
             detail = stamp.get('reason') if isinstance(stamp, dict) else None
@@ -1377,19 +1391,27 @@ class MultiplayerBattleStatistics:
                         self._lifecycle_unknown_all = True
                 # Preserve one global diagnostic and one world receipt. A missing
                 # player must not multiply a debit by the number of players.
-                skip_scope = state in ('direct_source_empty', 'foreign_scope', 'event_scope_unverified',
-                                       'event_scope_mismatch', 'elemental_scope_unverified')
+                hp_evidence = atomic_hp_provenance(event, settlement.hp)
+                decision = settlement.decision(event)
+                common_payload = event_processing_payload(event, atomic_hp=settlement.hp, capability=capability)
+                skip_scope = state in ('foreign_scope', 'event_scope_unverified', 'event_scope_mismatch',
+                                       'elemental_scope_unverified')
                 if state == 'foreign_scope':
                     self._scope_foreign_events += 1
                 elif state not in ('owned', 'global', 'non_team', 'not_collected', 'elemental'):
-                    self._diagnose(event, state)
+                    if capability == 8 and event['kind'] == 'damage_settlement' and not skip_scope:
+                        # Only a verified owner can consume a C8 hit in a player
+                        # ledger. Consume the receipt everywhere for ordering.
+                        skip_scope = True
+                        if type(decision) is not UnappliedModifier:
+                            hp = common_payload['amount'] if hp_evidence is True else None
+                            self._diagnose(event, state, resources=(hp, decision))
+                    else:
+                        self._diagnose(event, state)
                 elemental_before = None
                 if state == 'elemental' and event['kind'] == 'damage_settlement':
                     elemental_before = {s: (sum(m.hits for m in p.statistics.settled.values()),
                         p.statistics.settlement_unassigned['hits']) for s, p in self._players.items()}
-                hp_evidence = atomic_hp_provenance(event, settlement.hp)
-                decision = settlement.decision(event)
-                common_payload = event_processing_payload(event, atomic_hp=settlement.hp, capability=capability)
                 for player_side, player in self._players.items():
                     payload = common_payload.copy()
                     if not self._native_mode and payload.get('kind') == 'elemental_burst':
