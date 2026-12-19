@@ -3,7 +3,9 @@ const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const path=require('node:path');
 const {fixture}=require('./native_pc_frida_probe_fixture.js');
-const f=fixture({settlement:true,sourcePath:path.join(__dirname,'..','event_probe_native_pc.js')});
+// Only the retired writer creates these samples. The Python reader stays current.
+const writer=process.env.ARKDPS_PROBE_FIXTURE_ROOT ?? path.join(__dirname,'..');
+const f=fixture({settlement:true,sourcePath:path.join(writer,'event_probe_native_pc.js')});
 const result=vm.runInContext(`(()=>{
  const scope={source:'char_test',sourceCharacterUid:301,name:'Entity.ApplyModifier',
   targetHit:{hpBefore:50},settlementObservedHp:{hp_before:50,hp_after:11,real_delta:-40},
@@ -29,7 +31,7 @@ assert.equal(result.reset.damage_settlement_failure_samples.length,0);
 // Loading the native journal enables the producer's shared diagnostic path.
 // The alternative transport above must keep the same first-only evidence.
 vm.runInContext(require('node:fs').readFileSync(
- path.join(__dirname,'..','native_pc','native_event_runtime','publication.js'),'utf8'),f.context);
+ path.join(writer,'native_pc','native_event_runtime','publication.js'),'utf8'),f.context);
 const shared=vm.runInContext(`(()=>{
  const scope={source:'char_test',targetHit:{hpBefore:10},settlementObservedHp:{hp_after:1}};
  const note=reason=>captureSettlementFailureSample(scope,{frame:20,game_time:2,
