@@ -707,9 +707,18 @@ def compare_history(audit, data, *, replay=None):
         delta = differences(assigned.get(key, {}), audit.sources.get(key, {}))
         if delta:
             transfers[key] = delta
+    # Unassigned hits still carry observed resources. Only compare the three
+    # fields retained by history. This check proves neither complete evidence
+    # nor player attribution, and never nets a routing discrepancy away.
+    unassigned = stats.get('settlement_unassigned') or {}
+    observed = dict(hits=totals['hits'] + unassigned.get('hits', 0),
+                    hp=totals['hp'] + unassigned.get('hp', 0),
+                    observed_shield=totals['observed_shield'] + unassigned.get('shield', 0))
+    balance = differences(observed, {k: audit.total[k] for k in observed})
     # Native totals can include friendly damage. A difference is a comparison
     # of domains, never an authorization to pay the difference to an actor.
     result = dict(battle_id=data['battle_id'], final_ack=confirmed, assigned=totals,
+                  observed_resources=observed, observed_resources_minus_original=balance,
                   assigned_minus_original=differences(totals, audit.total), assigned_by_owner=assigned,
                   owner_minus_direct_source=transfers, incomplete_by_owner=incomplete,
                   unassigned=stats.get('settlement_unassigned'), native_counters=None)
@@ -946,6 +955,7 @@ def totals_reconciled(report):
     return bool(report['totals']['hits'] and not report['diagnostic_totals']['orphan_targets']
                 and not report['issues'] and (not history or (
                     history['final_ack'] and not history.get('native_counter_issue')
+                    and not history.get('observed_resources_minus_original')
                     and not history['assigned_minus_original']
                     and not (history['unassigned'] or {}).get('hits'))))
 

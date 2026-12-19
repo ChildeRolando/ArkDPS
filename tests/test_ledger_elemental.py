@@ -19,6 +19,8 @@ const {run}=require('./tests/ledger_elemental_fixture');
 const configs={base:{}, actor:{actor:true}, adjusted:{incoming:49.5}, lethal:{hp:8},
  stationary:{layers:[null,null]}, mixed:{layers:[null,8,3,null]},
  shielded:{layers:[13,50]}, amplified:{incoming:58,layers:[8,20],hp:6}};
+for(const key of ['adjusted','lethal','stationary','mixed','shielded','amplified'])
+  configs['actor_'+key]={...configs[key],actor:true};
 for(const fault of ['no_bar','other_target','no_formula','no_factory','ambiguous','cached','unit_source',
                     'unit_exit','unit_uid','apply_exit','late_extra','no_unit','early_debit'])
   configs[fault]={fault};
@@ -43,19 +45,20 @@ def resolve(sample):
     return hp[index], decisions.get(index)
 
 
+@pytest.mark.parametrize('direct', [True, False])
 @pytest.mark.parametrize('case,hp,shield,nominal,overkill', [
-    ('base', 40, 0, 40, 0), ('actor', 40, 0, 40, 0), ('adjusted', 49.5, 0, 49.5, 0),
+    ('base', 40, 0, 40, 0), ('adjusted', 49.5, 0, 49.5, 0),
     ('lethal', 8, 0, 40, 32), ('stationary', 40, 0, 40, 0),
     ('mixed', 29, 11, 40, 0), ('shielded', 0, 40, 40, 0), ('amplified', 6, 28, 58, 24),
 ])
-def test_resource_proof_survives_history_and_final_ack(bursts, case, hp, shield, nominal, overkill, tmp_path):
-    sample = bursts[case]
+def test_resource_proof_survives_history_and_final_ack(bursts, case, hp, shield, nominal, overkill, tmp_path, direct):
+    sample = bursts[('actor' if case == 'base' else 'actor_'+case) if direct else case]
     loss, facts = resolve(sample)
     assert loss == hp and facts.shield == shield and facts.shield_total_known
     assert facts.nominal == nominal and facts.mitigation == (80, nominal)
     assert facts.terminal == ('finished' if overkill else 'alive')
     hit, = [event for event in sample['events'] if event['kind'] == 'damage_settlement']
-    assert hit['source'] == (ROOT_CID if case == 'actor' else None)
+    assert hit['source'] == (ROOT_CID if direct else None)
     assert hit['amount'] == 0
     terminal_history_roundtrip(sample, tmp_path, capability=8)
     archived = json.loads(next(tmp_path.glob('*.json')).read_bytes())
@@ -66,11 +69,27 @@ def test_resource_proof_survives_history_and_final_ack(bursts, case, hp, shield,
     end = sample['mark']['sequence']
     ledger.add(dict(sample['batch'], after=0, through=end, sequence=end, **host))
     comparison = tool['compare_history'](ledger, archived)
-    assert comparison['final_ack'] and not comparison['assigned_minus_original']
-    lane = comparison['assigned_by_owner'][ROOT_CID]
+    assert comparison['final_ack'] and not comparison['observed_resources_minus_original']
+    assert comparison['observed_resources'] == dict(hits=1, hp=hp, observed_shield=shield)
+    if direct:
+        assert not comparison['assigned_minus_original'] and not comparison['owner_minus_direct_source']
+        assert not comparison['unassigned']['hits']
+        lane = comparison['assigned_by_owner'][ROOT_CID]
+    else:
+        assert not comparison['assigned_by_owner']
+        assert comparison['assigned_minus_original']['hits'] == -1
+        assert comparison['owner_minus_direct_source'] == {'<unattributed>': comparison['assigned_minus_original']}
+        assert comparison['unassigned']['hits'] == 1
+        assert comparison['unassigned']['hp'] == hp and comparison['unassigned']['shield'] == shield
+        lane = ledger.sources['<unattributed>']
     assert lane['hp'] == hp and lane['observed_shield'] == shield and lane['overkill'] == overkill
     assert lane['nominal'] == nominal
-    assert bool(comparison['owner_minus_direct_source']) == (case != 'actor')
+    # A missing point of shield cannot be cancelled by a surplus of HP.
+    shift = 1 if hp else -1
+    ledger.total['observed_shield'] += shift
+    ledger.total['hp'] -= shift
+    check = tool['compare_history'](ledger, archived)
+    assert check['observed_resources_minus_original'] == {'hp': shift, 'observed_shield': -shift}
 
 
 @pytest.mark.parametrize('case', ['no_bar', 'other_target'])
@@ -150,21 +169,24 @@ for(const [key,options] of Object.entries({
   own_write:{fault:'own_write'}, changed_scope:{fault:'changed_scope'},
   retry:{hp:20,fault:'retry'}, parent_retry:{hp:20,fault:'retry',outer:'same'}
 })){
-  const config={outer:'other',...options};
-  const held=run(config), direct=run({...config,owned:false});
-  assert.equal(held.replay.late_live_reads,0);
-  assert.equal(JSON.stringify(held.events),JSON.stringify(direct.events));
-  assert.equal(held.ack.acknowledged,held.events.length);
-  assert.equal(held.mark.error,null);
-  reports[key]=held;
+  for(const actor of options.fault ? [false] : [false,true]){
+    const config={outer:'other',...options,actor};
+    const held=run(config), direct=run({...config,owned:false});
+    assert.equal(held.replay.late_live_reads,0);
+    assert.equal(JSON.stringify(held.events),JSON.stringify(direct.events));
+    assert.equal(held.ack.acknowledged,held.events.length);
+    assert.equal(held.mark.error,null);
+    reports[actor?'actor_'+key:key]=held;
+  }
 }
 console.log(JSON.stringify(reports));
 """)
 
 
+@pytest.mark.parametrize('direct', [False, True])
 @pytest.mark.parametrize('case,loss,shield', [('lethal', 13, 0), ('alive', 28, 12), ('shield', 0, 40)])
-def test_secondary_target_wrapper_observes_but_never_spends(wrapped, case, loss, shield, tmp_path):
-    report = wrapped[case]
+def test_secondary_target_wrapper_observes_but_never_spends(wrapped, case, loss, shield, tmp_path, direct):
+    report = wrapped['actor_'+case if direct else case]
     events = report['events']
     hp, decisions = atomic_settlement_resolutions(events, 8, 8)
     body = events[-1]['proof']['atomic_hp_commit']
@@ -179,8 +201,12 @@ def test_secondary_target_wrapper_observes_but_never_spends(wrapped, case, loss,
     assert decisions[burst['event_sequence']].nominal == 40
     stats = terminal_history_roundtrip(report, tmp_path, capability=8)
     owner = stats['rows'][ROOT_CID]['settled_damage']
-    assert owner['observed_hits'] == 1 and owner['known_hp_damage'] == loss
-    assert owner['known_shield_damage'] == shield
+    other = stats['settlement_unassigned']
+    assert owner['observed_hits'] == int(direct) and other['hits'] == int(not direct)
+    assert owner['known_hp_damage'] == (loss if direct else 0)
+    assert owner['known_shield_damage'] == (shield if direct else 0)
+    assert other['hp'] == (0 if direct else loss) and other['shield'] == (0 if direct else shield)
+    assert sum(r['settled_damage']['known_hp_damage'] for r in stats['rows'].values()) + other['hp'] == 3 + loss
 
 
 @pytest.mark.parametrize('case', ['own_write', 'changed_scope', 'retry', 'parent_retry'])
