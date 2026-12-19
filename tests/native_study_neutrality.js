@@ -20,8 +20,10 @@ function exercise(enabled) {
     consider(){}, prepare(){}, install(){}, observer:()=>false,
     open(scope,args){module.open(scope,args);},
     close(scope,result){module.close(scope,result);},
+    stop(){return module.stop();},
   }} : {};
   const {f,source,explicit,enemy,writeHp} = harness({main:true,hitEvidence:true,shieldExecute:true,markHooks});
+  vm.runInContext('resetDamageSettlementScope()',f.context);
   // The generic Frida stub rejects bigint. The native bridge accepts it.
   // Supply that conversion to the study alone, leaving the C8 fixture intact.
   if (enabled) module = vm.runInContext('((ptr)=>{\n'+study+'\nreturn arkNativeStudy;})',f.context)(f.ptr);
@@ -120,9 +122,32 @@ function exercise(enabled) {
     }
     assert.deepEqual(studyNotes.slice(0,2).map(n=>n.frame_id),hits.map(h=>h.proof.atomic_hp_pending.frame_id));
   }
+  // A non-paying request can still have native observations after the last
+  // ACK. Simulate that call on the real study/store, with no next event.
+  if(enabled){
+    const mod=f.modifier(source,target,9,0,1), scope=ctx();
+    module.open(scope,[target,mod]);
+    assert.equal(module.stop(),null);
+    module.close(scope,f.ptr(1));
+  }
+  assert.deepEqual(read(last.sequence,last.sequence),[[],[]]);
+  ack(last.sequence);
+  const reply=f.context.rpc.exports.stop();
+  if (enabled) {
+    const pending=reply.native_study_stop;
+    assert.equal(pending.tail.acknowledged,last.sequence);
+    assert.equal(pending.tail.sequence,last.sequence);
+    assert.equal(pending.tail.eligible,1);
+    assert.equal(pending.tail.contexts[0].eventSequence,last.sequence+1);
+    assert.equal(pending.tail.contexts[0].context.role,'apply');
+    assert.equal(pending.tail.contexts[0].context.end,pending.last_edge);
+    if(process.argv.includes('--stop-json'))process.stdout.write(JSON.stringify(pending));
+  } else assert(!('native_study_stop' in reply));
+  cursor();
   return {positions,acks,early:JSON.stringify(early),bytes:JSON.stringify(events),
     diagnostics:JSON.stringify(notes.filter(n=>n.kind!=='native_settlement_study'))};
 }
 const plain = exercise(false);
 assert.deepEqual(exercise(true),plain);
-console.log('PASS: Native study leaves C8 events, cursors, repeated reads and ACKs unchanged');
+if(!process.argv.includes('--stop-json'))
+  console.log('PASS: Native study leaves C8 events, cursors, repeated reads and ACKs unchanged');

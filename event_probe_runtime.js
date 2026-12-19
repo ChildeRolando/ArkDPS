@@ -5681,7 +5681,13 @@ rpc.exports={
  stop(){stopped=true;if(typeof probeAdapter.discardInitialBoundary==='function')probeAdapter.discardInitialBoundary('stopped');
   for(const h of hooks)h.detach();
   const result={active,error:fatal};
-
+  // The next regular event may never arrive after a published end. Preserve
+  // only diagnostics in a separate, bounded stop receipt. Never extend or
+  // rewrite a served range, the publication watermarks or an ACK.
+  if(settlementStudy&&!active&&!fatal){
+   try{result.native_study_stop=settlementStudy.stop();}
+   catch(_){/* failure to inspect optional evidence cannot block teardown */}
+  }
   return result;}
 };
 if(typeof __arkdpsPublicationJournal==='object')__arkdpsPublicationJournal.bindStore(eventStore.view());

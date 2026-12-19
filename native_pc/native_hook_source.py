@@ -115,6 +115,40 @@ def retained_atomic_diagnostic_tail(value):
     return deepcopy(value)
 
 
+def unpublished_study_receipt(value):
+    """Inspect a bounded worker stop response without creating a drain or ACK."""
+    if type(value) is not dict or set(value) != {'scope', 'last_edge', 'tail'}:
+        return None
+    tail = value['tail']
+    keys = {'version', 'domain', 'sequence', 'acknowledged', 'read_through',
+            'eligible', 'omitted', 'bytes', 'contexts'}
+    if type(tail) is not dict or set(tail) != keys or tail['domain'] != 'retained_context_snapshot':
+        return None
+    numbers = [value['scope'], value['last_edge'], *(tail[k] for k in keys - {'domain', 'contexts'})]
+    if (any(type(i) is not int or not 0 <= i < 2**53 for i in numbers)
+            or not value['scope'] or tail['version'] != 1 or not 1024 <= tail['bytes'] <= 128*1024
+            or not tail['sequence'] == tail['read_through'] == tail['acknowledged']
+            or type(tail['contexts']) is not list or len(tail['contexts']) > 64
+            or tail['eligible'] != tail['omitted'] + len(tail['contexts'])):
+        return None
+    for item in tail['contexts']:
+        if (type(item) is not dict or set(item) != {'eventSequence', 'context'}
+                or type(item['eventSequence']) is not int or item['eventSequence'] != tail['sequence']+1):
+            return None
+        note = item['context']
+        if (type(note) is not dict or note.get('kind') != 'native_settlement_study'
+                or type(note.get('version')) is not int or note['version'] != 1
+                or type(note.get('id')) is not int or type(note.get('end')) is not int
+                or not 0 < note['id'] < note['end'] <= value['last_edge']):
+            return None
+    try:
+        if len(json.dumps(value, allow_nan=False, separators=(',', ':'))) <= 128*1024:
+            return deepcopy(value)
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        pass
+    return None
+
+
 def unadmitted_atomic_diagnostic(value):
     """A bounded failed diagnostic admission is evidence of failure, not money."""
     if (type(value)is not dict or set(value)!={'version','domain','admission','sequence','context'}
@@ -692,9 +726,15 @@ def native_hook_binary(root, *, _read_capture=None):
 
 def _effective_native_environment():
     hp = os.environ.get('ARKDPS_TRACE_HP_CONTEXT') == '1'
+    native = os.environ.get('ARKDPS_STUDY_NATIVE_SETTLEMENT') == '1'
     return (hp, hp and os.environ.get('ARKDPS_TRACE_NESTED_PARENT') == '1',
             os.environ.get('ARKDPS_STUDY_APPLY_RESULTS') == '1',
-            os.environ.get('ARKDPS_STUDY_NATIVE_SETTLEMENT') == '1')
+            native, native and os.environ.get('ARKDPS_STUDY_NATIVE_SCALE') == '1')
+
+
+def _current_native_environment(value):
+    return (type(value) is tuple and all(type(v) is bool for v in value)
+            and value == _effective_native_environment())
 
 
 def _native_source(root, autochess_enabled=None, *, read_file=None, effective_env=None):
@@ -706,7 +746,7 @@ def _native_source(root, autochess_enabled=None, *, read_file=None, effective_en
     if autochess_enabled is not None:
         source = 'globalThis.arkdpsAutoChessMode = ' + json.dumps(
             'all' if autochess_enabled() else 'local') + ';\n' + source
-    hp, nested, study, native = _effective_native_environment() if effective_env is None else effective_env
+    hp, nested, study, native, scale = _effective_native_environment() if effective_env is None else effective_env
     if native:
         if study or hp:
             raise ValueError('原生结算研究须单独启用，不能叠加其他诊断。')
@@ -715,6 +755,8 @@ def _native_source(root, autochess_enabled=None, *, read_file=None, effective_en
         if type(content) is not bytes:
             raise TypeError('study source must be immutable bytes')
         source = content.decode('utf-8').replace('\r\n', '\n') + '\n' + source
+        if scale:
+            source = 'globalThis.arkdpsStudyNativeScale=true;\n' + source
     if study:
         source = 'globalThis.arkdpsStudyApplyResults=true;\n' + source
     if hp:
@@ -949,9 +991,7 @@ class PreparedNativeHooks:
         if material is None:
             material = prepare_native_hook_material(root_path)
         if (type(material) is not NativeHookMaterial or material.root != root_path
-                or type(material.effective_env) is not tuple or len(material.effective_env) != 4
-                or any(type(value) is not bool for value in material.effective_env)
-                or material.effective_env != _effective_native_environment()
+                or not _current_native_environment(material.effective_env)
                 or type(material.image) is not bytes or type(material.source) is not str
                 or type(material.assembled) is not AssembledProbeSource
                 or sha256(material.image).hexdigest() != material.image_sha256):
@@ -1077,9 +1117,7 @@ class PreparedNativeHooks:
                 if type(source_build) is not str or source_build not in access.KNOWN_BUILDS:
                     raise RuntimeError('预加载需要已适配且指纹匹配的 Windows x64 PC 客户端')
                 if (type(material) is not NativeHookMaterial or material.root != self.root
-                        or type(material.effective_env) is not tuple or len(material.effective_env) != 4
-                        or any(type(value) is not bool for value in material.effective_env)
-                        or material.effective_env != _effective_native_environment()
+                        or not _current_native_environment(material.effective_env)
                         or type(material.image) is not bytes or type(material.source) is not str
                         or type(material.assembled) is not AssembledProbeSource
                         or material.image_sha256 != prestaged.image_sha256):
@@ -1101,9 +1139,7 @@ class PreparedNativeHooks:
                 if material is None:
                     material = prepare_native_hook_material(self.root)
                 if (type(material) is not NativeHookMaterial or material.root != self.root
-                        or type(material.effective_env) is not tuple or len(material.effective_env) != 4
-                        or any(type(value) is not bool for value in material.effective_env)
-                        or material.effective_env != _effective_native_environment()
+                        or not _current_native_environment(material.effective_env)
                         or type(material.image) is not bytes or type(material.source) is not str
                         or type(material.assembled) is not AssembledProbeSource
                         or sha256(material.image).hexdigest() != material.image_sha256):
@@ -2565,6 +2601,9 @@ class NativeHookEventProbe:
             sink=getattr(self,'_timing_sink',None);enabled=getattr(self,'_timing_enabled',None)
             if sink is None or enabled and not enabled():
                 return
+            study = unpublished_study_receipt(reply.get('native_study_stop'))
+            if study is not None:
+                sink('unpublished_native_study', dict(native_quiet=True, active=0, receipt=study))
             tail=retained_atomic_diagnostic_tail(reply.get('atomic_diagnostic_tail'))
             if tail is not None:
                 sink('atomic_diagnostic_tail',dict(native_quiet=True,active=0,tail=tail))

@@ -2,6 +2,7 @@
 // All reads are declared, optional copies in the existing replay transport.
 // No credentials, verdicts, event emission, actor cache or payment callbacks.
 const arkNativeStudy=(()=>{
+ const scales=globalThis.arkdpsStudyNativeScale===true;
  const wanted={
   'Entity.DoApplyModifier':['execute',2,2,3],
   'BattleLogger.LogModifier':['log',1,2,3],
@@ -12,8 +13,7 @@ const arkNativeStudy=(()=>{
   'NoSourceDamage.Execute':['action',3,4,9],
   'NoSourceDamageNew.Execute':['action',3,4,9],
   'FixedValueDamage.Execute':['action',3,4,9],
-  'Buff.AddDerivedBuff':['derive',1,2,3],
-  'DamageScale.Execute':['scale',3,4,13]
+  'Buff.AddDerivedBuff':['derive',1,2,3]
  };
  const types=new Map(),stacks=new Map(),methods=[];
  const paths={
@@ -23,9 +23,12 @@ const arkNativeStudy=(()=>{
   Snapshot:'Torappu.Battle.Context.Snapshot',CharAdvancedStats:'Torappu.Battle.BattleLogger.BattleStats.CharAdvancedStats',
   BattleStats:'Torappu.Battle.BattleLogger.BattleStats',
   Projectile:'Torappu.Battle.Projectile',
-  DamageScale:'Torappu.Battle.Action.Nodes.DamageScale',
   FixedValueDamage:'Torappu.Battle.Action.Nodes.FixedValueDamage'
  };
+ if(scales){
+  paths.DamageScale='Torappu.Battle.Action.Nodes.DamageScale';
+  wanted['DamageScale.Execute']=['scale',3,4,13];
+ }
  let serial=0;
  const full=(k,depth=0)=>{
   const ns=classNamespace(k);
@@ -42,9 +45,11 @@ const arkNativeStudy=(()=>{
  function prepare(found){
   if(!probeAdapter.diagnosticObserverAvailable())throw Error('native study requires diagnostic copies');
   for(const n of Object.keys(paths))if(!types.has(n))throw Error('missing study class '+n);
-  expectFields(found.Modifier,{'<elementType>k__BackingField':0x88,'<deltaType>k__BackingField':0x74,sharedFlagMask:0x4c,
-    m_value:64,'<applyWay>k__BackingField':124,'<attackType>k__BackingField':132});
-  expectFields(types.get('DamageScale'),{_isOneMinus:48,_isStackable:49,_isValidStackCnt:50,_cachedDeltaValueToBBKey:56});
+  expectFields(found.Modifier,{'<elementType>k__BackingField':0x88,'<deltaType>k__BackingField':0x74,sharedFlagMask:0x4c});
+  if(scales){
+   expectFields(found.Modifier,{m_value:64,'<applyWay>k__BackingField':124,'<attackType>k__BackingField':132});
+   expectFields(types.get('DamageScale'),{_isOneMinus:48,_isStackable:49,_isValidStackCnt:50,_cachedDeltaValueToBBKey:56});
+  }
   expectFields(found.BObject,{'<instanceUid>k__BackingField':0x18,'<side>k__BackingField':0x1c,'<playerSide>k__BackingField':0x20});
   expectFields(found.Entity,{m_es:0x48});
   expectFields(found.Buff,{m_container:16,m_source:24,m_ability:40,m_sourceProjectile:56,m_derivedBuffs:0x270,
@@ -207,7 +212,7 @@ const arkNativeStudy=(()=>{
  }
  function modifierValues(v){
    const i=x=>v.getInt32(x,true),u=x=>v.getUint32(x,true);
-   return {ids:[0,16,32].map(k=>pointer(v,k)),way:i(108),attack:i(116),
+   return {ids:[0,16,32].map(k=>pointer(v,k)),way:scales?i(108):null,attack:scales?i(116):null,
     values:[v.getBigInt64(48,true).toString(),v.getBigInt64(72,true).toString(),
      i(96),i(100),i(104),i(120),u(60),i(112),u(8),u(24),u(40)]};
  }
@@ -270,8 +275,11 @@ const arkNativeStudy=(()=>{
    if(m.values[2]!==0&&m.values[2]!==5)return null;
    const [s,t,o]=m.ids;
    if(role==='apply'){
-    if(entry){r.receiver=p.equals(t);r.way=m.way;r.attack=m.attack;}
-    else r.route_stable=m.way===r.way&&m.attack===r.attack;
+    if(entry)r.receiver=p.equals(t);
+    if(scales){
+     if(entry){r.way=m.way;r.attack=m.attack;}
+     else r.route_stable=m.way===r.way&&m.attack===r.attack;
+    }
     return m.values;
    }
    const a={values:m.values,source:actor('source',s,m.values[8]),
@@ -394,5 +402,14 @@ const arkNativeStudy=(()=>{
     onEnter(args){open(this,args,role,name);},onLeave(result){close(this,result);}}));
   }
  }
- return {consider,prepare,observer:n=>Object.prototype.hasOwnProperty.call(wanted,n),plan,install,open,close};
+ function stop(){
+  // The owner has quiesced before the stop reply is issued. Capture no
+  // second copy of an unacknowledged business range or partial call stack.
+  if(stacks.size||eventStore.acknowledged!==sequence||eventStore.retainedFloor!==sequence||
+     eventStore.readThrough!==sequence||!damageSettlementScope||hpContextDropped)return null;
+  const tail=eventStore.retainedContextSnapshot({maxContexts:64,maxBytes:128*1024,
+   select:note=>note.kind==='native_settlement_study'});
+  return {scope:damageSettlementScope,last_edge:serial,tail};
+ }
+ return {consider,prepare,observer:n=>Object.prototype.hasOwnProperty.call(wanted,n),plan,install,open,close,stop};
 })();

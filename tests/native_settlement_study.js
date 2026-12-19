@@ -38,19 +38,25 @@ const context=vm.createContext({ptr,str:p=>texts.get(p.n),nativeCaptureMetadata:
    return masked.has(role)?{available:false}:{available:true,value:read()};
  },
  className:k=>k.name,classNamespace:k=>k.ns,api:()=>k=>k.owner??nil,
- expectFields:k=>assert(k),probeAdapter:{diagnosticObserverAvailable:()=>true},
+ expectFields:(k,fields)=>{
+   assert(k);
+   if(!scales)assert(k.name!=='DamageScale'&&!('<attackType>k__BackingField' in fields));
+ },probeAdapter:{diagnosticObserverAvailable:()=>true},
  uniqueMethod:()=>make()});
 const moduleCode=fs.readFileSync(path.join(root,'event_probe_study.js'),'utf8');
+const scales=process.argv.includes('--scale');
+context.arkdpsStudyNativeScale=scales;
 const planCode=fs.readFileSync(path.join(root,'event_probe_native_pc.js'),'utf8');
 const api=vm.runInContext(moduleCode+'\n'+planCode.slice(planCode.indexOf('function nativeCapturePlan('))+'\narkNativeStudy',context);
 const type=(name,ns='Torappu.Battle',owner=null)=>({name,ns,owner,isNull:()=>false});
 const Entity=type('Entity'),statsType=type('BattleStats','',type('BattleLogger'));
 for(const t of [type('BattleLogger'),type('Projectile'),type('EPController','',Entity),type('Snapshot','',type('Context')),statsType,
-    type('CharAdvancedStats','',statsType),...['NoSourceDamage','NoSourceDamageNew','FixedValueDamage','DamageScale'].map(x=>type(x,'',type('Nodes','Torappu.Battle.Action')))])
+    type('CharAdvancedStats','',statsType),...['NoSourceDamage','NoSourceDamageNew','FixedValueDamage',...(scales?['DamageScale']:[])].map(x=>type(x,'',type('Nodes','Torappu.Battle.Action')))])
  api.consider(t,t.name);
 api.prepare({Entity,Modifier:type('Modifier'),BObject:type('BObject'),Buff:type('Buff'),
  BuffContainer:type('BuffContainer'),Ability:type('Ability')});api.install();
-assert.equal(callbacks.size,11);
+assert.equal(callbacks.size,scales?11:10);
+assert.equal(callbacks.has('DamageScale.Execute'),scales);
 function run(name,args,body,ret=ptr(1),threadId=1,frameId=null){
  const scope={threadId,when:{frame:382},atomicFrameId:frameId};
  const cfg=callbacks.get(name);
@@ -195,4 +201,4 @@ if(process.argv.includes('--scale')){
  assert.equal(context.hpContextDropped,0);
 }
 if(process.argv.includes('--json'))process.stdout.write(JSON.stringify(notes));
-else console.log('PASS: eleven research plans, HP/ES, EP, roles, unowned log and missing data');
+else console.log('PASS: '+callbacks.size+' research plans, HP/ES, EP, roles, unowned log and missing data');

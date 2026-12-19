@@ -1,27 +1,35 @@
-"""The atomic-ledger wire gate must be opt-in and reach both producer paths."""
+"""PC requires a labelled ledger package, independent of the retired wire flag."""
 from pathlib import Path
 
+import pytest
+
 from native_pc import native_hook_source as module
+from test_native_hook_portable import portable
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = 'globalThis.arkdpsAtomicLedgerWire = true;\n'
 
 
-def test_atomic_ledger_wire_is_off_by_default(monkeypatch):
+@pytest.mark.parametrize('gate', [None, '0', '1'])
+def test_unlabelled_pc_cannot_enable_any_writer(monkeypatch, gate):
     monkeypatch.delenv('ARKDPS_ATOMIC_LEDGER_WIRE', raising=False)
-    assembled, source = module._native_source(ROOT, None)
-    # The runtime reads the flag, but nothing injects the opt-in prefix.
-    assert not source.startswith(PREFIX)
+    if gate is not None:
+        monkeypatch.setenv('ARKDPS_ATOMIC_LEDGER_WIRE', gate)
+    with pytest.raises(ValueError, match='labeled C8 manifest'):
+        module._native_source(ROOT)
 
 
-def test_atomic_ledger_wire_is_forwarded_into_the_native_source(monkeypatch):
-    monkeypatch.setenv('ARKDPS_ATOMIC_LEDGER_WIRE', '1')
-    assembled, source = module._native_source(ROOT, None)
-    assert source.startswith(PREFIX)
-    # Only the exact opt-in value enables it.
-    monkeypatch.setenv('ARKDPS_ATOMIC_LEDGER_WIRE', '0')
-    _, disabled = module._native_source(ROOT, None)
-    assert not disabled.startswith(PREFIX)
+def test_labelled_pc_has_exactly_one_writer_in_every_wire_flag_state(monkeypatch, portable):
+    monkeypatch.delenv('ARKDPS_ATOMIC_LEDGER_WIRE', raising=False)
+    monkeypatch.delenv('ARKDPS_STUDY_NATIVE_SETTLEMENT', raising=False)
+    assembled, source = module._native_source(portable['root'])
+    assert assembled.audit()['settlement_writer'] == 'ledger'
+    assert PREFIX not in source
+    for gate in ('0', '1'):
+        monkeypatch.setenv('ARKDPS_ATOMIC_LEDGER_WIRE', gate)
+        candidate, actual = module._native_source(portable['root'])
+        assert candidate.audit()['settlement_writer'] == 'ledger'
+        assert actual == source
 
 
 def test_atomic_ledger_wire_does_not_change_the_frozen_environment_tuple(monkeypatch):
@@ -29,4 +37,7 @@ def test_atomic_ledger_wire_does_not_change_the_frozen_environment_tuple(monkeyp
     before = module._effective_native_environment()
     monkeypatch.setenv('ARKDPS_ATOMIC_LEDGER_WIRE', '1')
     assert module._effective_native_environment() == before
-    assert len(before) == 3 and all(type(value) is bool for value in before)
+    assert len(before) == 5 and all(type(value) is bool for value in before)
+    assert module._current_native_environment(before)
+    assert not module._current_native_environment(before[:-1])
+    assert not module._current_native_environment(before[:-1] + (int(before[-1]),))

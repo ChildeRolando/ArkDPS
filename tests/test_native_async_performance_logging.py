@@ -498,6 +498,31 @@ def test_shield_execute_keeps_both_timing_edges_through_journal_sanitization():
     assert sanitized[-1] == dict(available=False, reason='invalid_sample_row')
 
 
+def test_native_study_timings_survive_the_observer_and_the_journal(tmp_path):
+    from desktop_audit import DesktopCaptureJournal
+    from capture_cli import json_value
+    hooks = ('Entity.DoApplyModifier', 'BattleLogger.LogModifier', 'EPController.OnElementBreak',
+             'BattleLogger.LogEpBreakModifier', 'EPController._CreateBrokenBuff', 'Entity.AddBuffById',
+             'NoSourceDamage.Execute', 'NoSourceDamageNew.Execute', 'FixedValueDamage.Execute',
+             'Buff.AddDerivedBuff', 'DamageScale.Execute')
+    raw = raw_async()
+    example = raw['callback_timing']['samples'][0]
+    samples = [dict(example, hook_id=i, hook=label, edge=edge)
+               for i, label in enumerate(hooks, 20) for edge in ('entry', 'leave')]
+    samples.append(dict(example, hook_id=50, hook='DamageScale.Execute.private'))
+    raw['callback_timing']['samples'] = samples
+    data = dict(schema=1, source='native_runtime', available=True, native=native(), async_capture=clean(raw))
+    with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
+        header=lambda *a, **k: dict(kind='log_header', data=dict(debug_mode=False)), debug_mode=lambda: False) as journal:
+        journal.write('native_performance_timing', data)
+    text = next(tmp_path.glob('wpf-*.jsonl')).read_text(encoding='utf-8')
+    rows = json.loads(text.splitlines()[-1])['data']['async_capture']['callback_timing']['samples']
+    assert rows[:-1] == [dict(sample, available=True, thread_id=200, thread_birth='133700000000000001')
+                         for sample in samples[:-1]]
+    assert rows[-1] == dict(available=False, reason='invalid_sample_row')
+    assert 'DamageScale.Execute.private' not in text
+
+
 def pending_sample():
     raw = raw_async()
     raw['sampling'] = dict(version=1, plan_available=True, attempts=8, serial='7', request='2',
