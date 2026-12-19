@@ -166,3 +166,11 @@ def test_target_retirement_changes_the_number_of_releases():
     invalid = replace(rows[BOTH], releases=(2, 5, 7))
     with pytest.raises(Unproved, match='inconsistent_end'):
         window_shares(invalid, ['A', 'B'], rows)
+
+
+def test_target_already_dead_at_entry_is_not_a_miss_or_a_payable_window():
+    dead = Trace(replace(W, hp=0), (), (), 0, W.shield, True)
+    with pytest.raises(Unproved, match='invalid_window'):
+        window_shares(dead, ['A'], {EMPTY: dead, A: dead})
+    live = replace(dead, window=W, end_hp=W.hp)
+    assert all(sum(axis.values()) == 0 for axis in window_shares(live, ['A'], {EMPTY: live, A: live}))

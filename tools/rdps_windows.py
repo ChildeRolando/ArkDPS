@@ -102,10 +102,10 @@ def window_shares(observed, providers, scenarios):
     if type(observed) is not Trace or type(observed.window) is not Window:
         raise Unproved('missing_observation')
     w = observed.window
-    _totals(observed, w)
     if (not all(type(s) is str and s.strip() for s in (w.owner, w.target, w.controls))
-            or w.start >= w.stop or not w.hp):
+            or not all(map(_natural, (w.start, w.stop, w.hp))) or w.start >= w.stop or not w.hp):
         raise Unproved('invalid_window')
+    _totals(observed, w)
     if (not isinstance(providers, (list, tuple, frozenset)) or not providers
             or not all(type(s) is str and s.strip() for s in providers) or w.owner in providers):
         raise Unproved('unresolved_provider')
