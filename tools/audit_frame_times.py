@@ -58,6 +58,63 @@ def _timeline(row):
     return None
 
 
+def _submission_cost(pairs, calls, hz, target_fps):
+    """Describe the submitter, never the whole game's CPU or the monitor.
+
+    The charge timer can be as coarse as a frame. Report totals across the
+    interval classes, never an inferred wait duration for an individual gap.
+    """
+    groups = {'long': Counter(), 'other': Counter()}
+    limits = set()
+    threads = set()
+    modes = Counter()
+    cpu_issues = Counter()
+    for a, b in pairs:
+        if a not in calls or b not in calls:
+            return dict(coverage='incomplete', reason='missing_call')
+        (prev, u), (cur, unit) = calls[a], calls[b]
+        dt = b - a
+        cost, tid, flags, sync, ks, us, ke, ue = cur
+        if cost > dt:
+            return dict(coverage='incomplete', reason='overlapping_calls')
+        group = groups['long' if dt*target_fps >= 2*hz else 'other']
+        group.update(count=1, prior=dt-cost, call=cost)
+        modes[f'{sync}/{flags}'] += 1
+        threads.update((prev[1], tid))
+        if tid != prev[1]:
+            cpu_issues['submitter_changed'] += 1
+        elif not _integer(unit, 1) or unit > 10_000_000 or not _integer(u, 1) or unit != u:
+            cpu_issues['invalid_tick'] += 1
+        elif not all(_integer(v) and v < 2**32 for v in (*prev[6:], ks, us, ke, ue)):
+            cpu_issues['no_charge'] += 1
+        elif not (prev[6] <= ks <= ke and prev[7] <= us <= ue):
+            cpu_issues['counter_regressed'] += 1
+        elif (ke + ue - prev[6] - prev[7] - 2) * unit * hz > dt * 10_000_000:
+            # Allow one rounding quantum for each counter, not a clock jump.
+            cpu_issues['impossible_charge'] += 1
+        else:
+            limits.add(unit)
+            group.update(before_ticks=ks-prev[6]+us-prev[7], call_ticks=ke-ks+ue-us)
+    if len(limits) > 1:
+        cpu_issues['resolution_changed'] += 1
+    if not cpu_issues:
+        # The two endpoint quantization errors don't compound per frame.
+        charged = sum(c['before_ticks'] + c['call_ticks'] for c in groups.values())
+        elapsed = sum(c['prior'] + c['call'] for c in groups.values())
+        if not charged:
+            cpu_issues['no_counter_progress'] += 1
+        elif (charged - 2) * next(iter(limits)) * hz > elapsed * 10_000_000:
+            cpu_issues['impossible_charge'] += 1
+    scale = next(iter(limits)) / 10_000 if not cpu_issues else None
+
+    def totals(c):
+        return dict(n=c['count'], before_ms=1000*c['prior']/hz, call_ms=1000*c['call']/hz,
+                    before_charged_ms=None if scale is None else scale*c['before_ticks'],
+                    call_charged_ms=None if scale is None else scale*c['call_ticks'])
+    return dict(coverage='complete', threads=len(threads), sync_and_flags=dict(modes),
+                cpu_tick_ms=scale, cpu_issues=dict(cpu_issues), **{k: totals(g) for k, g in groups.items()})
+
+
 def audit(rows, pid, birth, start, end, *, target_fps=60, bracket=False):
     """Use [start,end). Strict comparisons require observed stops on both sides."""
     start, end = utc(start), utc(end)
@@ -95,6 +152,8 @@ def audit(rows, pid, birth, start, end, *, target_fps=60, bracket=False):
             buckets[t] = r
 
     times, long_frames = [], []
+    calls, pairs = {}, []
+    has_calls = invalid_calls = False
     prior_window = previous = None
     run = longest = valid = zero_run = longest_zero = 0
     fps = []
@@ -132,6 +191,19 @@ def audit(rows, pid, birth, start, end, *, target_fps=60, bracket=False):
             continue
         d = r['present_timeline']
         hz, qpc = d['frequency'], d['start_qpc']
+        if 'present_calls' in d:
+            has_calls = True
+            details = d['present_calls']
+            if not isinstance(details, list) or len(details) != len(d['stop_offsets']):
+                invalid_calls = True
+            else:
+                for off, call in zip(d['stop_offsets'], details):
+                    if (not isinstance(call, list) or len(call) != 8 or not _integer(call[0])
+                            or not _integer(call[1], 1) or not _integer(call[2])
+                            or call[3] is not None and not _integer(call[3])):
+                        invalid_calls = True
+                        break
+                    calls[qpc + off] = (call, d.get('cpu_tick_100ns'))
         chain = (d['trace_id'], d['chain_epoch'], hz)
         if prior_window is not None and prior_window != (chain, qpc):
             unknown['clock_or_chain_break'] += 1
@@ -170,6 +242,8 @@ def audit(rows, pid, birth, start, end, *, target_fps=60, bracket=False):
             last_stop = stamp
             if previous is not None:
                 ticks = stamp - previous
+                if has_calls:
+                    pairs.append((previous, stamp))
                 value = 1000 * ticks / hz
                 times.append(value)
                 if ticks * target_fps >= 2 * hz:
@@ -185,7 +259,13 @@ def audit(rows, pid, birth, start, end, *, target_fps=60, bracket=False):
         unknown['unbracketed_phase_edges'] += 1
     if not times:
         unknown['no_frame_intervals'] += 1
-    return dict(version=1, kind='dxgi_present_completion_intervals', pid=pid,
+    extra = {}
+    if has_calls:
+        if unknown or invalid_calls or len(pairs) != len(times):
+            extra['submission'] = dict(coverage='incomplete', reason='invalid_or_missing_evidence')
+        else:
+            extra['submission'] = _submission_cost(pairs, calls, hz, target_fps)
+    return dict(version=1, kind='dxgi_present_completion_intervals', pid=pid, **extra,
                 process_created_filetime=birth, start_utc=phase_start.isoformat(), end_utc=phase_end.isoformat(),
                 bracketed=bracket, padding_windows=valid - phase_windows,
                 target_fps=target_fps, max_utc_error_us=MAX_JOIN_ERROR_US,

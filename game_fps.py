@@ -71,12 +71,17 @@ class _EventRecord(C.Structure):
 _EventCallback = _CALLBACK(None, C.POINTER(_EventRecord))
 
 
+class _LogfileHeader(C.Structure):
+    # Windows x64 TRACE_LOGFILE_HEADER. Only TimerResolution is consumed.
+    _fields_ = [('prefix', _U32 * 4), ('end_time', _I64), ('timer_resolution', _U32),
+                ('max_size', _U32), ('remaining', _U64 * 31)]
+
+
 class _TraceLogfile(C.Structure):
-    # Embedded EVENT_TRACE and TRACE_LOGFILE_HEADER are opaque here. Sizes and
-    # alignment follow the Windows x64 SDK (88 and 280 bytes, 8-byte alignment).
+    # The embedded EVENT_TRACE and TRACE_LOGFILE_HEADER occupy 88 and 280 bytes.
     _fields_ = [('filename', C.c_wchar_p), ('logger_name', C.c_wchar_p), ('current_time', _I64),
                 ('buffers_read', _U32), ('mode', _U32), ('current_event', _U64 * 11),
-                ('logfile_header', _U64 * 35), ('buffer_callback', C.c_void_p),
+                ('logfile_header', _LogfileHeader), ('buffer_callback', C.c_void_p),
                 ('buffer_size', _U32), ('filled', _U32), ('events_lost', _U32),
                 ('event_callback', _EventCallback), ('is_kernel', _U32), ('context', C.c_void_p)]
 
@@ -187,18 +192,18 @@ class _PresentWindows:
             self.frame_stamps = {} if enabled else None
             self.last_timeline = None
 
-    def start(self, tid, ticks, chain, flags):
+    def start(self, tid, ticks, chain, flags, detail=None):
         with self.lock:
             if tid in self.pending or len(self.pending) >= 256:
                 self.pending.clear()
                 self.invalid = ('dxgi_etw_present_pair', (ticks - self.origin) // self.frequency)
-            self.pending[tid] = ticks, chain, flags
+            self.pending[tid] = ticks, chain, flags, detail
 
     def malformed(self, ticks):
         with self.lock:
             self.invalid = ('dxgi_etw_present_format', (ticks - self.origin) // self.frequency)
 
-    def stop(self, tid, ticks, result):
+    def stop(self, tid, ticks, result, cpu=None):
         with self.lock:
             start = self.pending.pop(tid, None)
             window = (ticks - self.origin) // self.frequency
@@ -208,7 +213,7 @@ class _PresentWindows:
                 if window > 0 and self.invalid is None:
                     self.invalid = ('dxgi_etw_present_pair', window)
                 return
-            started, chain, flags = start
+            started, chain, flags, detail = start
             if not chain or flags & _DXGI_PRESENT_TEST or ticks < started:
                 return
             if window < self.next_window:
@@ -231,7 +236,11 @@ class _PresentWindows:
                 stamps = self.frame_stamps.setdefault(window, [])
                 if stamps is not None:
                     if len(stamps) < self.MAX_FRAME_STAMPS:
-                        stamps.append((chain, ticks))
+                        call = None
+                        if detail is not None:
+                            sync, before = detail
+                            call = [ticks - started, tid, flags, sync, *before, *(cpu or (None, None))]
+                        stamps.append((chain, ticks, call))
                     else:
                         self.frame_stamps[window] = None
 
@@ -293,11 +302,23 @@ class _PresentWindows:
             primary, epoch = self.primary, self.chain_epoch
         if detail:
             start = self.origin + latest * self.frequency
-            offsets = None if stamps is None else sorted(t - start for c, t in stamps if c == primary)
+            chosen = sorted(((t, call) for c, t, call in stamps or () if c == primary), key=lambda x: x[0])
+            offsets = None if stamps is None else [t - start for t, _ in chosen]
             self.last_timeline = dict(
                 version=1, chain_epoch=epoch, frequency=self.frequency, start_qpc=start,
                 stop_offsets=offsets, overflow=stamps is None)
+            if chosen and all(call is not None for _, call in chosen):
+                self.last_timeline['present_calls'] = [call for _, call in chosen]
         return 'ok', primary_count, latest, None, longest_us
+
+
+def _cpu_charges(header):
+    # EVENT_HEADER's union has another meaning for private, NO_CPUTIME
+    # and trace-message records. Missing charges never mean idle CPU.
+    if header.flags & (0x0002 | 0x0008 | 0x0010):
+        return None, None
+    raw = header.processor_time
+    return raw & 0xffffffff, raw >> 32
 
 
 def _consume_present(record, pid, windows):
@@ -317,15 +338,22 @@ def _consume_present(record, pid, windows):
         offset = C.sizeof(pointer)
         if record.data_size >= offset + 4:
             # Event payloads need not be naturally aligned.
-            payload = C.string_at(record.data, offset + 4)
+            timing = windows.frame_stamps is not None
+            extended = timing and record.data_size >= offset + 8
+            payload = C.string_at(record.data, offset + (8 if extended else 4))
             chain = int.from_bytes(payload[:offset], 'little')
-            flags = int.from_bytes(payload[offset:], 'little')
-            windows.start(header.tid, header.timestamp, chain, flags)
+            flags = int.from_bytes(payload[offset:offset + 4], 'little')
+            detail = None
+            if timing:
+                sync = int.from_bytes(payload[offset + 4:], 'little') if extended else None
+                detail = sync, _cpu_charges(header)
+            windows.start(header.tid, header.timestamp, chain, flags, detail)
         else:
             windows.malformed(header.timestamp)
     elif record.data_size >= 4:
         result = int.from_bytes(C.string_at(record.data, 4), 'little')
-        windows.stop(header.tid, header.timestamp, result)
+        cpu = _cpu_charges(header) if windows.frame_stamps is not None else None
+        windows.stop(header.tid, header.timestamp, result, cpu)
     else:
         windows.malformed(header.timestamp)
 
@@ -438,6 +466,8 @@ class _DxgiTrace:
             self.last_timeline = dict(self.windows.last_timeline, trace_id=self.name.rsplit('-', 1)[-1],
                                       clock_span_qpc=self.origin_span + after - before,
                                       utc_skew_us=round((utc - estimate) * 1_000_000))
+            if 'present_calls' in self.last_timeline:
+                self.last_timeline['cpu_tick_100ns'] = self.logfile.logfile_header.timer_resolution or None
         if window is None:
             return status, count, None, None, code, None
         return status, count, self.origin_utc + window, self.origin_utc + window + 1, code, longest_us

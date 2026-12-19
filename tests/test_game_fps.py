@@ -179,16 +179,53 @@ def test_successful_orphan_stop_after_first_window_invalidates_its_bucket():
     assert windows.collect(425) == ('lost', None, 2, 'dxgi_etw_present_pair', None)
 
 
-def _event(windows, event_id, data, *, pid=42, ticks=0, flags=0):
+def _event(windows, event_id, data, *, pid=42, ticks=0, flags=0, cpu=(0, 0)):
     record = fps._EventRecord()
     record.header.provider = fps._GUID.from_buffer_copy(fps._DXGI)
     record.header.pid, record.header.tid = pid, 55
     record.header.descriptor.id = event_id
     record.header.timestamp, record.header.flags = ticks, flags
+    record.header.processor_time = cpu[0] | cpu[1] << 32
     buffer = C.create_string_buffer(data)
     record.data_size = len(data)
     record.data = C.addressof(buffer)
     fps._consume_present(record, 42, windows)
+
+
+def test_timer_resolution_is_the_sdk_field_not_the_qpc_frequency():
+    # x64 TRACE_LOGFILE_HEADER follows two pointers, a clock, two DWORDs
+    # and an 88-byte EVENT_TRACE in EVENT_TRACE_LOGFILEW.
+    log = fps._TraceLogfile()
+    assert C.sizeof(log) == 448 and log.__class__.logfile_header.offset == 120
+    C.c_uint32.from_buffer(log, 120 + 24).value = 156250
+    assert log.logfile_header.timer_resolution == 156250
+
+
+@pytest.mark.parametrize('width,flag', [(4, 0x20), (8, 0x40)])
+def test_present_pairs_use_completion_bucket_primary_chain_and_event_header(width, flag):
+    w = fps._PresentWindows(0, 1000)
+    w.set_frame_timing(True, 0)
+    def submit(start, stop, *, chain=99, options=flag, payload=bytes(4), result=0):
+        # SyncInterval comes after Flags. Do not log the swap chain address.
+        buf = chain.to_bytes(width, 'little') + (2).to_bytes(4, 'little') + payload
+        _event(w, 42, buf, ticks=start, flags=options, cpu=(10, 17))
+        _event(w, 43, result.to_bytes(4, 'little'), ticks=stop, flags=options, cpu=(11, 17))
+    submit(60, 70)
+    submit(991, 1102, payload=(1).to_bytes(4, 'little'))
+    submit(1140, 1150, chain=200)
+    submit(1240, 1247, options=flag | 0x10)
+    submit(1248, 1250, options=flag | 0x02, payload=b'')
+    submit(1300, 1350, result=1)
+    assert w.collect(2250)[0] == 'warming'
+    assert w.collect(3250)[:2] == ('ok', 3)
+    assert w.last_timeline['stop_offsets'] == [102, 247, 250]
+    assert w.last_timeline['present_calls'] == [
+        [111, 55, 2, 1, 10, 17, 11, 17],
+        [7, 55, 2, 0, None, None, None, None],
+        [2, 55, 2, None, None, None, None, None]]
+    w.set_frame_timing(False, 3251)
+    submit(4000, 4010)
+    assert w.frame_stamps is None and w.last_timeline is None
 
 
 @pytest.mark.parametrize('pointer_size,flags', [(4, 0x20), (8, 0)])

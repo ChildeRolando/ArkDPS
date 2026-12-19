@@ -26,6 +26,82 @@ def row(n, offsets=(10, 60, 90), **updates):
     return original
 
 
+def detailed_rows():
+    rows = [row(0, [990]), row(1, [30, 47])]
+    for r in rows:
+        r['present_timeline']['cpu_tick_100ns'] = 10000
+    rows[0]['present_timeline']['present_calls'] = [[2, 76, 0, 1, 9, 8, 10, 8]]
+    rows[1]['present_timeline']['present_calls'] = [
+        [3, 76, 0, 1, 12, 13, 12, 14], [2, 76, 0, 1, 12, 16, 12, 16]]
+    return rows
+
+
+def test_submitter_charges_cross_windows_and_bracketing():
+    rows = detailed_rows()
+    result = audit(rows, 42, 110, stamp(0), stamp(2))
+    s = result['submission']
+    assert s['coverage'] == 'complete' and s['threads'] == 1 and s['cpu_tick_ms'] == 1
+    assert s['long'] == dict(n=1, before_ms=37, call_ms=3, before_charged_ms=7, call_charged_ms=1)
+    assert s['other'] == dict(n=1, before_ms=15, call_ms=2, before_charged_ms=2, call_charged_ms=0)
+    assert s['sync_and_flags'] == {'1/0': 2}
+    assert s['cpu_issues'] == {}
+    cut = audit([row(-1, ()), *rows, row(2, ())], 42, 110, stamp(1), stamp(1.015), bracket=True)
+    assert cut['submission']['long'] == s['long'] and cut['submission']['other']['n'] == 0
+    assert 'submission' not in audit([row(0)], 42, 110, stamp(0), stamp(1))
+
+
+@pytest.mark.parametrize('index,value,reason', [
+    (1, 18, 'submitter_changed'), (4, None, 'no_charge'), (5, 7, 'counter_regressed'),
+    (6, 1900, 'impossible_charge'), (7, True, 'no_charge')])
+def test_thread_cpu_unknown_does_not_discard_valid_call_cost(index, value, reason):
+    rows = detailed_rows()
+    rows[1]['present_timeline']['present_calls'][0][index] = value
+    s = audit(rows, 42, 110, stamp(0), stamp(2))['submission']
+    assert s['cpu_tick_ms'] is None and s['cpu_issues'][reason] > 0
+    assert s['long']['call_ms'] == 3 and s['long']['before_charged_ms'] is None
+    assert s['other']['call_charged_ms'] is None
+
+
+def test_submitter_rounding_allowance_cannot_accumulate_on_every_frame():
+    rows = detailed_rows()
+    first, last = rows[1]['present_timeline']['present_calls']
+    # One millisecond per tick. Each pair by itself is only two ticks over,
+    # but the same endpoints cannot account for four extra ticks overall.
+    first[4:] = [51, 8, 52, 8]
+    last[4:] = [70, 8, 71, 8]
+    s = audit(rows, 42, 110, stamp(0), stamp(2))['submission']
+    assert s['coverage'] == 'complete' and s['long']['before_ms'] == 37
+    assert s['cpu_issues'] == {'impossible_charge': 1}
+    assert s['long']['before_charged_ms'] is None
+
+
+@pytest.mark.parametrize('fault', ['zero', 'timer', 'absent', 'length', 'overlap', 'bool'])
+def test_no_false_idle_and_no_frame_loss_from_bad_optional_data(fault):
+    rows = detailed_rows()
+    d = rows[1]['present_timeline']
+    if fault == 'zero':
+        for r in rows:
+            for c in r['present_timeline']['present_calls']:
+                c[4:] = [0]*4
+    elif fault == 'timer':
+        d['cpu_tick_100ns'] = None
+    elif fault == 'absent':
+        del d['present_calls']
+    elif fault == 'length':
+        d['present_calls'].pop()
+    elif fault == 'overlap':
+        d['present_calls'][0][0] = 41
+    else:
+        d['present_calls'][0][0] = False
+    result = audit(rows, 42, 110, stamp(0), stamp(2))
+    assert result['coverage'] == 'complete' and result['long_count'] == 1
+    s = result['submission']
+    if fault in ('timer', 'zero'):
+        assert s['cpu_tick_ms'] is None and s['cpu_issues']
+    else:
+        assert s['coverage'] == 'incomplete'
+
+
 def test_frame_audit_separates_call_duration_from_inter_frame_stutter():
     rows = [row(0, (800, 970)), row(1, (10, 26, 42)), row(2, ()), row(3, (150, 200))]
     mixed = [*reversed(rows), row(0, (20,), pid=51), row(1, process_created_filetime=111), rows[2]]

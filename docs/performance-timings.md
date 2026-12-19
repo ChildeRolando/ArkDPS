@@ -121,6 +121,19 @@ python tools/audit_ordinary_refresh.py "$run/raw/captures" --output "$run/refres
 连续有效窗口可以跨整秒零帧连接。丢失、时钟误差上界超过 5 毫秒、换链、变更跟踪实例、
 窗口不连续或相同窗口互相冲突时标为缺证。首末帧距离窗口边缘的时间单列。
 
+性能计时还会复用同一组 DXGI 事件。在每个成功完成点旁，`present_calls` 按相同顺序记录
+`[本次调用QPC时长, 线程号, Flags, SyncInterval, 起点内核, 起点用户, 终点内核, 终点用户]`。
+不保留交换链地址。只有正常完成的主链调用进入这份明细，缺字段写空值。日志体积会增加，仍使用原有
+32 MiB 滚动上限。关闭性能计时不会写逐帧明细。旧日志仍可独立核算帧间隔。
+
+报告的 `submission` 分别合计长帧和其余间隔。前一次完成到本次调用开始计入 `before_ms`，
+本次调用时长计入 `call_ms`。只要有重叠调用、错误配对或缺失明细，就不作这项拆分，仍独立核对完成点。
+线程 CPU 使用 [Windows 事件头](https://learn.microsoft.com/en-us/windows/win32/api/evntcons/ns-evntcons-event_header)
+提供的两组累计计数。相邻端点之差乘以 [跟踪头的 TimerResolution](https://learn.microsoft.com/en-us/windows/win32/api/evntrace/ns-evntrace-trace_logfile_header)
+得到计入该线程的时间，`cpu_tick_100ns` 的单位是 100 纳秒。换线程、单位不明、计数无效、倒退、
+全程不增长或累计值不合理时，保留上述墙钟量，CPU 合计置空并列出原因。计数可能以十几毫秒为粒度。
+某一类帧上计数为零也不能证明线程空闲。不能据此计算单帧等待时间、游戏整体 CPU、GPU 耗时或实际显示延迟。
+
 ```powershell
 python tools/audit_frame_times.py "$run/raw/performance/fps" --pid $gamePid --birth $birth --start $utcStart --end $utcEnd --target-fps 60 --output "$run/main-frames.json"
 ```
