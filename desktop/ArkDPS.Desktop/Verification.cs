@@ -79,6 +79,13 @@ public partial class MainWindow
         Native.Restore(this, JsonSerializer.SerializeToElement(Native.Geometry(this)));
         await Settle();
         string normalGeometryBefore = JsonSerializer.Serialize(Native.Geometry(this));
+        WindowState = WindowState.Minimized;
+        await Settle();
+        Require(WindowState == WindowState.Minimized &&
+                JsonSerializer.Serialize(PlacementFields()["gui"]) == normalGeometryBefore,
+                "minimizing the main window overwrote its normal physical placement");
+        WindowState = WindowState.Normal;
+        await Settle();
         ToggleButton? enemyPin = null;
         var originalPanels = State.Get("layout").Get("panels").Items().ToArray();
         string firstId = originalPanels[0].Text("panel_id");

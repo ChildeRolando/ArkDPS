@@ -11,6 +11,8 @@ internal static class Native
 {
     [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll", SetLastError=true)] private static extern bool GetWindowRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsZoomed(IntPtr window);
     [DllImport("user32.dll", SetLastError=true)] private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW", SetLastError=true)] private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
     [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW", SetLastError=true)] private static extern IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value);
@@ -38,6 +40,14 @@ internal static class Native
     public static object Geometry(Window window)
     {
         var r = Bounds(window); return new { x=r[0], y=r[1], width=r[2], height=r[3] };
+    }
+    internal static object? NormalGeometry(Window window)
+    {
+        // LocationChanged can precede WPF's state change. Only persist a normal
+        // physical client placement when both WPF and the HWND are restored.
+        if (!window.IsVisible || window.WindowState != WindowState.Normal) return null;
+        var handle = Handle(window);
+        return handle == 0 || IsIconic(handle) || IsZoomed(handle) ? null : Geometry(window);
     }
     internal static void Place(Window window, System.Drawing.Rectangle rectangle)
     {

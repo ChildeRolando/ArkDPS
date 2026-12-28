@@ -475,7 +475,9 @@ public partial class MainWindow : Window
         {
             Native.Restore(this,layout.Get("gui"));
             foreach(var placement in layout.Get("huds").Items()) OpenHud(placement.Text("panel_id"),placement);
-            InitializeSettings();initialized=true;normalGeometry=Native.Geometry(this);
+            InitializeSettings();
+            normalGeometry = Native.NormalGeometry(this) ?? layout.Get("gui").Clone();
+            initialized=true;
             LivePage.ScrollToTop();
             if (layout.Bool("side_mode")) SetSideMode(true);
             panelLayoutChanged = true;
@@ -1124,8 +1126,8 @@ public partial class MainWindow : Window
     }
     private void RememberNormalGeometry()
     {
-        if (!sideMode && IsVisible && WindowState == WindowState.Normal)
-            normalGeometry = Native.Geometry(this);
+        if (!sideMode && Native.NormalGeometry(this) is { } bounds)
+            normalGeometry = bounds;
     }
     internal async Task SavePlacement()
     {
@@ -1135,7 +1137,7 @@ public partial class MainWindow : Window
     private Dictionary<string,object?> PlacementFields()
     {
         RememberNormalGeometry();
-        return new(){["gui"]=normalGeometry??Native.Geometry(this),
+        return new(){["gui"]=normalGeometry,
             ["huds"]=Huds.Values.Select(h=>h.Placement()).ToArray(),["side_mode"]=sideMode};
     }
     internal void OpenHud(string id,JsonElement placement=default)
