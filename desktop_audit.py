@@ -10,6 +10,7 @@ import time
 from uuid import uuid4
 
 from log_context import LogContext
+from snapshot_adapter import PairMismatch
 from collection_failures import can_contain_feature_failure
 from event_probe import native_queue_reset_receipt, sanitize_stream_gap_failure
 from metrics import (sanitize_native_async_capture, sanitize_native_queue_failure, sanitize_native_pipe_failure,
@@ -275,7 +276,7 @@ KEY_EVENTS = {
     'lifecycle_state': ('previous', 'state'),
     'capture_health': None,  # Sanitized before the journal mode is applied.
     'event_gap': ('error_type', 'code'),
-    'capture_retry': ('error_type', 'code', 'window_failure', 'native_window'),
+    'capture_retry': ('error_type', 'code', 'pair_mismatch', 'window_failure', 'native_window'),
     'capture_error': ('error_type', 'code', 'cursor_failure', 'window_failure', 'stream_gap_failure'),
     'history_error': ('code',),
     'history_notice_error': ('code',),
@@ -356,6 +357,12 @@ def _capture_health_fields(data):
         value = data.get(name)
         if type(value) is int and value >= 0:
             result[name] = min(value, 2**31 - 1)
+    counts = data.get('pair_mismatches')
+    if type(counts) is dict:
+        known = {key: counts[key] for key in PairMismatch.MESSAGES if key in counts}
+        if (known and all(type(n) is int and n > 0 for n in known.values())
+                and sum(known.values()) <= result.get('retry_count', 0)):
+            result['pair_mismatches'] = known
     window = sanitize_native_window(data.get('native_window'))
     if window is not None and window['attempts'] <= result.get('retry_count', 0):
         result['native_window'] = window
@@ -723,6 +730,12 @@ class DesktopCaptureJournal:
                     data.pop('queue_reset')
             if kind in ('capture_retry', 'capture_error') and isinstance(data, dict):
                 data = dict(data)
+                mismatch = data.pop('pair_mismatch', None)
+                if (kind == 'capture_retry' and data.get('code') == 'read_failed'
+                        and type(mismatch) is str and mismatch in PairMismatch.MESSAGES):
+                    data['pair_mismatch'] = mismatch
+                    if 'reason' in data:
+                        data['reason'] = PairMismatch.MESSAGES[mismatch]
                 native = sanitize_native_window(data.pop('native_window', None))
                 if kind == 'capture_retry' and native is not None:
                     data['native_window'] = native

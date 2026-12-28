@@ -346,6 +346,40 @@ def test_transport_gap_freezes_without_archiving_or_inventing_zero():
     assert total(r) == 150.
 
 
+@pytest.mark.parametrize('lifecycle, frames, reason', [
+    (True, False, 'lifecycle_changed'),
+    (False, True, 'counter_roster_frame'),
+    (True, True, 'both'),
+])
+def test_snapshot_only_pair_mismatch_rejects_entire_read_then_recovers(lifecycle, frames, reason):
+    collector, runtime, baseline = begin()
+    collector.advance(damage=900.)
+    collector.sample['captured_monotonic'] = 2.
+    if lifecycle:
+        collector.after = dict(collector.lifecycle, target='private_target')
+    if frames:
+        collector.roster = replace(collector.roster, frame=12)
+    with pytest.raises(CaptureRetry) as retry:
+        runtime.poll(collector)
+    error = retry.value.__cause__
+    assert isinstance(error, FrameMismatch)
+    assert error.reason == reason
+    assert 'private_target' not in str(retry.value)
+    assert runtime.feed.sequence == baseline.sequence
+    assert runtime.sessions.latest_sample == baseline.sample
+    assert total(runtime) == 100.
+    assert not runtime.sessions.pop_archives()
+
+    collector.after = None
+    collector.advance(time=12., frame=12, damage=125.)
+    collector.sample['captured_monotonic'] = 3.
+    recovered = runtime.poll(collector)
+    assert recovered.generation == baseline.generation
+    assert recovered.sequence == baseline.sequence + 1
+    assert runtime.display_sample()['captured_monotonic'] == 3.
+    assert total(runtime) == 125.
+
+
 @pytest.mark.parametrize('fault', ['lifecycle', 'roster', 'ownership'])
 def test_unstable_pair_cannot_publish_or_advance_generation(fault):
     c, r, _ = begin()

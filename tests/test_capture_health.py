@@ -1,14 +1,16 @@
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 from collection_presentation_events import presentation_events
 
 import desktop_bridge
-from collector import NativeClockBusy
+from collector import BattleChanged, NativeClockBusy
 from desktop_bridge import CollectionWorker, DesktopState, _CaptureHealth, _capture_retry_code
 from event_capture import CaptureRetry
 from event_probe import CallbackBusyMark
+from test_battle_lifecycle import FakeCollector
 
 
 @pytest.mark.parametrize(('cause', 'expected'), [(OSError('private failure'), 'read_failed'),
@@ -151,3 +153,125 @@ def test_worker_logs_typed_stale_and_recovery_without_debug(tmp_path, monkeypatc
     assert events[1]['gap_ms'] == 2600
     assert [value['captured_monotonic'] for kind, value in presentation_events(worker.events.queue)
             if kind == 'sample'] == pytest.approx([0., 2.6])
+
+
+def test_pair_counts_survive_heartbeat_and_unrelated_failure_then_clear():
+    events = []
+    health = _CaptureHealth(events.append)
+    context = dict(generation=1, active=True)
+    health.observe(now=0, started=0, captured=0, **context)
+    health.observe(now=3, started=2, code='read_failed', pair_mismatch='both', **context)
+    health.observe(now=33, started=32, code='read_failed', pair_mismatch='lifecycle_changed', **context)
+    health.observe(now=34, started=33, code='sample_unavailable', **context)
+    health.observe(now=35, started=34, captured=35, **context)
+    health.observe(now=38, started=37, code='read_failed', **context)
+    assert [e['phase'] for e in events] == ['stale', 'still_stale', 'recovered', 'stale']
+    assert events[0]['pair_mismatches'] == {'both': 1}
+    assert events[1]['pair_mismatches'] == events[2]['pair_mismatches'] == dict(both=1, lifecycle_changed=1)
+    assert events[2]['code'] == 'sample_unavailable' and events[2]['retry_count'] == 3
+    assert 'pair_mismatches' not in events[3]
+
+
+def run_snapshot_worker(tmp_path, monkeypatch, steps, *, debug=False):
+    """Real session, runtime, worker and journal with synthetic reads and time."""
+    clock = 0.
+    state = DesktopState(tmp_path / 'state')
+    worker = CollectionWorker(state)
+    worker.set_debug_mode(debug)
+    worker.history = None
+    diagnostics = desktop_bridge.ConnectionDiagnostics()
+    target = SimpleNamespace(adb_path='adb', serial='serial', diagnostics=diagnostics)
+    pending = iter(steps)
+    views = []
+
+    class Reader(FakeCollector):
+        def connect(self, *, locate):
+            assert not locate
+            self.reads = 0
+            self.after = None
+
+        def locate_lifecycle(self):
+            pass
+
+        def close(self):
+            pass
+
+        def read(self):
+            nonlocal clock
+            action, duration = next(pending)
+            if action == 'disconnect':
+                raise BattleChanged('connection lost')
+            frame = 1 if action == 'new' else self.sample['frame'] + 1
+            self.advance(frame, frame, frame * 10.)
+            self.after = (dict(self.lifecycle, target='scene') if action in ('life', 'both') else None)
+            if action in ('frames', 'both'):
+                self.roster = replace(self.roster, frame=frame + 1)
+            self.sample['captured_monotonic'] = clock
+            clock += duration
+            return super().read()
+
+    def wait(delay):
+        nonlocal clock
+        while not worker.events.empty():
+            state.accept(*worker.events.get_nowait())
+        views.append((state.status()[0], state.last and state.last['captured_monotonic']))
+        clock += delay
+        if len(views) >= len(steps):
+            worker.stop.set()
+
+    reader = Reader()
+    reader.diagnostics = diagnostics
+    monkeypatch.setattr('collection_session.Collector', lambda *_args, **_kwargs: reader)
+    monkeypatch.setattr(desktop_bridge, 'ROOT', tmp_path)
+    monkeypatch.setattr(desktop_bridge, 'time', SimpleNamespace(monotonic=lambda: clock))
+    desktop_bridge_age = desktop_bridge.observation_age
+    monkeypatch.setattr(desktop_bridge, 'observation_age', lambda sample: desktop_bridge_age(sample, clock))
+    monkeypatch.setattr(desktop_bridge, 'resolve_configured', lambda _config: target)
+    monkeypatch.setattr(worker.stop, 'wait', wait)
+    config = worker.effective[0]
+    state.expect_connection_request(config, worker.request(config, False))
+    worker.run()
+    path, = (tmp_path / 'state' / 'captures').glob('wpf-*.jsonl')
+    rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()]
+    assert len(views) == len(steps) and next(pending, None) is None
+    return (views, [r['data'] for r in rows if r['kind'] == 'capture_retry'],
+            [r['data'] for r in rows if r['kind'] == 'capture_health'])
+
+
+@pytest.mark.parametrize('debug', [False, True])
+def test_snapshot_worker_reports_mixed_rejections_across_22_second_gap(tmp_path, monkeypatch, debug):
+    failures = [('life', .4), ('frames', .4), ('both', .4)] * 11 + [('life', .4), ('frames', 1.2)]
+    views, retries, events = run_snapshot_worker(
+        tmp_path, monkeypatch, [('ok', 0.), *failures, ('ok', 0.)], debug=debug)
+    assert views[4:-1] == [('stale', 0.)] * 32
+    assert views[-1][0] in ('live', 'degraded') and views[-1][1] == pytest.approx(22.)
+    assert retries[0]['pair_mismatch'] == 'lifecycle_changed'
+    assert all(r['code'] == 'read_failed' for r in retries + events)
+    assert all(r['event_backend'] == r['observer_status'] == 'disabled' for r in events)
+    assert [(e['phase'], e['retry_count']) for e in events] == [('stale', 4), ('recovered', 35)]
+    assert events[0]['pair_mismatches'] == dict(lifecycle_changed=2, counter_roster_frame=1, both=1)
+    assert events[1]['pair_mismatches'] == dict(lifecycle_changed=12, counter_roster_frame=12, both=11)
+    assert events[1]['gap_ms'] == 22000
+    if debug:
+        assert len(retries) == 4
+        assert all(b['monotonic'] - a['monotonic'] >= 5 for a, b in zip(retries, retries[1:]))
+    else:
+        assert len(retries) == 1 and 'reason' not in retries[0]  # Identical throttled samples coalesce.
+
+
+@pytest.mark.parametrize('boundary', ['new', 'disconnect'])
+def test_snapshot_worker_does_not_recover_a_previous_episode(tmp_path, monkeypatch, boundary):
+    steps = [('ok', 0.), ('life', 1.), ('frames', 1.), (boundary, 0.)]
+    if boundary == 'disconnect':
+        steps.append(('ok', 0.))
+    views, retries, events = run_snapshot_worker(
+        tmp_path, monkeypatch, steps + [('both', 4.), ('ok', 0.)], debug=True)
+    assert views[2] == ('stale', 0.)
+    if boundary == 'disconnect':
+        assert views[3] == ('disconnected', 0.)
+    assert [e['phase'] for e in events] == ['stale', 'stale', 'recovered']
+    assert [e['retry_count'] for e in events] == [2, 1, 1]
+    assert events[1]['pair_mismatches'] == events[2]['pair_mismatches'] == {'both': 1}
+    assert events[2]['gap_ms'] == 4400
+    if boundary == 'new':
+        assert events[0]['generation'] + 1 == events[1]['generation'] == events[2]['generation']

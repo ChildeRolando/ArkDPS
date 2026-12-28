@@ -19,7 +19,7 @@ import uuid
 
 from autochess_context import (NATIVE_AUTOCHESS_CHARACTER_COUNTERS, native_autochess_scope_id,
                                native_autochess_event_identity)
-from snapshot_adapter import BattleStatisticsAdapter, FrameMismatch, AdapterError, MappingUnavailable
+from snapshot_adapter import BattleStatisticsAdapter, FrameMismatch, PairMismatch, AdapterError, MappingUnavailable
 from terminal_counters import terminal_counter_resolution
 from event_capture import (LiveEventCapture, CaptureRetry, read_event_batch,
                            acknowledge_event_batch, read_terminal_mark, source_attribution_batch,
@@ -1092,8 +1092,12 @@ class BattleFeed:
         if hasattr(collector, 'event_capability'):
             sample['event_capability'] = deepcopy(collector.event_capability)
         self.current_lifecycle = after
-        if before != after or sample['frame'] != roster.frame:
-            raise FrameMismatch('生命周期或累计/编队帧在读取期间变化')
+        lifecycle_changed = before != after
+        frames_differ = sample['frame'] != roster.frame
+        if lifecycle_changed:
+            raise PairMismatch('both' if frames_differ else 'lifecycle_changed')
+        if frames_differ:
+            raise PairMismatch('counter_roster_frame')
         if tuple(sample['battle_identity']) != tuple(before['battle']):
             raise FrameMismatch('快照不属于当前单例战局')
         if sample.get('state') != before.get('state'):

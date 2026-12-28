@@ -52,7 +52,7 @@ from panel_model import (Category, EventAvailability, PanelConfig, Ranking, Rate
                          rows_from_statistics, settled_boss_damage_rates, team_status, format_compact)
 import stage_names
 from game_assets import current as game_assets, display_enemies, display_statistics
-from snapshot_adapter import FrameMismatch
+from snapshot_adapter import FrameMismatch, PairMismatch
 
 PROTOCOL_VERSION = 1
 MAX_MESSAGE = 32 * 1024 * 1024
@@ -2133,6 +2133,15 @@ class DesktopState:
         return None
 
 
+def _capture_retry_cause(error):
+    # A busy wrapper can conceal a deeper read or transport failure.
+    for _ in range(16):
+        if error.__cause__ is None:
+            return error
+        error = error.__cause__
+    return None
+
+
 def _capture_retry_code(error, observation_kind, observation_reason):
     if observation_kind == 'scope_unavailable' and observation_reason == NATIVE_PC_AUTOCHESS_SCOPE_UNVERIFIED:
         return 'autochess_scope_unverified'
@@ -2140,13 +2149,7 @@ def _capture_retry_code(error, observation_kind, observation_reason):
         return 'mapping_unavailable'
     code = ('lifecycle_transition' if observation_kind in ('waiting', 'preparing', 'terminal', 'end', 'gap')
             else 'capture_retry')
-    # A busy wrapper can conceal a deeper read or transport failure.
-    for _ in range(16):
-        if error.__cause__ is None:
-            break
-        error = error.__cause__
-    else:
-        return code
+    error = _capture_retry_cause(error)
     if isinstance(error, CallbackBusyMark):
         return 'callback_busy'
     if isinstance(error, NativeClockBusy):
@@ -2178,8 +2181,10 @@ class _CaptureHealth:
         self.gap_since = self.last_notice = self.reason = None
         self.retries = 0
         self.native_window = {}
+        self.pair_mismatches = {}
 
-    def observe(self, *, now, started, generation, active, captured=None, code=None, native_window=None):
+    def observe(self, *, now, started, generation, active, captured=None, code=None, native_window=None,
+                pair_mismatch=None):
         if not active:
             self.reset()
             return
@@ -2189,6 +2194,8 @@ class _CaptureHealth:
         if code is not None and self.captured is not None:
             self.reason = code
             self.retries += 1
+            if code == 'read_failed' and type(pair_mismatch) is str and pair_mismatch in PairMismatch.MESSAGES:
+                self.pair_mismatches[pair_mismatch] = self.pair_mismatches.get(pair_mismatch, 0) + 1
             if native_window is not None:
                 for key, value in native_window.items():
                     self.native_window[key] = self.native_window.get(key, 0) + value
@@ -2224,6 +2231,8 @@ class _CaptureHealth:
             values['gap_ms'] = round((now - self.gap_since) * 1000)
         if self.native_window:
             values['native_window'] = self.native_window.copy()
+        if self.pair_mismatches:
+            values['pair_mismatches'] = self.pair_mismatches.copy()
         try:
             self.emit(values)
         except Exception:
@@ -3132,6 +3141,8 @@ class CollectionWorker:
                                 publish_collection_presentation(runtime, 'retry', rejection=rejection, error=recovered)
                                 code = _capture_retry_code(exc, observed_kind if current_observation else None,
                                                            observed_reason if current_observation else None)
+                                cause = _capture_retry_cause(exc) if code == 'read_failed' else None
+                                mismatch = cause.reason if isinstance(cause, PairMismatch) else None
                                 active = (current_revision == self._request_revision and (lifecycle == 'playing' or
                                           code in ('mapping_unavailable', 'autochess_scope_unverified')))
                                 # An independent bracket can also be rejected
@@ -3139,7 +3150,8 @@ class CollectionWorker:
                                 window = (sanitize_native_window(getattr(exc.__cause__, 'native_window', None))
                                           if isinstance(exc.__cause__, NativeClockBusy) else None)
                                 capture_health.observe(now=finished, started=started,
-                                    generation=sessions.generation, active=active, code=code, native_window=window)
+                                    generation=sessions.generation, active=active, code=code,
+                                    native_window=window, pair_mismatch=mismatch)
                                 if lifecycle == 'playing' or isinstance(exc, MappingRetry):
                                     retries += 1
                                     now = time.monotonic()
@@ -3150,6 +3162,7 @@ class CollectionWorker:
                                         audit('capture_retry', {
                                             'error_type': type(exc).__name__,
                                             'code': code, 'window_failure': barrier_failure_context(exc),
+                                            **({'pair_mismatch': mismatch} if mismatch else {}),
                                             'native_window': window,
                                             **({'retry_target_ms': round((retry_at - read_perf) * 1000, 2)}
                                                if retry_at is not None else {}),
