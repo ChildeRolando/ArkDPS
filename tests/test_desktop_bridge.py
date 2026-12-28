@@ -1118,6 +1118,32 @@ def test_json_lines_handshake_state_error_and_clean_exit(tmp_path):
     assert values[3]['state']['status'] == 'waiting'
 
 
+def test_chart_format_is_negotiated_without_modifying_the_recording(tmp_path):
+    fixture = Path(__file__).resolve().parents[1] / 'desktop/ArkDPS.Desktop.Tests/Fixtures/enemy-chart.json'
+    expected = json.loads(fixture.read_text(encoding='utf8'))
+    source = copy.deepcopy(expected['telemetry'])
+    state = DesktopState(tmp_path)
+    state.accept('sample', dict(sample(), enemy=source, captured_monotonic=time.monotonic()))
+    messages = [dict(version=1, id=1, op='hello', enemy_chart='chart_v1'),
+                dict(version=1, id=2, op='snapshot'), dict(version=1, id=2, op='snapshot'),
+                dict(version=1, id=3, op='hello', enemy_chart='unknown'),
+                dict(version=1, id=4, op='hello'), dict(version=1, id=5, op='snapshot')]
+    output = io.StringIO()
+    serve(io.StringIO(''.join(json.dumps(m)+'\n' for m in messages)), output, state)
+    lines = output.getvalue().splitlines()
+    replies = [json.loads(line) for line in lines]
+    assert len(replies) == len(messages) and all(reply['ok'] for reply in replies)
+    assert replies[0]['result']['enemy_chart'] == 'chart_v1' and lines[1] == lines[2]
+    assert 'enemy_chart' not in replies[3]['result'] and 'enemy_chart' not in replies[4]['result']
+    for index, reply in enumerate(replies):
+        view = reply['state']['enemy']
+        # The ordinary display resolver also provides a name and code.
+        assert view.pop('rows')[0]['uid'] == 'target'
+        want = expected['display' if index < 3 else 'telemetry']
+        assert view == {k: v for k, v in want.items() if k != 'rows'}
+    assert state.last['enemy'] == expected['telemetry'] == source
+
+
 def test_bad_json_is_diagnostic_not_protocol_corruption(tmp_path):
     output = io.StringIO()
     serve(io.StringIO('not JSON\n'), output, DesktopState(tmp_path))

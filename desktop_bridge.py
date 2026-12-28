@@ -3615,9 +3615,29 @@ class _ConfigSave:
         threading.Thread(target=run, name='ArkDPS config save', daemon=True).start()
 
 
+def _desktop_chart(snapshot):
+    """Project the chart for a requesting WPF peer, leaving the recorded telemetry intact."""
+    enemy = snapshot.get('enemy')
+    if not enemy:
+        return snapshot
+    view = enemy.copy()
+    view.pop('snapshot_observation', None)
+    # chart_v1 fields match EnemyView.ReadChartPoint. Only presence/coverage
+    # flags are normalized. Do not round numbers or fill missing HP with zero.
+    view['chart_v1'] = [
+        (p.get('game_time'), p.get('entered_total_hp'), p.get('total_hp_complete', p.get('hp_complete')) is True,
+         p.get('remaining_hp'), p.get('remaining_hp_complete', p.get('hp_complete')) is True,
+         p.get('our_effective_damage'), p.get('our_damage_known') is True,
+         p.get('our_damage_complete') is not False, p.get('break_before') is True)
+        for p in view.pop('series', None) or ()
+    ]
+    return dict(snapshot, enemy=view)
+
+
 def serve(input_stream, output, state, worker=None, *, internal_capture=False):
     """Versioned UTF-8 JSON Lines: hello, snapshot/state/error, quit/bye."""
     handshake = False
+    compact_chart = False
     pending = None
     timings = TimingWindow(lambda: state.layout.performance_diagnostics,
         lambda kind, data: _write_diagnostic_event(kind, data), source='worker_stdio')
@@ -3728,6 +3748,9 @@ def serve(input_stream, output, state, worker=None, *, internal_capture=False):
                 result = dict(transport='stdio-jsonl', worker='ArkDPS Python', version=PROTOCOL_VERSION,
                               python=sys.version.split()[0], executable=sys.executable, frida=frida_version,
                               request_replay=True, deferred_save=True, game_assets=game_assets().desktop_atlases())
+                compact_chart = cmd.get('enemy_chart') == 'chart_v1'
+                if compact_chart:
+                    result['enemy_chart'] = 'chart_v1'
                 if state.native_hook_profile is not None:
                     result['native_hook_candidate'] = state.native_hook_profile
                 kind = 'hello'
@@ -3818,8 +3841,9 @@ def serve(input_stream, output, state, worker=None, *, internal_capture=False):
             advance('snapshot')
             if getattr(worker, 'effective', None) is not None:
                 state.effective_connection = worker.effective[0]
+            snapshot = state.snapshot()
             reply = dict(version=PROTOCOL_VERSION, id=request_id, kind=kind, ok=True,
-                         result=result, state=state.snapshot())
+                         result=result, state=_desktop_chart(snapshot) if compact_chart else snapshot)
         except Exception as exc:
             diagnostic('failed', error=type(exc).__name__)
             reply = dict(version=PROTOCOL_VERSION, id=request_id,

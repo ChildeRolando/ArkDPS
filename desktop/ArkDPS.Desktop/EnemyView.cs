@@ -405,7 +405,7 @@ public partial class MainWindow
             shownEnemy=enemy;
             EnemyChart.DamageLabel=DamageLabel(enemy.Text("damage_scope"));
             UpdateEnemyRows(enemy.Get("rows"));
-            UpdateEnemyChart(enemy.Get("series"));
+            UpdateEnemyChart(enemy);
         }
         if(!ready && EnemyChart.Points.Count>0)
             enemyGapStart??=EnemyChart.Points[^1].GameTime;
@@ -575,37 +575,63 @@ public partial class MainWindow
             if(!retained.Contains(enemyRows[index])) enemyRows.RemoveAt(index);
     }
 
-    private void UpdateEnemyChart(JsonElement series)
+    private void UpdateEnemyChart(JsonElement enemy)
     {
-        var samples=series.Items().Where(point=>EnemyNumber(point,"game_time").HasValue).ToArray();
-        if(samples.Length==0) return;
-        double lastTime=samples[^1].Number("game_time");
+        var samples=ReadChartPoints(enemy);
+        if(samples.Count==0) return;
+        double lastTime=samples[^1].GameTime;
         if(enemyGapStart is double start && lastTime>start)
         {
             enemyGaps.Add((start,lastTime));
             enemyGapStart=null;
         }
-        enemyGaps.RemoveAll(gap=>gap.End<samples[0].Number("game_time"));
+        enemyGaps.RemoveAll(gap=>gap.End<samples[0].GameTime);
         EnemyChart.SetData(ProjectEnemyPoints(samples,enemyGaps));
     }
 
-    internal static IReadOnlyList<EnemyPoint> ProjectEnemyPoints(JsonElement[] samples,
+    internal static IReadOnlyList<EnemyPoint> ReadChartPoints(JsonElement enemy)
+    {
+        var packed=enemy.Get("chart_v1");
+        bool compact=packed.ValueKind!=JsonValueKind.Undefined;
+        var series=compact ? packed : enemy.Get("series");
+        if(compact && series.ValueKind!=JsonValueKind.Array) throw new JsonException("敌方曲线格式错误");
+        var points=new List<EnemyPoint>(series.ValueKind==JsonValueKind.Array ? series.GetArrayLength() : 0);
+        foreach(var sample in series.Items())
+        {
+            if(ReadChartPoint(sample,compact) is EnemyPoint point) points.Add(point);
+        }
+        return points;
+    }
+
+    // The compact row is the projection returned by desktop_bridge._desktop_chart.
+    // A non-negotiating worker still sends the original named telemetry fields.
+    private static EnemyPoint? ReadChartPoint(JsonElement row,bool compact)
+    {
+        if(compact && (row.ValueKind!=JsonValueKind.Array || row.GetArrayLength()!=9))
+            throw new JsonException("敌方曲线点格式错误");
+        JsonElement Field(int index,string key)=>compact ? row[index] : row.Get(key);
+        if(EnemyValue(Field(0,"game_time"),true) is not double time) return null;
+        bool total=compact ? row[2].GetBoolean() : EnemyComplete(row,"total_hp_complete");
+        bool remaining=compact ? row[4].GetBoolean() : EnemyComplete(row,"remaining_hp_complete");
+        bool known=compact ? row[6].GetBoolean() : row.Bool("our_damage_known");
+        bool damage=compact ? row[7].GetBoolean() : row.Get("our_damage_complete").ValueKind!=JsonValueKind.False;
+        bool gap=compact ? row[8].GetBoolean() : row.Bool("break_before");
+        return new EnemyPoint(time,EnemyValue(Field(1,"entered_total_hp"),total),total,
+            EnemyValue(Field(3,"remaining_hp"),remaining),remaining,
+            known ? EnemyValue(Field(5,"our_effective_damage"),damage) : null,damage,gap);
+    }
+
+    internal static IReadOnlyList<EnemyPoint> ProjectEnemyPoints(IReadOnlyList<EnemyPoint> samples,
         IReadOnlyList<(double Start,double End)> gaps)
     {
-        var next=new List<EnemyPoint>(samples.Length);
-        foreach(var sample in samples)
+        if(samples.Count==0 || (gaps.Count==0 && !samples[0].BreakBefore)) return samples;
+        var next=new List<EnemyPoint>(samples.Count);
+        foreach(var point in samples)
         {
-            double time=sample.Number("game_time");
-            if(gaps.Any(gap=>time>gap.Start && time<gap.End)) continue;
-            bool totalComplete=EnemyComplete(sample,"total_hp_complete");
-            bool remainingComplete=EnemyComplete(sample,"remaining_hp_complete");
-            bool damageComplete=sample.Get("our_damage_complete").ValueKind!=JsonValueKind.False;
-            bool breaks=next.Count>0 && (sample.Bool("break_before") ||
-                gaps.Any(gap=>next[^1].GameTime<=gap.Start && time>=gap.End));
-            next.Add(new EnemyPoint(time,EnemyNumber(sample,"entered_total_hp",totalComplete),totalComplete,
-                EnemyNumber(sample,"remaining_hp",remainingComplete),remainingComplete,
-                sample.Bool("our_damage_known") ? EnemyNumber(sample,"our_effective_damage",damageComplete) : null,
-                damageComplete,breaks));
+            if(gaps.Any(gap=>point.GameTime>gap.Start && point.GameTime<gap.End)) continue;
+            bool breaks=next.Count>0 && (point.BreakBefore ||
+                gaps.Any(gap=>next[^1].GameTime<=gap.Start && point.GameTime>=gap.End));
+            next.Add(point with {BreakBefore=breaks});
         }
         return next;
     }
@@ -613,9 +639,12 @@ public partial class MainWindow
     private static bool EnemyComplete(JsonElement data,string key) =>
         data.Get(key).ValueKind==JsonValueKind.Undefined ? data.Bool("hp_complete") : data.Bool(key);
 
-    private static double? EnemyNumber(JsonElement data,string key,bool complete=true)
+    private static double? EnemyNumber(JsonElement data,string key,bool complete=true) =>
+        EnemyValue(data.Get(key),complete);
+
+    private static double? EnemyValue(JsonElement data,bool complete)
     {
-        double value=data.Number(key,double.NaN);
+        double value=data.TryNumber(double.NaN);
         // Zero is a reading only when coverage certifies it; an empty lower bound has no value.
         return double.IsFinite(value) && value>=0 && (value>0 || complete) ? value : null;
     }

@@ -1,0 +1,27 @@
+{
+  "telemetry": {
+    "status": "ready",
+    "snapshot_observation": {"frame": 120},
+    "rows": [{"uid": "target"}],
+    "totals": {"entered_total_hp": 112.5},
+    "last_point": {"game_time": 4, "our_damage_complete": false},
+    "series": [
+      {"game_time": 1, "entered_total_hp": 0, "remaining_hp": 60, "hp_complete": false, "our_effective_damage": 42, "our_damage_known": false, "break_before": true},
+      {"game_time": 2, "entered_total_hp": 0, "remaining_hp": 0, "hp_complete": true, "remaining_hp_complete": false, "our_effective_damage": 0, "our_damage_known": true},
+      {"game_time": 3.25, "entered_total_hp": 112.5, "total_hp_complete": true, "remaining_hp": null, "our_damage_known": true, "our_effective_damage": 0, "our_damage_complete": false, "break_before": true},
+      {"game_time": 4, "entered_total_hp": 112.5, "total_hp_complete": true, "remaining_hp": 0, "remaining_hp_complete": true, "our_effective_damage": 11.75, "our_damage_known": true, "our_damage_complete": false}
+    ]
+  },
+  "display": {
+    "status": "ready",
+    "rows": [{"uid": "target"}],
+    "totals": {"entered_total_hp": 112.5},
+    "last_point": {"game_time": 4, "our_damage_complete": false},
+    "chart_v1": [
+      [1, 0, false, 60, false, 42, false, true, true],
+      [2, 0, true, 0, false, 0, true, true, false],
+      [3.25, 112.5, true, null, false, 0, true, false, true],
+      [4, 112.5, true, 0, true, 11.75, true, false, false]
+    ]
+  }
+}

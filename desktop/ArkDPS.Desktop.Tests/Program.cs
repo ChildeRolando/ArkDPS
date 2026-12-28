@@ -379,7 +379,7 @@ internal static class Program
              {"game_time":17,"remaining_hp":500,"remaining_hp_complete":true,"break_before":true},
              {"game_time":18,"remaining_hp":200,"remaining_hp_complete":true}]
             """);
-        var samples = recovery.RootElement.EnumerateArray().ToArray();
+        var samples = MainWindow.ReadChartPoints(JsonSerializer.SerializeToElement(new { series = recovery.RootElement }));
         var points = MainWindow.ProjectEnemyPoints(samples, Array.Empty<(double, double)>());
         Check("the producer gap is visible even without an unavailable UI reply",
             !points[0].BreakBefore && points[1].BreakBefore && !points[2].BreakBefore);
@@ -388,6 +388,26 @@ internal static class Program
         Check("the UI fallback still skips old points inside a gap",
             legacyPoints.Count == 2 && legacyPoints[1].BreakBefore);
         Console.WriteLine("PASS_ENEMY_CHART_GAPS 3 assertions (projection only; no windows/input)");
+        using var fixture = JsonDocument.Parse(File.ReadAllText(Path.Combine(
+            AppContext.BaseDirectory, "Fixtures", "enemy-chart.json")));
+        var named = MainWindow.ReadChartPoints(fixture.RootElement.GetProperty("telemetry"));
+        var packed = MainWindow.ReadChartPoints(fixture.RootElement.GetProperty("display"));
+        Check("chart projection preserves every reading and flag", packed.SequenceEqual(named) && packed.Count == 4);
+        var curve = MainWindow.ProjectEnemyPoints(packed, Array.Empty<(double, double)>());
+        Check("a first marker has no prior link; later breaks survive", !curve[0].BreakBefore && curve[2].BreakBefore);
+        Check("unknown zero stays unknown, positive lower bound survives",
+            curve[0].TotalHp == null && curve[0].RemainingHp == 60 && !curve[0].RemainingComplete && curve[0].Damage == null);
+        Check("verified zeros and per-field completeness override the fallback",
+            curve[1].TotalHp == 0 && curve[1].RemainingHp == null && curve[1].Damage == 0 && curve[1].DamageComplete);
+        var gap = new[] { (1d, 4d) };
+        var after = MainWindow.ProjectEnemyPoints(packed, gap);
+        Check("stale replies and worker gap handling agree in both formats",
+            after.Count == 2 && after[1].BreakBefore && after.SequenceEqual(MainWindow.ProjectEnemyPoints(named, gap)));
+        bool malformedRejected = false;
+        try { MainWindow.ReadChartPoints(JsonSerializer.SerializeToElement(new { chart_v1 = new[] { new[] { 1, 2 } } })); }
+        catch (JsonException) { malformedRejected = true; }
+        Check("a truncated compact row is never a complete sample", malformedRejected);
+        Console.WriteLine("PASS_ENEMY_CHART_WIRE 6 assertions (shared fixture, coverage and gaps)");
         using var observedEnemy = JsonDocument.Parse("""
             {"name":"源石虫","lifecycle":"departed","first_observed_frame":185,
              "last_present_frame":416,"last_hp_observed_frame":398,

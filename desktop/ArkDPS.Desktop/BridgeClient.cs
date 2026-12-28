@@ -169,7 +169,7 @@ internal sealed class BridgeClient : IAsyncDisposable
     }
     public async Task ConnectAsync(TimeSpan? timeoutOverride = null, CancellationToken cancellationToken = default)
     {
-        var hello=await RequestAsync("hello",timeoutOverride:timeoutOverride ?? StartupTimeout,
+        var hello=await RequestAsync("hello",new() { ["enemy_chart"]="chart_v1" },timeoutOverride:timeoutOverride ?? StartupTimeout,
             cancellationToken:cancellationToken);Hello=hello.Get("result");
     }
     private void ReadReplies()
