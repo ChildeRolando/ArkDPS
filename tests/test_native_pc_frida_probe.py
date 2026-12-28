@@ -1,5 +1,6 @@
 """Exercise the Windows probe against owned IL2CPP callback and memory fixtures."""
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -8,8 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_windows_probe_preserves_healing_shield_skill_order_and_exact_native_binding():
+    writer = Path(os.environ.get('ARKDPS_PROBE_FIXTURE_ROOT', ROOT))
     result = subprocess.run(['node', str(ROOT / 'tests' / 'native_pc_frida_probe_fixture.js'),
-                             str(ROOT / 'event_probe_native_pc.js')],
+                             str(writer / 'event_probe_native_pc.js')],
                             cwd=ROOT, text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
@@ -43,7 +45,7 @@ def test_producer_initial_witness_and_raw_destroy_boundary_use_actual_callback_e
     result = subprocess.run(['node', str(ROOT / 'tests/native_pc_boundary_fixture.js')],
                             cwd=ROOT, text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert json.loads(result.stdout) == {'owned_boundary_cases': 12, 'live_game': False}
+    assert json.loads(result.stdout) == {'owned_boundary_cases': 19, 'live_game': False}
 
 
 def test_terminal_only_queue_read_requires_real_destroy_fence_and_never_weakens_normal_read():

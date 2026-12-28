@@ -1,0 +1,174 @@
+{
+  "causal_inference": false,
+  "date": "2026-12-17",
+  "mechanism_only": true,
+  "observed": {
+    "actions": [
+      {
+        "frame": 360,
+        "observed": 361,
+        "op": "deploy",
+        "state": "confirmed",
+        "submitted": 360
+      },
+      {
+        "frame": 470,
+        "observed": 471,
+        "op": "deploy",
+        "state": "confirmed",
+        "submitted": 470
+      }
+    ],
+    "client": "2.8.01",
+    "collector_started_by_test": false,
+    "elapsed_from_active_ms": 180180,
+    "event_order": [
+      "ready",
+      "requested",
+      "started",
+      "running",
+      "ended",
+      "released",
+      "reclaimed"
+    ],
+    "external_capture": "not_requested",
+    "file_observation_sha256": "0259590dd73379ddd5159ac0182a5642f17d02601af402bf1d96197d2da4f99f",
+    "final_frame": 4377,
+    "index_sha256": "6b1a02957bad9414a10a56089be21fad71cbb322e42e02eb1c6bed7e5e8fe5d6",
+    "scene_sha256": "4de6e2b8f4d69222b6be83495528201e2fd411edf7f8ff1048bfdb6930fd8903",
+    "fault_sha256": null,
+    "natural_end": true,
+    "observed_while_running": true,
+    "outcome": "victory",
+    "process_exit": "late_sdk_exit",
+    "process_reclaimed": true,
+    "product_validation": "not_run",
+    "ready_after_birth_ms": 40358,
+    "ready_to_start_ms": 645,
+    "received_events": 7,
+    "released_before_reclaimed": true,
+    "schema": "arkdps.session-trial/1",
+    "service_exit": {
+      "database": 0,
+      "service": 1
+    },
+    "service_reclaimed": true,
+    "speed": 1,
+    "stage": "main_01-07",
+    "start_mode": "external",
+    "start_signals": 1,
+    "subscribed_before_ready": true
+  },
+  "prior_interruption": {
+    "final_frame": 4379,
+    "forced": true,
+    "index_sha256": "2c13aafd054a5b4b6d32b2579b5e39be0bd6cbae8296d793e283033e2a0f5692",
+    "scene_sha256": "4de6e2b8f4d69222b6be83495528201e2fd411edf7f8ff1048bfdb6930fd8903",
+    "fault_sha256": null,
+    "trace_sha256": "8d590f1a68601b42768cc2a865210a8b2cc4aad508d9deb3f5c279244dc6f20e",
+    "received_events": 7,
+    "original_state": "interrupted",
+    "reason": "IntegrityError: wrong_or_unclean_root",
+    "lossless": false,
+    "natural": true,
+    "outcome": "victory",
+    "root_exit": "0x00000001",
+    "speed": 1,
+    "strict_credit": false,
+    "window_close": {
+      "elapsed_ms": 7794,
+      "requested": true,
+      "status": "timeout"
+    }
+  },
+  "production_acceptance": false,
+  "release": {
+    "after_release_to_stop_file_ms": 1505,
+    "forced": false,
+    "host_exit": 1,
+    "late_sdk_exit": "0xC0000005",
+    "lossless": false,
+    "root_exit": "0x00000000",
+    "window_close_ms": 1892
+  },
+  "schema": "arkdps.external-session-evidence/1",
+  "scope": "dedicated_local_client",
+  "verified_client": {
+    "resource_version": "26-12-04-09-50-50-85827892",
+    "source_sha256": "f6f09b2ab985f17b5c16ac30a7182b807acfdba148c43acb7160f97925313c02"
+  },
+  "recovery": {
+    "date": "2026-12-17",
+    "client": "2.8.01",
+    "stage": "main_01-07",
+    "collector_started_by_test": false,
+    "matched": 31,
+    "status_rechecked": 5,
+    "deadline_delta_ns": 1069000,
+    "failure_to_reclaimed_ms": 4534,
+    "wrapper_sha256": "aa51847ff8002cfa6a55980fb6f1ff9e3c2024b74bf7a3191c65bc5bcbc0b6e5",
+    "index_sha256": "86d4181460fa05369712fa08fe8c30419ad33d2d57c33ed1ba36ddc4e66d3ec8",
+    "scene_sha256": "24352767f0813a6e5bb598b89a863cd52863d7fe4de2638632385a023d7ca135",
+    "fault_sha256": "16ba0a5877498666854e09ff4ccd212884a7725882ba0a02c66bf5d78ba73085",
+    "trace_sha256": "2a0fb708442a1ff3d291611e07b33696c18f8419cb5cce6abe803de2b52607cd",
+    "gate_started": false,
+    "retry": false,
+    "product_validation": "not_run",
+    "speed": 2,
+    "counts": {
+      "dispatched": 5,
+      "started": 4,
+      "reclaimed": 5,
+      "normal_planned": 1,
+      "normal_completed": 1,
+      "failed": 2,
+      "late_sdk": 5
+    },
+    "frames": [
+      4380,
+      4414,
+      4379,
+      null,
+      4378
+    ],
+    "outcomes": [
+      "victory",
+      "victory",
+      "victory",
+      null,
+      "victory"
+    ],
+    "execution": [
+      "completed",
+      "scene_failed",
+      "completed",
+      "external_not_ready",
+      "completed"
+    ],
+    "reclaimed": [
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "notice_counts": [
+      7,
+      7,
+      7,
+      3,
+      7
+    ],
+    "observed_in_battle": [
+      true,
+      true,
+      true,
+      false,
+      true
+    ],
+    "late_sdk": 5,
+    "all_lossless": false,
+    "first_failure_preserved": true,
+    "controller_sha256": "3895d670b36558528311b7f43dce2dffbf026fc1e21c8c94afa67fd27173412c"
+  }
+}

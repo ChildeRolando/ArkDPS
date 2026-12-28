@@ -1,0 +1,177 @@
+{
+  "schema": 1,
+  "date": "2026-12-15",
+  "kind": "android_maa_static_preflight",
+  "decision": "no_go",
+  "source_baseline": "43ed255fc521bb9b0e36c709e696522a377859c6",
+  "reason": "no_dedicated_android_instance_or_matching_local_assets",
+  "go_configurations": [],
+  "scope": "offline_review_of_retained_records",
+  "status": "offline_fail",
+  "exit_code": 1,
+  "counts": {
+    "pass": 0,
+    "pending": 0,
+    "fail": 0
+  },
+  "first_failure": null,
+  "attempts": [],
+  "warnings": [],
+  "actual_client_executions": 0,
+  "consecutive_three_runs_verified": false,
+  "normal_terminal_pass": false,
+  "normal_terminal": "unverified",
+  "whole_ticket_acceptance": false,
+  "isolation": {
+    "dedicated_instance_verified": false,
+    "installed_host_versions": {
+      "MuMu": "6.8.8.0",
+      "LDPlayer": "9.5.46.0"
+    },
+    "guest_android_version": null,
+    "guest_abi": null,
+    "installed_game_build": null,
+    "user_instances_connected": 0,
+    "adb_commands": 0,
+    "desktop_input_sent": false,
+    "maa_tasks_submitted": 0,
+    "reset_runs": 0
+  },
+  "unverified": [
+    "android_local_sdk_login",
+    "resource_delivery",
+    "gumjs_runtime",
+    "automatic_stage_and_deployment",
+    "frame_zero_and_root_coverage",
+    "terminal_tail_ack",
+    "unique_archive",
+    "offline_cold_start"
+  ],
+  "upstream_pc_only": {
+    "series": "168dc1c0-fcd4-4389-be8e-16ecad63b68d",
+    "live_sha256": "4025a6cc6b92c4dd573f1847665995a2e4cb04445437d5b4b778f7e398d57fa2",
+    "sandbox_starts": 3,
+    "battles": 6,
+    "publications": 1244,
+    "sdk_warnings": 3,
+    "normal_terminal_pass": false
+  },
+  "official": {
+    "source": "https://ak.hypergryph.com/downloads/android_lastest",
+    "checked_abi": "arm64-v8a",
+    "apk_size": 2000226133,
+    "etag": "\"6E9182C1AB277B78FDAAB4D927A07891-400\"",
+    "apk": "arknights-hg-2801.apk",
+    "libil2cpp_abis": [
+      "arm64-v8a",
+      "armeabi-v7a"
+    ],
+    "reference_version": "2.8.01",
+    "il2cpp_sha256": "5fc9093352c4d1aa83c8183a374360cdad7a38270ec4ab8455e4abbf72789c34",
+    "metadata_sha256": "bec7733070d3c621fe90723d5c5d44eb47199e69323323d04d1b4ae9070d22fd",
+    "manifest": "assets/AB/Android/hot_update_list.json",
+    "manifest_sha256": "9222a0ae9ff07c9ff58f237dfca4a6eaeaf5943e7e07ee8d6774233285ec3343",
+    "version_id": "26-11-20-07-13-06-54636737",
+    "ab_infos": 2617,
+    "windows_selector_refusal": "Unknown or inconsistent Windows resource manifest"
+  },
+  "candidate": {
+    "head": "17594bacd12d8f6dc7acd282050dc0f484f42e43",
+    "archive_sha256": "85c44300437276c0d8280b880a8b4673236fdd7c42472003c0d3b4918ab2261d",
+    "files": 695,
+    "release_manifest_sha256": "4fbcd34ed64665bf1a721a70ec1b4d7001a8b1a5f658a585058dcf2c96e1d25a",
+    "android_registry_sha256": "a48dd2b0885a21444c8ce2775c9a726f52bfec0def9daae25440eded6abcb848",
+    "assembled_source_sha256": "b24245c87f8b1003fa6b825189dfecef1299913a863f9df0addbd1475c8b9575",
+    "frida": "17.26.1",
+    "frida_client_sha256": "114525fd34dc0928b0718b25ad4fa515ec4ac756dcba7b92443cfd7ce9f830bd",
+    "server": "collector/frida-server/frida-server-17.26.1-android-x86_64.xz",
+    "server_sha256": "b51775e3e8f897800fd9bcd1a57cf27014b29436b08cac1ef2c157c4611fd04e"
+  },
+  "server": {
+    "commit": "7bb8769dab9ea6c77e71b4dc6b2a13d0dd5afb62",
+    "archive_sha256": "5873f7ec7d424bbc30026f435437217049d9ac190366b03b0d4c4438c343219c",
+    "jar_sha256": "8f0763ecf61af0b433520dc2f13491829caa9e0eca96adfa9e76ecc1ef75ea47",
+    "config_sha256": "0eed001bb7a90a9a647d6f76358d5a366eab27b346a523b386ae574ce65d76c0",
+    "hot_update_lists": 0,
+    "android": {
+      "resVersion": "26-11-27-15-06-12-14016618",
+      "clientVersion": "2.8.01"
+    }
+  },
+  "local_resources": {
+    "scope": "ARK-40 dedicated PC lab including controls and retained runs",
+    "windows_manifest_sha256": [
+      "6091e96d98a2f7ae23070910bb6e6c168a331e3baaffdb53dc8ac1b93319496c",
+      "050137925e2c636f5020673e5050f36e1c5ac0ba871461718352ddd86462b8b0",
+      "7a5a871211f06f0e5372b895d0a8780c383ff518f4b495676466c174a2a00a23"
+    ],
+    "matching_android_manifest": null
+  },
+  "maa": {
+    "exe_product_version": "6.23.3",
+    "runtime_version": null,
+    "stage": "activities/act3d0/level_act3d0_02",
+    "tasks": [
+      "BattleStartAll",
+      "BattleStartPre",
+      "SideStoryStage",
+      "SlowlySwipeToTheLeft",
+      "Stop"
+    ],
+    "sha256": {
+      "MAA.exe": "fb65b350531a813a329cc1a8e9fc4f331ca7bfa459301d51396de9da3094327d",
+      "MaaCore.dll": "58c1e1be1b990d305ad269fe8218c5a7ed651229550bdb58cb494596b02daa08",
+      "Python/asst/asst.py": "d17c05bec930bbf0bb19695b7b8a2021f36263b637723fd1386c76448080c7b6",
+      "resource/version.json": "edca1109054f8e9b17cc5cf3841873a1339fffbc72b6de1406ac14f7b73e2752",
+      "resource/tasks/tasks.json": "4fbecf0d8d40497285eabe7f6d774a6177a0bf4391fda0126f51ae4d20b178e4",
+      "resource/Arknights-Tile-Pos/overview.json": "3024c79ace8eb84e939bda420e1ccb47fdd427287dbcece911203c14b757317e",
+      "resource/Arknights-Tile-Pos/a003_02-activities-act3d0-level_act3d0_02.json": "c3b4dc1c98b945d01e16c4f73da8b768a8acca2534f11246be17514ca92212db"
+    },
+    "repository_jobs_sha256_lf": {
+      "of2-navigation-tasks.json": "a98852f56ac959004c199d71c5fb0cbef070656fd7917247b8ef550af5537f09",
+      "of2-summon-shield.json": "96f7a609860d0c7132e52b0b3dc7af3e1693cd06a1a212114740dfcac8798010"
+    }
+  },
+  "historical": {
+    "source": "of2-1fc1c5c-01/product",
+    "scope": "single_capture_published_counter_window",
+    "maa_version": "6.21.4",
+    "head": "1fc1c5cea400b4fc8ffc006358c31c1f7c936253",
+    "version": "2.7.91",
+    "stage": "OF-2",
+    "sha256": {
+      "maa-job.json": "2b32adda5c6d84164a7fd92a3a9274c29cbe61966023aeef9c59d7a03c377c8d",
+      "maa-callbacks.jsonl": "3ff0667af8fe2b26461ffc338779798c7fc38886a9f37523b1cc3eeb32ef2732",
+      "summary.json": "0c6563db5e9cc7e2972c86d8a5d36e3f461e277b01b1f496340cc1d837ab4dbe",
+      "capture.jsonl": "355c08cdd9f0c2686febb6ca24e6e25483e3d78e9ece03275257b8eed7a6c3f4"
+    },
+    "frames": [
+      27,
+      3068
+    ],
+    "publications": 494,
+    "events": 92,
+    "event_counts": {
+      "damage": 52,
+      "shield_absorbed": 34,
+      "healing": 6
+    },
+    "ended": false,
+    "last_status": "recording",
+    "current_candidate_refusal": "capture candidate differs from expected HEAD",
+    "derived_window_refusals": {
+      "cut_before_92": "MAA publications differ from the capture summary",
+      "remove_92": "raw events are missing from the delivered prefix",
+      "unknown_last_status": "MAA capture does not have one reliable event session"
+    },
+    "cut_before_92_before_fix": {
+      "complete": true,
+      "final_sequence": 91
+    }
+  },
+  "reproduction": {
+    "attachment": "recheck-ark49.py",
+    "sha256": "b6fab6a2faad74cd8c0a3fc04f6766b73bd8e375c3749f47d46c64c1c65f4ad5",
+    "static_checks_exit_code": 0
+  }
+}

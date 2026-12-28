@@ -11,6 +11,7 @@ internal readonly record struct NativePcReadiness(string Phase, string Label, bo
     internal const string Restart = "保持 ArkDPS 开启，正常重启游戏";
     internal const string NativePreparing = "ArkPie · 准备监听，等待监听就绪后再启动游戏";
     internal const string NativeArmed = "ArkPie · 监听已就绪，请启动游戏";
+    internal const string NativeLoaderFailed = "ArkPie · 事件组件加载失败，逐击统计不可用";
     internal bool Active => !string.IsNullOrEmpty(Label);
     internal bool NeedsAttention => Active && Phase != "connected";
 
@@ -74,7 +75,7 @@ internal readonly record struct NativePcReadiness(string Phase, string Label, bo
         // Frame-rate and counter samples can arrive even after event startup failed.
         // Connection diagnostics retain the original worker message.
         if (code == "loader_failed" && phase is ("failed" or "process_failed"))
-            return new("failed", "ArkPie · 事件组件加载失败，逐击统计不可用", true);
+            return new("failed", NativeLoaderFailed, true);
         if (phase is "failed" or "process_failed" or "cleanup_pending" || code.Length > 0)
             return new("failed", bootstrap.Text("error") is { Length: > 0 } reason
                 ? reason : "ArkPie · 监听准备未完成，请查看连接诊断", true);

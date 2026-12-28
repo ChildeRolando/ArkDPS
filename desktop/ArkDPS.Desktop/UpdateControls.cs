@@ -20,6 +20,7 @@ public partial class MainWindow
     private ReleaseVersion installedUpdateVersion;
     private CancellationTokenSource? updateDownloadCancellation;
     private bool manualUpdateCheck;
+    private Task? loggedFailedCheck;
     private bool startingUpdate;
 
     internal void InitializeReleaseUpdates(ReleaseVersion version, bool offline)
@@ -39,9 +40,15 @@ public partial class MainWindow
             await CheckForUpdates(ReleaseUpdates.Public, version, manual: true);
     }
 
-    private async Task CheckForUpdates(ReleaseUpdates updates, ReleaseVersion version, bool manual)
+    private async Task CheckForUpdates(ReleaseUpdates updates, ReleaseVersion version, bool manual, bool revalidate = false)
     {
         if (startingUpdate || manualUpdateCheck) return;
+        if (updates.CurrentLimit is { } limited)
+        {
+            if (manual) UpdateCheckStatus.Text = limited.Hint;
+            return;
+        }
+        long started = Stopwatch.GetTimestamp();
         if (manual)
         {
             manualUpdateCheck = true;
@@ -49,9 +56,12 @@ public partial class MainWindow
             SwitchUpdateButton.IsEnabled = false;
             UpdateCheckStatus.Text = "正在检查更新…";
         }
+        Task<ReleaseDiscovery>? check = null;
         try
         {
-            var discovery = await updates.Check(version);
+            check = revalidate ? updates.Revalidate(version) : updates.Check(version, automatic: !manual);
+            var discovery = await check;
+            experience?.UpdateCheck(check, true, discovery.Releases.Count != 0);
             if (quitting || closingRequested || startingUpdate) return;
             publicUpdateReleases = discovery.PublicReleases;
             if (availableUpdate is { } current && !discovery.Contains(current))
@@ -71,7 +81,14 @@ public partial class MainWindow
         }
         catch (Exception error) when (PortableUpdateHost.IsUpdateError(error))
         {
-            if (manual && !quitting) UpdateCheckStatus.Text = "暂时无法检查更新";
+            if (check != null) experience?.UpdateCheck(check, false, false);
+            if (check == null || !ReferenceEquals(loggedFailedCheck, check))
+            {
+                loggedFailedCheck = check;
+                App.UpdateHost?.LogFailure("check", version, error, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            }
+            if (manual && !quitting) UpdateCheckStatus.Text = error is UpdateRateLimitException limitedRequest
+                ? limitedRequest.Hint : "暂时无法检查更新";
         }
         finally
         {
@@ -156,6 +173,9 @@ public partial class MainWindow
     private async Task DownloadUpdateAsync(ReleaseUpdates updates, PortableUpdateHost host, ReleaseUpdate target)
     {
         if (updateDownloadCancellation != null || stagedUpdate != null || !ReferenceEquals(target, availableUpdate)) return;
+        long started = Stopwatch.GetTimestamp();
+        void LogPreparation(Exception error) =>
+            host.LogFailure("stage", target.Version, error, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         bool refreshCandidate = false;
         using var cancellation = new CancellationTokenSource();
         updateDownloadCancellation = cancellation;
@@ -182,6 +202,7 @@ public partial class MainWindow
             cancellation.Token.ThrowIfCancellationRequested();
             if (closingRequested || quitting || !ReferenceEquals(target, availableUpdate)) return;
             stagedUpdate = staged;
+            experience?.Stage(staged.Preparation);
             UsePackageNotes(staged.Notes);
             UpdateStatus.Text = $"v{target.Version} 已就绪";
             UpdateAction.Content = "重启并更新";
@@ -191,12 +212,14 @@ public partial class MainWindow
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
+            experience?.Stage("stage_cancelled");
             if (ReferenceEquals(target, availableUpdate) && !closingRequested && !quitting)
                 AllowUpdateRetry("已取消本次下载");
         }
         catch (UpdateAssetConflictException error)
         {
-            host.Log(error);
+            experience?.Stage("stage_failed");
+            LogPreparation(error);
             if (App.UpdateVerification != null) throw;
             if (ReferenceEquals(target, availableUpdate))
             {
@@ -206,7 +229,8 @@ public partial class MainWindow
         }
         catch (UpdateRequiresManualDownloadException error)
         {
-            host.Log(error);
+            experience?.Stage("stage_manual");
+            LogPreparation(error);
             if (!ReferenceEquals(target, availableUpdate)) return;
             UpdateStatus.Text = $"v{target.Version} 需要从发布页手动更新。";
             UpdateAction.Visibility = Visibility.Collapsed;
@@ -214,8 +238,15 @@ public partial class MainWindow
         }
         catch (Exception error) when (PortableUpdateHost.IsUpdateError(error))
         {
-            host.Log(error);
+            experience?.Stage("stage_failed");
+            LogPreparation(error);
             if (!ReferenceEquals(target, availableUpdate)) return;
+            if (error is UpdateRateLimitException rate)
+            {
+                AllowUpdateRetry(rate.Hint);
+                if (App.UpdateVerification != null) throw;
+                return;
+            }
             refreshCandidate = error is System.Net.Http.HttpRequestException
                 { StatusCode: System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Gone };
             AllowUpdateRetry(error is System.IO.IOException && (error.HResult & 0xffff) is 39 or 112
@@ -230,7 +261,7 @@ public partial class MainWindow
             if (!closingRequested && !quitting)
             {
                 SwitchUpdateButton.IsEnabled = !startingUpdate && !manualUpdateCheck;
-                if (refreshCandidate) _ = CheckForUpdates(updates, installedUpdateVersion, manual: true);
+                if (refreshCandidate) _ = CheckForUpdates(updates, installedUpdateVersion, manual: true, revalidate: true);
             }
         }
     }
@@ -253,7 +284,11 @@ public partial class MainWindow
         else if (stagedUpdate != null)
             await ApplyStagedUpdateAsync(confirm: true);
         else if (App.UpdateHost is { } host && availableUpdate is { CanDownload: true } target)
-            await DownloadUpdateAsync(activeUpdateService ?? ReleaseUpdates.Public, host, target);
+        {
+            var updates = activeUpdateService ?? ReleaseUpdates.Public;
+            if (updates.CurrentLimit is { } rate) AllowUpdateRetry(rate.Hint);
+            else await DownloadUpdateAsync(updates, host, target);
+        }
     }
 
     private async Task ApplyStagedUpdateAsync(bool confirm)
@@ -276,7 +311,7 @@ public partial class MainWindow
             {
                 try
                 {
-                    var discovery = await updates.Check(installedUpdateVersion);
+                    var discovery = await updates.Revalidate(installedUpdateVersion);
                     if (!discovery.Contains(update.Release))
                     {
                         publicUpdateReleases = discovery.PublicReleases;

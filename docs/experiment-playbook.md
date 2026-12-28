@@ -230,6 +230,36 @@ if not asst.set_instance_option(InstanceOptionType.adblite_enabled, '1'):
 - 守门干员的练度、技能和阵容会改变接敌时序；换了配置就重新预检，不要复用旧结论。
 - 本手册不覆盖所有召唤体系、特殊护盾、游戏/模拟器重启后的恢复。
 
+## ARK-41 PC 沙箱文件准备
+
+在仓库根目录用本机 Python 运行。`--inputs` 指向 ARK-39 原件目录，内含预检 JSON、复现说明、SK-5 回放及两份固定 ZIP。客户端继续使用 `D:\ArkDPS-ARK40\CN-2.8.01\game`。省略 `--output-name` 会在同一实验根下生成唯一目录。
+
+```powershell
+python -m acceptance.prepare_ark41 --inputs <ARK-39原件目录>
+```
+
+`prepare-result.json` 记录身份、逐名排除项、A/B 插件集合和两组各自的未来命令。`inventory.json` 记录落盘文件摘要。A 组含 `web_bridge.dll` 和 `BetterBattle.dll`，B 组另外含 `damage_meter.dll`，两组各有独立的候选包和空采集目录。失败时保留退出码与错误。已分配目录内的失败另写 `prepare-failure.json`，重试须使用新目录。
+
+`prepared_only` 仅确认文件准备。执行与运行时状态保持未就绪，正常终局未验证。现场须等 ARK-39 的实机 go 和获准的 ARK-40 LocalArknights 隔离配置。PID、进程出生、场景世代与采集范围由届时的实际运行填报。
+
+准备当前冻结的 rc.58 和普通模式 SK-5 时，显式加 `--profile rc58`。该配置使用 ARK-39 两组记录中的候选、框架及场景摘要，默认配置仍读取原 rc.56 输入。两种配置都只做文件准备。留存实机记录的离线串联使用同一验收协调器，命令与结果口径见[本机离线复核入口](native-pc-player-test-guide.md#ark-41-留存记录的离线协调入口)。
+
+跨局修复的未发布候选使用独立的 `--profile ark41-next-battle`。其源提交固定为 `17594bacd12d8f6dc7acd282050dc0f484f42e43`，组合树为 `c278a3e257ac43169c3b3a0c15cda2c4b6a93c08`。包内版本标签沿用 `1.0.0-rc.58`，不代表旧 rc.58 包或一次新发布；准备器分别固定两个包的提交、ZIP 和关键载荷摘要，不能互换。新输入目录保留固定预检、框架、SK-5 场景和复现说明，另放命名为 `ArkDPS-ark41-next-battle-17594bacd12d-win-x64.zip` 的新候选。它是干净提交构建包的原样副本，未拼入检出目录代码。
+
+```powershell
+python -B -X utf8 -m acceptance.prepare_ark41 --inputs <新候选输入目录> --profile ark41-next-battle
+```
+
+该配置生成新的 A/B 布局和空采集输出，继续记录 `execution_ready=false`、`runtime_ready=false`、`coexistence_go=false`。后续仅增加准备配置与证据的提交不改变包内运行代码身份。2026 年 12 月 15 日监督方另取得同一冻结配置连续三次独立启动、六局 SK-5 的现场证据，见[三连留存验收](native-pc-player-test-guide.md#12-月-15-日补充--一次命令连续三次启动的留存验收)；准备成功本身仍不授予执行许可。默认留存复核仍为原 rc.58，新配置须显式选择；原始超时与缺证拒绝保持有效。包、DLL、构建清单和逐文件摘要由现有[离线证据索引](../acceptance/local_runtime/evidence/ark41-offline-coordination-20261213.json) 的 `next_battle_candidate` 记录。
+
+只读复核新候选时，在复核请求 JSON 顶层显式填写 `"profile": "ark41-next-battle"`，并用 `--prepared` 指向该候选的独立准备目录。复核按固定清单核对每轮留存的包、提交、场景和归档。退出判定适用现行[限定 SDK 收尾告警规则](native-pc-player-test-guide.md#12-月-15-日补充--本机测试台的-sdk-退出告警)：完整数据及回收均通过，且同树 SDK 明确晚退时，才可带警告通过。刚好提交三轮且均通过时，`retained_order` 另查预约是否连续、时间是否重叠、配置是否一致及服务会话是否独立。各库内的 UID 可能相同，不能单凭 UID 比较跨库身份。离线复核不启动客户端，无法证明全程无人输入，不能用于整票验收。
+
+控制器摘要只适用于计划中实际启动的入口。留存计划的 `coexistence.entry` 必须为冻结的 `collector/acceptance/local_runtime/coexistence.py`，核验该文件的摘要；缺失、替换入口或路径重定向均拒绝。匹配候选的控制器身份须独立冻结，不能从请求中的摘要或当前工作树推定。
+
+留存复核先核对候选提交与压缩包摘要，再按无额外停留或停留 10 秒核对外部控制器。历史 rc.58 保留两项原摘要及原封存指纹。新候选对应的预期摘要见证据索引的 `next_battle_candidate.retained_controller_identity`。以两份既有模板为基准，仅将包摘要和期望提交绑定至已核实的新候选，其余字节须完全一致。实际文件按原始字节计算摘要，不能跨版本或跨配置复用。
+
+新候选的控制器摘要随输入记录和复核指纹一起保存。缺少文件、只改一项身份、未知配置或文件发生变化都不能通过。以上清单只用于离线比对，不证明已存在匹配的现场控制器，也不授权执行或扩展历史 SDK 例外。
+
 ## 相关文档
 
 - [文档导航](README.md)

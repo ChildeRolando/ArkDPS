@@ -1,7 +1,7 @@
 """Shared GUI/CLI lifecycle; default event observation can degrade to snapshots."""
 import math
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from autochess_context import native_local_player
 from battle_history import BattleRecord, HistoryError
@@ -115,9 +115,17 @@ class CollectionSession:
         from battle_lifecycle import BattleRuntime
         self.runtime = runtime if runtime is not None else BattleRuntime()
         self._pending_history = self.runtime.pending_history
-        self.runtime.record = lambda observation: self.audit('lifecycle_observation', observation)
+        self.runtime.record = self._record_lifecycle_observation
         if isinstance(self.runtime, BattleRuntime):
             self.runtime.record_terminal_ack = lambda decision: self._audit_diagnostic('terminal_ack_decision', decision)
+
+    def _record_lifecycle_observation(self, observation):
+        # Tag the audit copy before the ACK. A missing decision must not make
+        # a new capture look like an old journal with archive-only outcomes.
+        if (getattr(observation, 'kind', None) == 'end' and getattr(self.runtime, 'record_terminal_ack', None) is not None
+                and 'terminal_tail_version' in (observation.events or {})):
+            observation = replace(observation, events=dict(observation.events, terminal_ack_decision_version=1))
+        self.audit('lifecycle_observation', observation)
 
     def _is_native_pc(self):
         diagnostics = getattr(self.collector, 'diagnostics', None)
@@ -203,7 +211,7 @@ class CollectionSession:
             self.collector.event_capability = dict(status=self.event_status, error=self.event_error)
             if self.capture is None:
                 self.collector.locate_lifecycle()
-                self.audit('lifecycle_header', {'feed': self.runtime.feed.id})
+                self.audit('lifecycle_header', {'feed': self.runtime.feed.id, 'publication_version': 2})
         if self.capture is None:
             self.capture = LiveEventCapture(self.collector, self.observer, audit=self.audit)
 

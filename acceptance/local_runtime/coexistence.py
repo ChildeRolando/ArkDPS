@@ -637,9 +637,32 @@ def run(run_root, expected):
                  or result.get('capture_thread_stopped') is False) else 0
 
 
-if __name__ == '__main__':
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--run-root', type=Path, required=True)
-    parser.add_argument('--plan-sha256', required=True)
-    args = parser.parse_args()
-    raise SystemExit(run(args.run_root, args.plan_sha256))
+    parser.add_argument('--run-root', type=Path)
+    parser.add_argument('--plan-sha256')
+    parser.add_argument('--offline-ark41', type=Path, help='read-only retained-evidence request JSON')
+    preparation = parser.add_mutually_exclusive_group()
+    preparation.add_argument('--inputs', type=Path, help='prepare the fixed rc.58 inputs for offline review')
+    preparation.add_argument('--prepared', type=Path, help='verify and reuse a prior rc.58 preparation')
+    parser.add_argument('--output-dir', type=Path, help='fresh offline receipt directory')
+    args = parser.parse_args(argv)
+    if args.offline_ark41 is not None:
+        if (args.run_root is not None or args.plan_sha256 is not None or args.output_dir is None
+                or args.inputs is None and args.prepared is None):
+            parser.error('offline review requires preparation and output paths, with no live arguments')
+        from . import ark41_offline
+        try:
+            return ark41_offline.run(args.offline_ark41, args.output_dir,
+                                      inputs=args.inputs, prepared=args.prepared)
+        except ark41_offline.FILE_ERRORS:
+            print('ARK-41 offline request or output path rejected', file=sys.stderr)
+            return 1
+    if (args.run_root is None or args.plan_sha256 is None or args.inputs is not None
+            or args.prepared is not None or args.output_dir is not None):
+        parser.error('live coordination requires --run-root and --plan-sha256')
+    return run(args.run_root, args.plan_sha256)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

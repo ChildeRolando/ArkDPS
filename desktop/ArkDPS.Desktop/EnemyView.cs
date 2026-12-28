@@ -427,7 +427,7 @@ public partial class MainWindow
         EnemyEntered.Text=EnemyReading(totals,"entered_count",entryComplete);
         EnemyTotalHp.Text=EnemyReading(totals,"entered_total_hp",totalComplete);
         EnemyRemaining.Text=EnemyReading(totals,"remaining_hp",remainingComplete);
-        EnemyRemainingScope.Text=localHpUnverified ? "本家敌人归属未确认" : nativeCurrentHp ? "当前快照名单" : "仅场上存活实例";
+        EnemyRemainingScope.Text=localHpUnverified ? "本家敌人归属未确认" : nativeCurrentHp ? "当前记录的敌人" : "只算场上存活的敌人";
         EnemyOurDamageLabel.Text=DamageLabel(shownEnemy.Text("damage_scope"));
         EnemyOurDamage.Text=last.Bool("our_damage_known")
             ? EnemyReading(last,"our_effective_damage",damageComplete) : "—";
@@ -438,7 +438,7 @@ public partial class MainWindow
             "ready" => nativeCurrentHp ? "当前在场快照" : enemy.Bool("enemy_state_complete") ? "事件更新" : "快照读取",
             "locating" => "正在定位敌人",
             "stale" => "敌情快照不完整",
-            "unavailable" => "敌情遥测不可用",
+            "unavailable" => "暂时读不到敌人数据",
             _ => "等待敌情数据",
         };
         EnemyStatusText.Text=battleStatus switch
@@ -446,10 +446,10 @@ public partial class MainWindow
             "paused" => "战斗暂停" + (status=="ready" ? "" : " · "+enemyStatus),
             "ended" => "战斗结束" + (status=="ready" ? "" : " · "+enemyStatus),
             "finalizing" => "等待战斗结算",
-            "disconnected" => "采集连接中断",
+            "disconnected" => hasReading ? "连接中断，保留上次数据" : "尚未连接游戏",
             "previous" => "显示上次快照 · 等待新的战斗数据",
             "preparing" => hasReading ? "战斗准备中 · 显示上一局敌情" : "战斗准备中",
-            "frozen" => "战局冻结",
+            "frozen" => "数据已停止更新",
             "stale" => "战斗数据已过期",
             _ => enemyStatus,
         };
@@ -457,8 +457,9 @@ public partial class MainWindow
         var hints=new List<string>();
         string error=enemy.Text("error");
         if(nativeCurrentHp && error.Length>0)
-            error=error=="enemy_sample_stale" ? "敌情快照已过期。" : "等待下一份可靠的敌情快照。";
-        if(error.Length>0) hints.Add(error);
+            error=error=="enemy_sample_stale" ? "敌情快照已过期。" : "正在等待新的敌人数据。";
+        EnemyStatusHint.ToolTip=error.Length>0 ? enemy.Text("error") : null;
+        if(error.Length>0) hints.Add(nativeCurrentHp ? error : "敌人数据未更新。若一直没有变化，请到「设置」检查连接。");
         if(!ready && hasReading) hints.Add(battleStatus is "preparing" or "previous"
             ? "显示上一局最后一次可用的敌情。" : "显示本局最后一次可用的敌情。");
         string entryHint = entryCoverage switch
@@ -518,13 +519,13 @@ public partial class MainWindow
         }
         EnemyStatusHint.Text=string.Join("\n",hints);
         EnemyEmpty.Visibility=enemyRows.Count==0 ? Visibility.Visible : Visibility.Collapsed;
-        EnemyEmpty.Text=status switch
+        EnemyEmpty.Text=battleStatus=="disconnected" ? "请到「设置」连接游戏，再进入战斗。" : status switch
         {
-            "ready" when ready => nativeCurrentHp ? "这份快照中未确认有在场敌人。" : "当前未确认有敌人入场。",
+            "ready" when ready => nativeCurrentHp ? "暂时没有发现还在场的敌人。" : "当前未确认有敌人入场。",
             "locating" => "正在定位敌人。",
-            "unavailable" => "敌人遥测不可用；干员统计不受影响。",
-            "stale" => "没有可显示的可靠敌情。",
-            _ => "等待可靠的敌情数据。",
+            "unavailable" => "暂时读不到敌人数据。可先到「实时战况」查看干员统计。",
+            "stale" => "敌人数据未更新。若战斗还在继续，请到「设置」点「重新连接」。",
+            _ => "进入战斗后，选择一名已出现的敌人查看血量。",
         };
         EnemyChartLegendTotal.Text = "已入场总血量  " + EnemyTotalHp.Text;
         EnemyChartLegendDamage.Text = EnemyOurDamageLabel.Text + "  " + EnemyOurDamage.Text;

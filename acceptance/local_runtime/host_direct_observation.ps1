@@ -194,7 +194,7 @@ function Wait-RootExit($Process, [int]$TimeoutMs, $Receipt) {
 function Get-ObservationOutcome([string]$LoopOutcome, [bool]$RootExited) {
     # Preserve the actual reason the observation loop broke. The root can
     # subsequently exit during cleanup; root_only_stop records that separately.
-    if ($LoopOutcome -in @('sdk_measurement_complete_or_refused','sdk_controller_exited')) {
+    if ($LoopOutcome -in @('sdk_measurement_complete_or_refused','sdk_controller_exited','coexistence_controller_failed')) {
         return $LoopOutcome
     }
     if ($RootExited) { return 'root_exited' }
@@ -827,6 +827,22 @@ try {
         Find-Children $owned $issues $allowedChildren $unregistered
         if ($root.Exited -and $rootExitSeen -lt 0) { $rootExitSeen = $clock.ElapsedMilliseconds }
         if ($sdkRoute) {
+            # The helper that owns the lobby deadline can finish while the SDK
+            # controller is still waiting for a reply. Poll the retained process
+            # handle, never an unrelated PID or a filename supplied by a peer.
+            if ($null -ne $coexistenceController -and $coexistenceController.WaitForExit(0)) {
+                if ($coexistenceController.Id -ne $receipt.coexistence_controller_pid) {
+                    throw 'Coexistence helper identity changed.'
+                }
+                $coexistenceCode = $coexistenceController.ExitCode
+                if ($coexistenceCode -isnot [int]) { throw 'Coexistence helper exit status unavailable.' }
+                if ($coexistenceCode -ne 0) {
+                    $receipt['coexistence_controller_exit'] = $coexistenceCode
+                    $receipt['coexistence_failure_observed_ms'] = $clock.ElapsedMilliseconds
+                    $receipt.outcome = 'coexistence_controller_failed'
+                    break
+                }
+            }
             $stopFile = Join-Path $private 'sdk-route-stop-request.json'
             if (Test-Path -LiteralPath $stopFile) {
                 $stopRequest = Get-Content -LiteralPath $stopFile -Raw | ConvertFrom-Json

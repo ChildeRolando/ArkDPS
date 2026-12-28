@@ -120,6 +120,8 @@ def test_native_character_counter_rows_keep_their_scope_without_player_or_team_t
     assert current['live_analysis']['scope_label'] == NATIVE_AUTOCHESS_CHARACTER_LABEL
     assert current['live_analysis']['team_total_damage'] is None
     assert current['live_analysis']['team_recent_dps'] is None
+    assert 'observed_team_total_damage' not in current['live_analysis']
+    assert 'partial_peak_dps' not in current['live_analysis']
     assert current['multiplayer_scope_unverified'] and current['multiplayer'] is None
     state.accept('autochess_scene', NativeAutoChessScene(('prior-match',), 'next', 4, 2, 'all'))
     waiting = state.snapshot()

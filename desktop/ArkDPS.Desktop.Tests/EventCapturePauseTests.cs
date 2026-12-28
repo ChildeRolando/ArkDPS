@@ -35,6 +35,10 @@ internal static class EventCapturePauseTests
         string? evidence = Environment.GetEnvironmentVariable("ARKDPS_EVENT_CAPTURE_EVIDENCE_DIR");
         if (!string.IsNullOrWhiteSpace(evidence)) Directory.CreateDirectory(evidence);
         string Status() => AutomationProperties.GetItemStatus(window.SideEventCaptureButton);
+        string Help() => AutomationProperties.GetHelpText(window.SideEventCaptureButton);
+        string Tooltip() => window.SideEventCaptureButton.ToolTip as string ?? "";
+        bool HasDiagnostic(string reason) => Tooltip().StartsWith(Help(), StringComparison.Ordinal) &&
+            Tooltip().Contains("诊断信息\n" + reason) && !Status().Contains(reason) && !Help().Contains(reason);
 
         void Publish(string state = "running", bool paused = false, bool wanted = false,
             bool supported = true, string reason = "", int revision = 1)
@@ -81,7 +85,7 @@ internal static class EventCapturePauseTests
             window.ContentRoot.Visibility = Visibility.Collapsed;
             window.Status.Text = "正在统计";
             window.SideDataStatus.GetBindingExpression(TextBlock.TextProperty)!.UpdateTarget();
-            foreach (string skin in new[] { "lone-trail", "people", "babel" })
+            foreach (string skin in new[] { "lone-trail", "lone-trail-modern", "people", "babel" })
             {
                 Theme.Apply(skin);
                 localError.SetValue(window, "");
@@ -90,16 +94,16 @@ internal static class EventCapturePauseTests
                     window.SideEventCaptureButton.Content as string == "暂停采集" && window.SideEventCaptureButton.IsEnabled &&
                     window.SideEventCaptureButton.Focusable && window.SideEventCaptureButton.IsTabStop &&
                     AutomationProperties.GetName(window.SideEventCaptureButton) == "暂停采集");
-                Check(skin + " pause help explains the coarse statistics option",
-                    AutomationProperties.GetHelpText(window.SideEventCaptureButton) == "遭遇卡顿时可以暂停事件采集，仅保留粗口径统计。" &&
-                    window.SideEventCaptureButton.ToolTip as string == "遭遇卡顿时可以暂停事件采集，仅保留粗口径统计。");
+                Check(skin + " pause help covers ongoing totals, frame rate and the permanent gap",
+                    Help() == "游戏卡顿时，可以暂停记录每次攻击和治疗。\n总伤害、总治疗和帧率会继续更新。暂停期间的明细无法补回。" &&
+                    Tooltip() == Help());
                 Capture(skin, "running");
 
                 pending.SetValue(window, true); requested.SetValue(window, true);
                 update.Invoke(window, null);
                 Check(skin + " local request pending never claims producer pause confirmation",
                     window.SideEventCaptureButton.Content as string == "正在暂停…" && !window.SideEventCaptureButton.IsEnabled &&
-                    Status() == "等待采集端确认" && !window.State.Get("event_capture_control").Bool("paused"));
+                    Status() == "正在确认暂停，请稍候。" && !window.State.Get("event_capture_control").Bool("paused"));
                 pending.SetValue(window, false);
                 Publish("pausing", wanted: true);
                 Check(skin + " producer pausing remains disabled until confirmation",
@@ -109,8 +113,9 @@ internal static class EventCapturePauseTests
                 Publish("paused", paused: true, wanted: true);
                 Check(skin + " only confirmed pause offers resume",
                     window.SideEventCaptureButton.Content as string == "继续采集" && window.SideEventCaptureButton.IsEnabled &&
-                    Status() == "事件已暂停 · 快照与FPS继续" &&
-                    window.SideEventCaptureButton.ToolTip as string == "低压力场景可以恢复事件采集，获取更多细口径统计信息。");
+                    Status() == "逐次记录已暂停，累计统计和帧率仍在更新。" &&
+                    Help() == "点「继续采集」，从现在起记录每次攻击和治疗。\n暂停期间的明细无法补回。" &&
+                    Tooltip() == Help());
                 fps.Invoke(window, new object[] { JsonSerializer.SerializeToElement(new
                 {
                     game_fps = new { status = "ok", fps = 45, source = "dxgi_present", sample_seq = skin.Length,
@@ -123,26 +128,33 @@ internal static class EventCapturePauseTests
                 Publish("resuming", paused: true);
                 Check(skin + " resuming uses the requested action without inventing running state",
                     window.SideEventCaptureButton.Content as string == "正在继续…" && !window.SideEventCaptureButton.IsEnabled &&
-                    window.State.Get("event_capture_control").Bool("paused"));
+                    Status() == "正在确认恢复，请稍候。" && window.State.Get("event_capture_control").Bool("paused"));
                 Capture(skin, "resuming");
 
                 Publish("error", reason: "采集端拒绝暂停", wanted: true);
                 Check(skin + " failed pause preserves actual running state and exposes retry",
                     window.SideEventCaptureButton.Content as string == "重试暂停" && window.SideEventCaptureButton.IsEnabled &&
-                    Status().Contains("采集端拒绝暂停") && !Status().Contains("事件已暂停"));
+                    HasDiagnostic("采集端拒绝暂停") && Status() == "操作失败，仍在记录。" &&
+                    Help().Contains("请点「重试暂停」") && Help().Contains("重新连接"));
                 Capture(skin, "error");
                 Publish("error", paused: true, reason: "采集端拒绝恢复");
                 Check(skin + " failed resume preserves the confirmed paused action",
                     window.SideEventCaptureButton.Content as string == "重试继续" && window.SideEventCaptureButton.IsEnabled &&
-                    Status().Contains("采集端拒绝恢复"));
+                    HasDiagnostic("采集端拒绝恢复") && Status() == "操作失败，目前已暂停。" &&
+                    Help().Contains("请点「重试继续」") && Help().Contains("重新连接"));
+                Publish("error", wanted: true);
+                Check(skin + " missing failure detail still gives a retry and a recovery step",
+                    Tooltip() == Help() && Help().Contains("请点「重试暂停」") && Help().Contains("重新连接"));
 
                 Publish("unavailable", supported: false, reason: "当前后端不支持暂停");
                 Check(skin + " unsupported control explains its disabled state inline",
-                    !window.SideEventCaptureButton.IsEnabled && Status().Contains("当前后端不支持暂停") &&
+                    !window.SideEventCaptureButton.IsEnabled && HasDiagnostic("当前后端不支持暂停") &&
+                    Status().Contains("暂时不能") && Help().Contains("查看连接状态") &&
                     ToolTipService.GetShowOnDisabled(window.SideEventCaptureButton));
                 Publish("unavailable", reason: "等待观察者连接");
                 Check(skin + " temporary unavailable state retains its specific reason",
-                    !window.SideEventCaptureButton.IsEnabled && Status().Contains("等待观察者连接"));
+                    !window.SideEventCaptureButton.IsEnabled && HasDiagnostic("等待观察者连接") &&
+                    Help().Contains("等游戏连接后再试"));
                 Publish();
                 unavailable.SetValue(window, true); update.Invoke(window, null);
                 Check(skin + " cached producer state cannot enable pause while disconnected",
@@ -153,14 +165,15 @@ internal static class EventCapturePauseTests
             Publish();
             failure.Invoke(window, new object[] { "worker 拒绝命令" });
             Check("command rejection stays inline without changing the acknowledged producer state",
-                window.SideEventCaptureButton.Content as string == "重试暂停" && Status().Contains("worker 拒绝命令") &&
+                window.SideEventCaptureButton.Content as string == "重试暂停" && HasDiagnostic("worker 拒绝命令") &&
                 !window.State.Get("event_capture_control").Bool("paused"));
             Publish(revision: 2);
-            Check("a newer producer revision replaces an old request error", !Status().Contains("worker 拒绝命令"));
+            Check("a newer producer revision replaces an old request error",
+                !Status().Contains("worker 拒绝命令") && !Tooltip().Contains("worker 拒绝命令"));
             string original = window.State.GetRawText();
             ((Task)request.Invoke(window, null)!).GetAwaiter().GetResult();
             Check("a click without a live bridge cannot optimistically pause or start a worker",
-                window.State.GetRawText() == original && Status().Contains("采集连接不可用") &&
+                window.State.GetRawText() == original && HasDiagnostic("采集连接不可用") && Help().Contains("重新连接") &&
                 typeof(MainWindow).GetField("bridge", Private)!.GetValue(window) is null);
             window.State = JsonSerializer.SerializeToElement(new { }); update.Invoke(window, null);
             Check("older workers without the optional control remain safely unavailable", !window.SideEventCaptureButton.IsEnabled);

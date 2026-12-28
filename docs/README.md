@@ -6,6 +6,7 @@
 
 - [V1 设计基线](v1-design.md) — 已确认的产品规则、GUI/HUD、统计口径与验收边界。
 - [产品设计访谈](design-interview.md) — 设计问题与取舍过程。
+- [皮肤与控件重构](visual-redesign.md) — 皮肤构图、控件与图标的约定，附无窗口复查方法。
 - [开发备忘](development-notes.md) — 范围决定、已知限制和阶段结论。
 
 ## 实验与实证
@@ -38,14 +39,17 @@
 
 - [官服 PC Frida 生命周期与恢复约束](native-pc-frida-state-machine.md) — 状态转换、资源所有权、请求世代与覆盖验证。
 - [ARK-39 Framework 历史支持草稿（已撤回）](ark39-framework-support-draft.md) — 保留原启动失败与 Host 控制；12月12日已证实采集与沙箱复位，无损退出仍未通过，未发送咨询。
+- [ARK-42 连续运行与复位复核](range-series.md)  核对连续十轮、战中动作失败和等待超时后的独立复位。
+- [ARK-41 留存记录的离线协调入口](native-pc-player-test-guide.md#ark-41-留存记录的离线协调入口) — 候选准备、逐轮完整性与 SDK 收尾告警、离线派生负例及实际复核证据。
 
 - [单局战斗事件与计算要素挖掘](battle-event-research.md) — 当前采集边界、公开线索、事件矩阵和验证顺序。
+- [ARK-48 外部脚本调用](range-session.md)  配置普通关、等待生命周期通知、外部放行和复核回执。
 - [实机实验手册：MAA 作业、关卡路线与守门](experiment-playbook.md) — 怎么选图、查路线、写作业、守门和判定。
 - [底层能力实测](capability-validation.md) — 护盾、召唤归属、历史恢复的首轮实测。
 - [累计恢复与召唤归属补充实验](recovery-validation.md) — 设备端观察器、并发召唤、技能配置纠错。
 - [OF-2 只读采集实机测试站位](of2-test-plan.md) — OF-2 路线、时序与具体站位。
 - [重连后的历史数据](reconnect-research.md) — 已知证据与未决能力。
-- [MAA 实验作业目录](../acceptance/maa/README.md) — 可执行作业、回调和失败记录。
+- [MAA 实验作业目录](../acceptance/maa/README.md) — ARK-49 官服 Android 2.8.01 的资源与实例缺口、OF-2 复核、历史作业及回调。
 
 ## 调研与对标
 
@@ -73,6 +77,7 @@
 - [WPF 桌面运行时与同包分发](desktop-runtime.md) — C#/Python 所有权、唯一 stdio v1 协议、运行时与可选依赖打包、离线验收边界。
 
 - [连接配置与 MuMu 自动检测](connection.md) — 连接目标、版本门禁和诊断。
+- [用户体验改善计划](experience-plan.md) — 授权与删除、数据范围、一次性诊断反馈及客户端离线验证。
 - [统计核心输入契约](statistics-core.md) — 离线统计核心的输入与口径。
 - [累计、生命周期与本地战绩](snapshot-adapter.md#本地战绩ark-8) — 冻结交接、版本化 BattleRecord、最近 100 局读取及故障诊断。
 - [实时事件采集入口与验收](event-capture.md) — 可选观察器、共享采集入口、覆盖语义和宿主机验收命令。
@@ -88,3 +93,4 @@
 - [ADR 0003：WPF 展示与 Python 子进程](adr/0003-wpf-python-worker.md)
 - [ADR 0002：接敌伤害与治疗使用独立活跃区间](adr/0002-separate-engagement-windows.md)
 - [ADR 0006：元素爆条伤害按最后元素损伤来源归属](adr/0006-elemental-burst-attribution.md)
+- [ADR 0007：皮肤可独立构图，沿用共同的操作和统计含义](adr/0007-skin-composition.md)

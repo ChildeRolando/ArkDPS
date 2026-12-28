@@ -63,8 +63,15 @@ def run_worker(tmp_path, monkeypatch, *, factory=None, enabled=True, platform='n
         calls.append(('pc_startup_created', game_root, runtime_dir))
         return Startup()
 
+    # Injected providers own startup themselves. They must not fall through
+    # to an installed transport in either the legacy or ledger-only package.
     from native_pc import event_source
-    monkeypatch.setattr(event_source, '_native_pc_frida_runtime', startup)
+    if factory is None:
+        monkeypatch.setattr(event_source, '_native_pc_frida_runtime', startup)
+    else:
+        def unexpected_start(*_args, **_kwargs):
+            pytest.fail('injected provider must not start a second observer')
+        monkeypatch.setattr(event_source, '_native_pc_hook_runtime', unexpected_start)
 
     def diagnostic(source):
         return ConnectionDiagnostics(status=DetectionStatus.READY_UNIQUE, platform=source,

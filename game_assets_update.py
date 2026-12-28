@@ -302,7 +302,7 @@ def _proposals(loaded):
 
         if kind == 'portrait':
             add((lock['category'], lock['id'], 'portrait'), lock['sha256'])
-        elif kind in ('characters', 'enemies', 'units'):
+        elif kind in ('characters', 'operator_names', 'enemies', 'units'):
             for category, native_id, fields in data:
                 add((category, native_id, 'display'), fields if fields[0] else None)
         elif kind in ('stages', 'roguelike'):

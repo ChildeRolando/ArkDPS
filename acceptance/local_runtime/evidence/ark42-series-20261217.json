@@ -1,0 +1,167 @@
+{
+  "date": "2026-12-17",
+  "after_failed_skill": "completed",
+  "after_timeout": "completed",
+  "client": "2.8.01",
+  "continuous": {
+    "all_lossless": false,
+    "continuous_ten": true,
+    "counts": {
+      "dispatched": 10,
+      "failed": 0,
+      "late_sdk": 10,
+      "normal_completed": 10,
+      "normal_planned": 10,
+      "reclaimed": 10,
+      "started": 10
+    },
+    "new_client_starts": 0,
+    "product_validation": "not_run",
+    "recovered": [],
+    "reset_coverage": false,
+    "schema": "arkdps.scene-series-review/1",
+    "speed": 2,
+    "stage": "main_01-07"
+  },
+  "continuous_sha256": "eae3c9f6ef41e7bab6b4ceaae671da3c4b2b16b83a040255e390f53552a6bd4a",
+  "controller_sha256": "3895d670b36558528311b7f43dce2dffbf026fc1e21c8c94afa67fd27173412c",
+  "external_wait_ms": 32001,
+  "failed_skills": [
+    {
+      "frame": 480,
+      "observed": 487,
+      "state": "unavailable",
+      "submitted": 0
+    }
+  ],
+  "max_deploy_delay": 0,
+  "max_deploy_observation_delay": 1,
+  "ordinary_end_frames": [
+    4377,
+    4377,
+    4378,
+    4377,
+    4377,
+    4414,
+    4414,
+    4377,
+    4415,
+    4377
+  ],
+  "ordinary_exits": {
+    "late_sdk_exit": 10
+  },
+  "ordinary_outcomes": {
+    "victory": 10
+  },
+  "ordinary_startup": {
+    "checked": 10,
+    "max_ready_ms": 32528,
+    "min_ready_ms": 29441,
+    "queries": 10,
+    "refreshed": 10
+  },
+  "product_validation": "not_run",
+  "recovery": {
+    "all_lossless": false,
+    "continuous_ten": false,
+    "counts": {
+      "dispatched": 5,
+      "failed": 2,
+      "late_sdk": 5,
+      "normal_completed": 1,
+      "normal_planned": 1,
+      "reclaimed": 5,
+      "started": 4
+    },
+    "new_client_starts": 0,
+    "product_validation": "not_run",
+    "recovered": [
+      "action_failure",
+      "external_timeout"
+    ],
+    "reset_coverage": true,
+    "schema": "arkdps.scene-series-review/1",
+    "speed": 2,
+    "stage": "main_01-07"
+  },
+  "recovery_exits": {
+    "late_sdk_exit": 5
+  },
+  "recovery_sha256": "86d4181460fa05369712fa08fe8c30419ad33d2d57c33ed1ba36ddc4e66d3ec8",
+  "recovery_startup": {
+    "checked": 5,
+    "max_ready_ms": 31885,
+    "min_ready_ms": 31089,
+    "queries": 5,
+    "refreshed": 5
+  },
+  "resources": "26-12-04-09-50-50-85827892",
+  "scene_sha256": "3ee2efa333071b5ea62efb8528aebe4bceb86468b29047952d068dab45489104",
+  "schema": "arkdps.separate-series-evidence/1",
+  "scope": "offline_local_scene_controller",
+  "timeout_battle_sent": false,
+  "verification_starts": 0,
+  "ordinary_admission": {
+    "ordinary_max_start_cpu_percent": 35,
+    "consecutive_samples": 8,
+    "pre_dispatch_elapsed_ms": [
+      27172,
+      8063,
+      8047,
+      9093,
+      8078,
+      8047,
+      8094,
+      8078,
+      8063,
+      8062
+    ],
+    "observed_max_final_streak_percent": [
+      30.9,
+      23,
+      24.5,
+      29.4,
+      19.8,
+      15.4,
+      17.5,
+      27.7,
+      25.8,
+      16.1
+    ],
+    "recovery_pre_dispatch_cpu_check": false,
+    "sampling_in_battle": false
+  },
+  "ordinary_runner_sha256": "0f25d9be58935d5bcf6ce57d72569bf66d43ba9e7189712e25b21b81c12cd63e",
+  "recovery_runner_sha256": "0a1ecafdbc1aed330d6ef29e284ff689eee031c0f66aef24504b385d8c4ce6b8",
+  "ordinary_deployments": [
+    {
+      "planned": 360,
+      "submitted": 360,
+      "observed": 361,
+      "confirmed": 10
+    },
+    {
+      "planned": 470,
+      "submitted": 470,
+      "observed": 471,
+      "confirmed": 10
+    }
+  ],
+  "recovery_end_frames": [
+    4380,
+    4414,
+    4379,
+    null,
+    4378
+  ],
+  "recovery_execution": [
+    "completed",
+    "scene_failed",
+    "completed",
+    "external_not_ready",
+    "completed"
+  ],
+  "source_is_live_offline_client": true,
+  "official_service_test": false
+}

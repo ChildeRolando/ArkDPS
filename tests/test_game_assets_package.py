@@ -1362,7 +1362,18 @@ def test_default_full_package_reports_existing_missing_names_and_portraits(tmp_p
     bundle, output = build_owned_package(tmp_path, monkeypatch, None, ROOT)
     receipt = json.loads((bundle / 'collector/game-assets-build.json').read_bytes())
     assert receipt['selection'] == 'bundled' and receipt['status'] == 'degraded'
-    assert receipt['version'] == '9e4ea0abcfc68e10d7a5dc0deb254ca766c68c18628487a527ef869e335d610a'
+    manifest = game_assets.MANIFESTS[0]
+    assert receipt['version'] == sha256((ROOT / manifest).read_bytes()).hexdigest()
+    library = game_assets.read_snapshot(bundle / 'collector', manifest)
+    operators = {
+        'char_002_amiya': '阿米娅', 'char_1001_amiya2': '阿米娅（近卫）',
+        'char_1037_amiya3': '阿米娅（医疗）', 'char_4152_morphs': '莫菲丝',
+        'char_4240_roland': '罗兰', 'char_4241_renatu': '初旬',
+    }
+    for native_id, name in operators.items():
+        unit = library.resolve_unit(native_id)
+        assert unit.name == name and unit.portrait_known
+    assert len({library.portrait_location(key) for key in operators}) == len(operators)
     missing = [warning for warning in receipt['warnings'] if warning['code'].startswith('missing_')]
     assert Counter(w['code'] for w in missing) == {'missing_portrait': 433, 'missing_name': 171}
     assert len({(w['code'], w['category'], w['id'], w['reason'], w['fallback']) for w in missing}) == 604
@@ -1434,7 +1445,8 @@ def test_zip_update_uses_target_hashes_and_restarts_both_readers(
             value['columns'], value['portraits'][OPERATOR]['index'] = 2, 1
             index.write_text(json.dumps(value))
         rewrite(candidate, lambda header: None)
-    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate)
+    icon = (ROOT / 'assets/arkdps.ico').read_bytes()
+    bundle, output = build_owned_package(tmp_path, monkeypatch, candidate, product_icon=icon)
     release = json.loads((bundle / 'metadata/release.json').read_bytes())
     selected = game_assets.load_snapshot(bundle / 'collector')
     assert selected.version == release['game_assets']['version']
@@ -1445,6 +1457,8 @@ def test_zip_update_uses_target_hashes_and_restarts_both_readers(
     donor = tmp_path / 'installed'
     shutil.copytree(bundle, donor)
     write_snapshot(donor / 'collector')
+    # A new application icon must not disqualify otherwise reusable game assets.
+    (donor / 'collector/assets/arkdps.ico').write_bytes(b'previous product icon')
     if change == 'missing':
         (donor / 'collector/assets/new/normal.png').unlink()
     elif change == 'corrupt':
@@ -1461,6 +1475,9 @@ def test_zip_update_uses_target_hashes_and_restarts_both_readers(
         for name, digest in release['files'].items():
             assert sha256(archive.read('ArkDPS/' + name)).hexdigest() == digest
         assert 'ArkDPS/collector/game-assets-build.json' in delta.namelist()
+        assert 'collector/assets/arkdps.ico' not in release['update_shared_paths']
+        assert delta.read('ArkDPS/collector/assets/arkdps.ico') == icon
+        assert 'collector/assets/game-assets.json' in release['update_shared_paths']
     request = tmp_path / 'case.json'
     history = product_projection(tmp_path, selected, monkeypatch)
     request.write_text(json.dumps(dict(full=str(full), layered=str(layered), donor=str(donor),
@@ -1474,6 +1491,8 @@ def test_zip_update_uses_target_hashes_and_restarts_both_readers(
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'package assets PASS' in result.stdout
     installed = tmp_path / 'installed-target/collector'
+    assert (installed / 'assets/arkdps.ico').read_bytes() == icon
+    assert (donor / 'collector/assets/arkdps.ico').read_bytes() == b'previous product icon'
     python_reader = RUN([sys.executable, '-I', '-c', '''
 import json, os, pathlib, sys
 root = pathlib.Path(sys.argv[1]).resolve()

@@ -35,7 +35,7 @@ public sealed class Inspector : Border
         get => compactReference;
         set
         {
-            if(compactReference==value && (!value || referenceReport?.Skin==Theme.Key)) return;
+            if(compactReference==value && (!value || owner==null || referenceReport?.Skin==Theme.Key)) return;
             compactReference=value;
             displayed=null;
             Empty();
@@ -60,13 +60,26 @@ public sealed class Inspector : Border
     internal void Empty()
     {
         displayed=null;
-        if(compactReference)
+        if(compactReference && owner!=null)
         {
             ShowReference().Reset();
             return;
         }
         UseFullReport();
         body.Children.Clear();
+        if(compactReference)
+        {
+            var glyph=new System.Windows.Shapes.Path
+            {
+                Data=Geometry.Parse("M1,1 H29 V22 H1 Z M18,8 H25 M18,13 H23 M5,18 C5,12 15,12 15,18 M10,5 A3,3 0 1 0 10,11 A3,3 0 1 0 10,5"),
+                StrokeThickness=1.5, HorizontalAlignment=HorizontalAlignment.Left, Margin=new Thickness(0,2,0,10)
+            };
+            glyph.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty,"MetricHighlight");
+            body.Children.Add(glyph);
+            body.Children.Add(Text("从排行选择干员",15,true));
+            body.Children.Add(Text("点击干员所在行，查看伤害构成与技能覆盖率。",12,false,"Muted",new Thickness(0,4,0,0)));
+            return;
+        }
         body.Children.Add(Text("干员详情",18,true,"Ink",new Thickness(0,0,0,7)));
         body.Children.Add(Text("从排行选择干员，查看伤害构成、技能覆盖和接敌速率。",12,false,"Muted"));
     }
@@ -81,7 +94,7 @@ public sealed class Inspector : Border
         var row=view.Get("source").Get(owner);
         if(row.ValueKind!=JsonValueKind.Object)
         {
-            if(bossScope || displayed is { } previous && (previous.Owner!=owner || previous.BossScope)) Empty();
+            if(bossScope || (compactReference && Child==body) || displayed is { } previous && (previous.Owner!=owner || previous.BossScope)) Empty();
             return;
         }
         var entries=view.Get("entries").Items().ToArray();
@@ -804,9 +817,10 @@ public sealed class Inspector : Border
                 content.Children.Add(dial);
                 title=Label(label,12,MetricMuted,true);
                 title.Margin=new Thickness(0,2,0,0);
-                title.TextWrapping=TextWrapping.Wrap;
+                title.TextWrapping=TextWrapping.NoWrap;
                 title.TextAlignment=TextAlignment.Center;
-                content.Children.Add(title);
+                content.Children.Add(new Viewbox { Child=title, StretchDirection=StretchDirection.DownOnly,
+                    HorizontalAlignment=HorizontalAlignment.Center });
                 Child=content;
                 AutomationProperties.SetAutomationId(this,"CompactOperatorRatio"+automationSuffix);
             }

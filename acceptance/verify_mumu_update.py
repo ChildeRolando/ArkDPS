@@ -83,6 +83,10 @@ def verify(directory, *, history_dir, expect_head, game_version, stage=None):
     start = first['event_watermark']['sequence']
     end = last['event_watermark']['sequence']
     by_sequence = captured_records(records)
+    # A nonzero opening baseline is legitimate. The victory must still cover
+    # every later delivered event, even if the saved counters agree with it.
+    require(all(type(seq) is int and 0 < seq <= end for seq in by_sequence),
+            'invalid raw sequence or event beyond the final watermark')
     require(0 <= start < end and end - start <= len(by_sequence), 'missing raw events for published coverage')
     events = [by_sequence[sequence] for sequence in range(start + 1, end + 1) if sequence in by_sequence]
     require(len(events) == end - start and events[-1]['frame'] <= last['frame']

@@ -37,6 +37,23 @@ def lock(root, name, kind, data, **fields):
                 sha256=sha256(raw).hexdigest(), rights='test fixture', local_path=path, **fields)
 
 
+def test_operator_names_include_alternate_professions_without_other_units(tmp_path):
+    medic = 'char_1037_amiya3'
+    sources = [
+        lock(tmp_path, 'main', 'operator_names', {
+            OPERATOR: {'name': '阿米娅', 'description': '<tag>术师</>'},
+            SUMMON: {'name': '召唤物'}, DEVICE: {'name': '装置'}}),
+        lock(tmp_path, 'patch', 'operator_names', {
+            'patchInfos': {OPERATOR: {}},
+            'patchChars': {medic: {'name': '阿米娅', 'profession': 'MEDIC'}}}),
+    ]
+    root = tmp_path / 'candidate'
+    update_game_assets(TARGET, sources, root)
+    library = game_assets.read_snapshot(root, MANIFEST)
+    assert library.unit_names() == {OPERATOR: '阿米娅', medic: '阿米娅'}
+    assert library.resolve_unit(OPERATOR).description == ''
+
+
 def stage(name, *, raw=STAGE, key='fixture_01'):
     entry = dict(levelId=raw, name=name, code='FX-1', stageType='ACTIVITY', zoneId='z')
     return {'stages': {key: entry, key + '#f#': dict(entry, name='难度别名')}}
@@ -596,7 +613,7 @@ def test_reviewed_aliases_use_restored_native_targets(
 
 @pytest.mark.parametrize('bundled', [False, True])
 @pytest.mark.parametrize('with_expected', [False, True])
-def test_legacy_stage_missing_names_remain_existing(tmp_path, bundled, with_expected):
+def test_stage_missing_names_remain_existing(tmp_path, bundled, with_expected):
     old = Path(__file__).resolve().parents[1] if bundled else tmp_path / 'old'
     if bundled:
         old_ids = ['Obt/Guide/level_guide_01', 'Obt/Guide/level_guide_02']
@@ -604,7 +621,11 @@ def test_legacy_stage_missing_names_remain_existing(tmp_path, bundled, with_expe
         write_snapshot(old, stage_name='')
         old_ids = [STAGE]
     header = json.loads((old / MANIFEST).read_bytes())
-    assert 'warnings' not in header
+    if bundled:
+        assert {w['id'] for w in header['warnings'] if w['category'] == 'stage'
+                and w['code'] == 'missing_name' and w['fallback'] == 'short_code'} == set(old_ids)
+    else:
+        assert 'warnings' not in header  # Legacy snapshots predate the warning list.
     previous = game_assets.load_snapshot(old)
     assert all(previous.resolve_stage(native_id).name == '' for native_id in old_ids)
     new_id = 'Activities/Fixture/level_new_nameless'

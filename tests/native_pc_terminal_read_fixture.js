@@ -1,7 +1,8 @@
 // Actual production queue/callback functions in owned memory; no live client.
 const assert=require('node:assert/strict'),path=require('node:path'),fs=require('node:fs'),vm=require('node:vm');
 const {fixture}=require('./native_pc_frida_probe_fixture.js');
-const sourcePath=path.join(__dirname,'..','event_probe_native_pc.js');
+const writer=process.env.ARKDPS_PROBE_FIXTURE_ROOT ?? path.join(__dirname,'..');
+const sourcePath=path.join(writer,'event_probe_native_pc.js');
 const json=value=>JSON.parse(JSON.stringify(value));
 function heal(f){
  const source=f.unit('char_owned_source',10),target=f.unit('char_owned_target',11);
@@ -102,7 +103,7 @@ for(const range of [[-1,4],[0.5,4],[1,3],[1,5],[5,4],[1,'4'],[null,4]]){
  assert.equal(reply.result.events.length,3);assert.equal(reply.result.retry,false);cases++;
 }
 {
- const f=fixture({platform:'android',sourcePath:path.join(__dirname,'..','event_probe_android2791.js')});
+ const f=fixture({platform:'android',sourcePath:path.join(writer,'event_probe_android2791.js')});
  assert.equal(f.messages.at(-1).terminal_read_version,undefined);
  assert.equal(f.context.rpc.exports.mark().terminal_read_version,undefined);
  assert.equal(f.context.rpc.exports.readTerminalEvents(0,0).terminal_read_rejection,'unsupported');cases++;

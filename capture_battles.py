@@ -17,7 +17,7 @@ from collector import Collector, BattleChanged, DEFAULT_ADB, DEFAULT_SERIAL
 from desktop_audit import CAPTURE_NAME, DesktopAuditReader
 from roster import CharacterEntry, RosterSnapshot
 from event_capture import CaptureRetry
-from event_probe import native_queue_reset_receipt
+from event_probe import native_queue_reset_receipt, unique_message_fields
 from log_context import LogContext
 from snapshot_adapter import AdapterError, MappingUnavailable
 
@@ -231,6 +231,21 @@ def _recorded_metrics(row, recorded, *, optional=True):
     return out
 
 
+def _published_statistics(actual, recorded, version):
+    """Old live views predate short rate windows. Never drop a recorded value."""
+    if version == 1 and isinstance(actual, dict) and isinstance(recorded, dict):
+        rows, old = actual.get('rows'), recorded.get('rows')
+        if isinstance(rows, dict) and isinstance(old, dict):
+            legacy = {}
+            for key, row in rows.items():
+                target = old.get(key)
+                if isinstance(target, dict) and 'short_damage_window' not in target and 'short_damage_window' in row:
+                    row = {k: v for k, v in row.items() if k != 'short_damage_window'}
+                legacy[key] = row
+            actual = dict(actual, rows=legacy)
+    return _same_statistics(actual, recorded)
+
+
 def _same_statistics(actual, recorded):
     if isinstance(actual, dict) and isinstance(recorded, dict):
         if actual.get('atomic_hp_settlement_version') == 8:
@@ -300,7 +315,7 @@ def _recorded_multiplayer(scope, recorded):
     return out
 
 
-def _same_lifecycle_state(actual, recorded):
+def _same_lifecycle_state(actual, recorded, *, publication_version=2):
     if 'multiplayer' in actual:
         actual = dict(actual, multiplayer=_recorded_multiplayer(actual['multiplayer'], recorded.get('multiplayer')))
     sample, old_sample = actual.get('last_sample'), recorded.get('last_sample')
@@ -308,7 +323,7 @@ def _same_lifecycle_state(actual, recorded):
         actual = dict(actual, last_sample=dict(sample, multiplayer=_recorded_multiplayer(
             sample['multiplayer'], old_sample.get('multiplayer'))))
     if 'statistics' in actual and 'statistics' in recorded:
-        return (_same_statistics(actual['statistics'], recorded['statistics'])
+        return (_published_statistics(actual['statistics'], recorded['statistics'], publication_version)
                 and _same_json({key: value for key, value in actual.items() if key != 'statistics'},
                                {key: value for key, value in recorded.items() if key != 'statistics'}))
     return _same_json(actual, recorded)
@@ -322,17 +337,82 @@ def same_archive(actual, recorded):
     return _same_lifecycle_state(actual, recorded)
 
 
+def _replay_archive(sessions, pending, recorded, outcomes, *, explicit=False):
+    """Replay the recorded transport decision after consuming the final tail.
+
+    BattleSessions only consumes observations. In a live run BattleRuntime
+    finishes the ACK afterwards, before CollectionSession hands off the archive.
+    Older journals have no separate transport row. Keep this input explicit,
+    and never treat replay as independent confirmation from the producer.
+    """
+    if not pending:
+        return False
+    actual = pending.pop(0)
+    meta = actual.get('metadata') or {}
+    # The damage wire is v8 for all ledger capabilities. A missing decision
+    # must not downgrade an older capability to the legacy archive protocol.
+    if (explicit or (actual.get('statistics') or {}).get('damage_settlement_version') == 8
+            or meta.get('terminal_ack_status') != 'pending'):
+        return actual if same_archive(actual, recorded) else None
+    if not isinstance(recorded, dict) or not isinstance(recorded.get('metadata'), dict):
+        return False
+    status = recorded['metadata'].get('terminal_ack_status')
+    final = meta.get('event_source_final_watermark')
+    if (status not in ('confirmed', 'pending')
+            or meta.get('event_source_prefix_complete') is not True
+            or meta.get('terminal_pending') is not False
+            or not isinstance(final, dict) or type(final.get('sequence')) is not int):
+        return False
+    current = sessions.battle_id == actual['battle_id'] and sessions.generation == actual['generation']
+    if current and (sessions.metadata.get('terminal_ack_status') != 'pending'
+                    or not _same_json(sessions.metadata.get('event_source_final_watermark'), final)):
+        return False
+    # pop_archives detached this reduced battle before transport confirmation.
+    # A successor may already be live. Apply the production ACK transition to
+    # the archive's own state, then strictly compare all remaining fields.
+    owner = BattleSessions(sessions.feed_id)
+    owner.battle_id, owner.generation = actual['battle_id'], actual['generation']
+    owner.metadata = dict(meta)
+    owner.terminal_acknowledged(status == 'confirmed')
+    projected = dict(actual, metadata=owner.metadata,
+                     event_status=owner.event_status, event_error=owner.event_error)
+    if not same_archive(projected, recorded):
+        return False
+    if current:
+        sessions.terminal_acknowledged(status == 'confirmed')
+    outcomes.append(dict(generation=actual['generation'], sequence=final['sequence'],
+                         status=status, source='archive_ready', transport_verified_by_replay=False))
+    return projected
+
+
+def _replayed(sessions, samples, archives, outcomes):
+    result = dict(samples=samples, archives=archives, last_state=sessions.live())
+    if outcomes:
+        result['recorded_terminal_acks'] = outcomes
+    return result
+
+
 def replay(path):
     path = Path(path)
     match = CAPTURE_NAME.fullmatch(path.name)
     if match and match['part'] is not None and path.is_file():
         return _replay_segments(path, match['run'])
     with path.open(encoding='utf-8') as stream:
-        first = stream.readline()
-        lines = chain((first,), stream) if first else ()
-        if first and 'kind' in json.loads(first):
-            return replay_product(lines)
-        return _replay_snapshots(lines)
+        return replay_journal(stream)
+
+
+def replay_journal(stream):
+    """Decode one open journal. Never discover adjacent files outside its digest."""
+    first = stream.readline()
+    if not first:
+        raise ValueError('empty capture journal')
+    row = json.loads(first, object_pairs_hook=unique_message_fields)
+    if not isinstance(row, dict):
+        raise ValueError('invalid capture journal header')
+    lines = chain((first,), stream)
+    if 'kind' in row:
+        return replay_product(lines)
+    return _replay_snapshots(lines)
 
 
 def _replay_segments(path, run):
@@ -357,7 +437,7 @@ def _replay_segments(path, run):
     records = samples = 0
     reader = DesktopAuditReader()
     for line in lines():
-        record = reader.restore(json.loads(line))
+        record = reader.restore(json.loads(line, object_pairs_hook=unique_message_fields))
         records += 1
         if record['kind'] == 'lifecycle_observation':
             samples += record['data']['kind'] == 'sample'
@@ -367,14 +447,24 @@ def _replay_segments(path, run):
                 records=records, samples=samples, last_publication=last_publication)
 
 
+_SNAPSHOT_RECORD_FIELDS = frozenset({
+    'header', 'observation', 'event_capture_segment', 'archive_ready', 'summary',
+})
+
+
 def _replay_snapshots(lines):
     sessions = None
     pending = []
+    outcomes = []
     samples = archives = 0
     finished = False
     seen_feeds = set()
     for line in lines:
-        value = json.loads(line)
+        value = json.loads(line, object_pairs_hook=unique_message_fields)
+        if not isinstance(value, dict) or 'kind' in value:
+            raise ValueError('mixed or invalid snapshot journal')
+        if len(_SNAPSHOT_RECORD_FIELDS.intersection(value)) > 1:
+            raise ValueError('conflicting snapshot record fields')
         if finished:
             raise ValueError('records after capture summary')
         if 'header' in value:
@@ -398,7 +488,7 @@ def _replay_snapshots(lines):
                 sessions.connection = value['connection']
             pending.extend(sessions.pop_archives())
         elif 'archive_ready' in value:
-            if not pending or not same_archive(pending.pop(0), value['archive_ready']):
+            if not _replay_archive(sessions, pending, value['archive_ready'], outcomes):
                 raise ValueError('archive differs from replayed lifecycle/statistics')
             archives += 1
         elif 'summary' in value:
@@ -409,7 +499,7 @@ def _replay_snapshots(lines):
             finished = True
     if sessions is None or pending or not finished:
         raise ValueError('missing header, summary or archive handoff')
-    return dict(samples=samples, archives=archives, last_state=sessions.live())
+    return _replayed(sessions, samples, archives, outcomes)
 
 
 def observation_from_json(raw):
@@ -474,9 +564,15 @@ class ProductReplay:
         self.finished = False
         self.failures = 0
         self.seen_feeds = set()
+        self.outcomes = []
+        self.explicit_ack = False
+        self.publication_version = 1
 
     def ingest(self, record):
         """Return the computed archive only after its recorded handoff agrees."""
+        if (not isinstance(record, dict) or not isinstance(record.get('kind'), str)
+                or 'data' not in record or _SNAPSHOT_RECORD_FIELDS.intersection(record)):
+            raise ValueError('mixed or invalid product journal')
         record = self.reader.restore(record)
         sessions = self.sessions
         kind, data = record['kind'], record['data']
@@ -486,6 +582,9 @@ class ProductReplay:
         if kind == 'lifecycle_header':
             if sessions is not None:
                 raise ValueError('duplicate lifecycle header')
+            self.publication_version = data.get('publication_version', 1)
+            if type(self.publication_version) is not int or self.publication_version not in (1, 2):
+                raise ValueError('unsupported publication version')
             self.sessions = BattleSessions(data['feed'])
             self.seen_feeds.add(self.sessions.feed_id)
         elif kind == 'event_capture_segment':
@@ -496,10 +595,17 @@ class ProductReplay:
             if self.failures or self.finished:
                 raise ValueError('terminal ACK outside an accepted lifecycle')
             _replay_terminal_ack(sessions, data, self.delivered)
+            self.explicit_ack = True
         elif kind == 'lifecycle_observation':
             if sessions is None or self.finished:
                 raise ValueError('observation outside lifecycle journal')
             observation = observation_from_json(data)
+            if 'terminal_ack_decision_version' in (observation.events or {}):
+                version = observation.events['terminal_ack_decision_version']
+                if (type(version) is not int or version != 1 or observation.kind != 'end'
+                        or 'terminal_tail_version' not in observation.events):
+                    raise ValueError('invalid terminal ACK contract')
+                self.explicit_ack = True
             try:
                 sessions.consume(observation)
             except MappingUnavailable:
@@ -523,18 +629,22 @@ class ProductReplay:
                         and sessions.metadata.get('terminal_ack_status') == 'pending'):
                     hold = (sessions.battle_id, sessions.metadata['event_source_final_watermark'])
                 self.pending.extend(sessions.pop_archives(pending_terminal=hold))
-            if not self.pending or not same_archive(self.pending[0], data):
+            archive = _replay_archive(sessions, self.pending, data, self.outcomes, explicit=self.explicit_ack)
+            if not archive:
                 raise ValueError('archive differs from replayed lifecycle/events')
             self.delivered.add(data['battle_id'])
             self.archives += 1
-            return self.pending.pop(0)
+            return archive
         elif kind == 'published':
-            if sessions is None or self.failures or not _same_statistics(sessions.adapter.result(), data['statistics']):
+            if (sessions is None or self.failures or not _published_statistics(
+                    sessions.adapter.result(), data['statistics'], self.publication_version)):
                 raise ValueError('published statistics differ from replay')
             if data['session'] != sessions.battle_id:
                 raise ValueError('published battle ID differs from lifecycle')
         elif kind == 'lifecycle_summary':
-            if sessions is None or not _same_lifecycle_state(sessions.live(), data):
+            if self.finished:
+                raise ValueError('duplicate lifecycle summary')
+            if sessions is None or not _same_lifecycle_state(sessions.live(), data, publication_version=self.publication_version):
                 raise ValueError('summary differs from replay')
             self.finished = True
 
@@ -542,14 +652,14 @@ class ProductReplay:
         if (self.sessions is None or self.pending or self.sessions.pop_archives()
                 or not self.finished or self.failures):
             raise ValueError('missing lifecycle header, summary or archive handoff')
-        return dict(samples=self.samples, archives=self.archives, last_state=self.sessions.live())
+        return _replayed(self.sessions, self.samples, self.archives, self.outcomes)
 
 
 def replay_product(lines):
     """Verify the GUI/CLI journal, including event drains, publications and handoffs."""
     replay = ProductReplay()
     for line in lines:
-        replay.ingest(json.loads(line))
+        replay.ingest(json.loads(line, object_pairs_hook=unique_message_fields))
     return replay.finish()
 
 

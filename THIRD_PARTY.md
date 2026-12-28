@@ -34,6 +34,11 @@ python -m ziglang cc -target aarch64-linux-musl -static -O2 -o memsrv memsrv.c
 Arknights / 上海鹰角网络科技有限公司，仅用于学习与交流；游戏素材不重新声明为本项目自有素材。
 本项目未使用其程序代码。保留原权利归属，不代表游戏厂商认可本工具。
 
+`assets/updated_portraits/` 另收录莫菲丝、初旬、罗兰和阿米娅的近卫、医疗形态。
+这五张头像取自[同一素材库的固定提交](https://github.com/yuanyan3060/ArknightsGameResource/tree/37fea2c1be8dc6a6d0fbcccd2bc955e8f2871fa4/avatar)，沿用上述权利声明。
+干员名称与默认头像对应关系取自[国服数据表](https://github.com/Kengxxiao/ArknightsGameData/tree/9aeb1e8b025ba6719a299dd915161b92a989af3e/zh_CN/gamedata/excel)中的
+`character_table.json`、`char_patch_table.json` 和 `skin_table.json`。两种转职形态的显示名附加职业，头像采用对应的默认形态。
+
 既有 `assets/portraits/manifest.json` 记录原始 PNG 的 SHA-256、源提交、图集坐标及图集摘要。
 重建由 [素材更新入口](docs/mumu-update-sop.md#生成展示素材候选)统一处理。工具用 Pillow 将锁定的基础头像缩为 48×48，
 生成原色与灰度图集。WPF 离线读取素材快照的图集。
