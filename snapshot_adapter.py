@@ -49,6 +49,7 @@ class PairMismatch(FrameMismatch):
         'lifecycle_changed': '读取期间生命周期变化',
         'counter_roster_frame': '累计与编队帧不一致',
         'both': '读取期间生命周期变化且累计与编队帧不一致',
+        'guard_changed': '累计与编队共同读取期间逻辑帧变化',
     }
 
     def __init__(self, reason):

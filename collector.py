@@ -28,7 +28,7 @@ from character_catalog import load_character_names
 from enemy_telemetry import EnemyTelemetry
 from connection import (ConnectionDiagnostics, DetectionStatus, VersionStatus,
                         ForwardRegistry, parse_game_version)
-from roster import RosterReader, RosterSnapshot, RosterUnavailable
+from roster import RosterReader, RosterSnapshot, RosterUnavailable, parse_results as parse_roster
 
 DEFAULT_ADB = r'C:\Program Files\Netease\MuMu Player 12\nx_main\adb.exe'
 DEFAULT_SERIAL = '127.0.0.1:16384'
@@ -310,8 +310,16 @@ class Collector:
             ('deref', 2, S.CHAR_ADVANCED_STATS, 0, 0x20),
         ]
 
-    @timed('snapshot_read')
     def read(self):
+        sample, _ = self._read_snapshot(with_roster=False)
+        return sample
+
+    def read_snapshot_pair(self):
+        """Read counters and roster under one device-side fixed-frame guard."""
+        return self._read_snapshot(with_roster=True)
+
+    @timed('snapshot_read')
+    def _read_snapshot(self, *, with_roster):
         started = time.perf_counter()
         captured_monotonic = time.monotonic()
         if time.monotonic() - self.last_pid_check > 2:
@@ -355,9 +363,21 @@ class Collector:
                 ops.append(op)
             else:
                 ops.append((op[0], op[1] + tail, *op[2:]))
+        # Size discovery above is only a hint. Both copies of the ownership
+        # chain, the checked count and all roster slots share this one guard.
+        counter_count = len(ops)
+        if with_roster:
+            ops, layout = self._get_roster_reader().operations(prefix=ops)
         values, guard = channel.guarded_transaction_read(ops,
             self.core._bc_static_fields + F.FIXED_FRAME_COUNT)
-        if not guard['complete'] or any(x is None for x in values):
+        if (with_roster and not guard['complete'] and guard['start'] is not None
+                and guard['end'] is not None and guard['start'] != guard['end']):
+            from snapshot_adapter import PairMismatch
+            raise PairMismatch('guard_changed')
+        # Unused roster slots can be null. Only the roster parser can decide
+        # whether a missing slot was required for attribution.
+        if (not guard['complete'] or len(values) != len(ops)
+                or any(values[i] is None for i in range(counter_count))):
             raise SampleUnavailable('采样跨帧或读取不完整，正在重试')
         B, L, S = gs.BattleControllerFields, gs.BattleLoggerFields, gs.BattleStatsFields
         if not u64(values[0], B.UNITY_CACHED_PTR) or not u64(values[tail], B.UNITY_CACHED_PTR):
@@ -381,9 +401,20 @@ class Collector:
         state = i32(values[0], B.M_STATE)
         if state not in (0, 1, 2, 3):
             raise SampleUnavailable('战斗状态无效')
+        roster = None
+        if with_roster:
+            # A frame number can be reused across battles. Verify the roster's
+            # own controller block before accepting any attribution from it.
+            controller = values[layout['controller']]
+            if (not controller or len(controller) < B.M_STATE + 4
+                    or any(u64(controller, offset) != u64(values[0], offset)
+                           for offset in (B.UNITY_CACHED_PTR, B.M_LOGGER, B.LEVEL_DATA))
+                    or i32(controller, B.M_STATE) != state or i32(values[tail], B.M_STATE) != state):
+                raise SampleUnavailable('编队与累计的战局归属或状态不一致')
+            roster = parse_roster(values, layout, int(guard['start']))
         session = ':'.join(map(str, (*self.core.mc.process_instance, self.core.mc.pid,
             self.core.bc_addr, u64(values[1], L.STATS), u64(values[0], B.LEVEL_DATA))))
-        return dict(session=session, frame=frame, game_time=game_time,
+        sample = dict(session=session, frame=frame, game_time=game_time,
             battle_identity=(self.core.bc_addr, u64(values[0], B.UNITY_CACHED_PTR)),
             observer_logger=u64(values[0], B.M_LOGGER),
             damage_basis='client character counters; includes overkill; excludes healing',
@@ -391,6 +422,7 @@ class Collector:
             global_total=abs(global_total), sum_damage=sum(r['damage'] for r in rows),
             read_ms=round((time.perf_counter() - started) * 1000, 2),
             observed_at=time.time(), captured_monotonic=captured_monotonic, guard=guard)
+        return sample, roster
 
     def read_enemies(self, *, game_time, our_damage, enemy_entry=None, enemy_phases=None,
                      enemy_state=None, enemy_damage=None, frame=None):
@@ -498,14 +530,17 @@ class Collector:
         controller; callers must treat RosterUnavailable as a gap, never as an
         empty roster.
         """
-        if getattr(self, '_roster_reader', None) is None or                 self._roster_reader.bc_addr != self.core.bc_addr:
+        return self._get_roster_reader().read(max_attempts=max_attempts)
+
+    def _get_roster_reader(self) -> RosterReader:
+        if getattr(self, '_roster_reader', None) is None or self._roster_reader.bc_addr != self.core.bc_addr:
             static_fields = getattr(self.core, '_bc_static_fields', 0)
             if not self.core.bc_addr or not static_fields:
                 raise RosterUnavailable('战局或逻辑时钟尚未定位')
             self._roster_reader = RosterReader(
                 self.core.mc, self.core.bc_addr, static_fields, self.log,
                 character_data_offset=self.android_build.character_data_offset)
-        return self._roster_reader.read(max_attempts=max_attempts)
+        return self._roster_reader
 
     def close(self):
         try:

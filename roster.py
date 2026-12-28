@@ -187,9 +187,9 @@ def check_battle_layout(mc, bc_addr: int) -> int | None:
 
 
 def build_operations(bc_addr: int, player_side_offset=None, *,
-                     character_data_offset=CHARACTER_DATA) -> tuple[list[tuple], dict]:
-    """Build the roster transaction and the indices needed to parse it."""
-    ops = _Ops()
+                     character_data_offset=CHARACTER_DATA, prefix=()) -> tuple[list[tuple], dict]:
+    """Build roster operations and result indices relative to the whole transaction."""
+    ops = _Ops(list(prefix))
     bc = ops.direct(bc_addr, BATTLE_CONTROLLER_UNIT_MANAGER + 0x30)
     player_list = ops.deref(bc, BATTLE_CONTROLLER_PLAYER_DATA_LIST, 0, 0x20)
     player_items = ops.list_items(player_list, bound=MAX_PLAYERS * 8)
@@ -376,11 +376,14 @@ class RosterReader:
         self.player_side_offset = check_battle_layout(self.mc, self.bc_addr)
         self.verified = True
 
-    def read(self, max_attempts: int = 8) -> RosterSnapshot:
+    def operations(self, *, prefix=()):
         if not self.verified:
             self.verify()
-        operations, layout = build_operations(self.bc_addr, self.player_side_offset,
-                                              character_data_offset=self.character_data_offset)
+        return build_operations(self.bc_addr, self.player_side_offset, prefix=prefix,
+                                character_data_offset=self.character_data_offset)
+
+    def read(self, max_attempts: int = 8) -> RosterSnapshot:
+        operations, layout = self.operations()
         guard_addr = self.static_fields + CLOCK_FRAME_OFFSET
         values, guard = self.mc.channel().guarded_transaction_read(
             operations, guard_addr, guard_size=4, max_attempts=max_attempts)

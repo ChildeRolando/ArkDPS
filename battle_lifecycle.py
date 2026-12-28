@@ -894,7 +894,15 @@ class BattleFeed:
                       autochess_snapshot_anchor=anchor)
         return sequence
 
-    def _read_marked_snapshot(self, collector, observer, *, metadata=None, capture=None):
+    def _read_marked_snapshot(self, collector, observer, *, before, capture=None):
+        metadata = before.get('metadata')
+        # A shared Android frame guard still needs the closing lifecycle read
+        # in _read_pair. Observers keep their separate mark/barrier protocol.
+        if observer is None and before.get('state') == 2:
+            read_pair = getattr(collector, 'read_snapshot_pair', None)
+            if callable(read_pair) and 'AUTOCHESS' not in str((metadata or {}).get('stage_id', '')).upper():
+                sample, roster = read_pair()
+                return sample, roster, None
         events = None
         mark = None
         if observer is not None:
@@ -1083,7 +1091,7 @@ class BattleFeed:
             for attempt in range(3):
                 try:
                     sample, roster, events = self._read_marked_snapshot(
-                        collector, observer, metadata=before.get('metadata'), capture=capture)
+                        collector, observer, before=before, capture=capture)
                     break
                 except BarrierBusy as exc:
                     if attempt == 2 or time.monotonic() >= deadline:
