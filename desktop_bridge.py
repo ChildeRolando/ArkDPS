@@ -2760,6 +2760,7 @@ class CollectionWorker:
                     last_observer_state = None
                     endpoint_bound = False
                     retries = 0
+                    retry_generation = None
                     last_retry_audit = float('-inf')
                     last_live_frame = prior_clock_point = None
                     last_sampling_rejection = None
@@ -3153,6 +3154,11 @@ class CollectionWorker:
                                     generation=sessions.generation, active=active, code=code,
                                     native_window=window, pair_mismatch=mismatch)
                                 if lifecycle == 'playing' or isinstance(exc, MappingRetry):
+                                    # Keep the log throttle, never carry unreported
+                                    # failures into another battle's count.
+                                    if retry_generation != sessions.generation:
+                                        retries = 0
+                                        retry_generation = sessions.generation
                                     retries += 1
                                     now = time.monotonic()
                                     if now - last_retry_audit >= 5:

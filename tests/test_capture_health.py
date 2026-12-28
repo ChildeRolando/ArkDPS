@@ -273,5 +273,6 @@ def test_snapshot_worker_does_not_recover_a_previous_episode(tmp_path, monkeypat
     assert [e['retry_count'] for e in events] == [2, 1, 1]
     assert events[1]['pair_mismatches'] == events[2]['pair_mismatches'] == {'both': 1}
     assert events[2]['gap_ms'] == 4400
+    assert [(r['pair_mismatch'], r['count']) for r in retries] == [('lifecycle_changed', 1), ('both', 1)]
     if boundary == 'new':
         assert events[0]['generation'] + 1 == events[1]['generation'] == events[2]['generation']
