@@ -812,6 +812,13 @@ class BattleFeed:
             detail['diagnostic'] = deepcopy(diagnostic)
         return self._emit('gap', reason=reason, read_error=detail)
 
+    def _end_before_reuse(self, reason, *, observer=None, capture=None):
+        # An observed absence or initialization permits full address/clock
+        # reuse even if the next sample has already passed the previous clock.
+        observation = self._end(reason, observer=observer, capture=capture)
+        self.retired = self.retired_clock = self.retired_session = None
+        return observation
+
     def _end(self, reason, sample=None, roster=None, *, observer=None, capture=None):
         if self._pending_scope is not None:
             pending = self._pending_scope
@@ -1399,10 +1406,7 @@ class BattleFeed:
         self.autochess_exited = (isinstance(stage, str) and bool(stage) and 'AUTOCHESS' not in stage.upper()
                                  or battle is None and getattr(collector, 'autochess_absence_is_exit', False))
         if battle is None:
-            observation = self._end('battle_absent', observer=observer, capture=published_capture)
-            self.retired = self.retired_clock = None
-            self.retired_session = None
-            return observation
+            return self._end_before_reuse('battle_absent', observer=observer, capture=published_capture)
         from collector import collector_process
         process = collector_process(collector)
         identity = (*process.process_instance, process.pid, *battle)
@@ -1455,10 +1459,7 @@ class BattleFeed:
             return self._end('replaced')
         if not before['ready'] or before['transiting']:
             if before.get('state') in (0, 1):
-                observation = self._end('battle_initializing')
-                self.retired = self.retired_clock = None
-                self.retired_session = None
-                return observation
+                return self._end_before_reuse('battle_initializing')
             return self.gap('scene_transition')
         if continuing and (identity != self.identity or stage_changed or before.get('state') != 2
                            or not _native_pc_autochess(metadata, stage)
@@ -1485,6 +1486,14 @@ class BattleFeed:
             check_limit(events)
         except FrameMismatch:
             after = self.current_lifecycle
+            # Discard both snapshots, but keep a definitive boundary seen by
+            # the closing lifecycle read. An unknown/failed read cannot end a battle.
+            if (observer is None and self._pending_scope is None and after is not before
+                    and after and 'battle' in after):
+                if after['battle'] is None:
+                    return self._end_before_reuse('battle_absent', capture=published_capture)
+                if after.get('state') in (0, 1) and after.get('ready') is False:
+                    return self._end_before_reuse('battle_initializing')
             exit_metadata = (after.get('metadata') or {}) if after else {}
             if (self.identity == identity and after and after.get('battle') == battle
                     and exit_metadata.get('outcome') == 'abandoned'
