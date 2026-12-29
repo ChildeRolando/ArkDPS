@@ -276,7 +276,7 @@ KEY_EVENTS = {
     'lifecycle_state': ('previous', 'state'),
     'capture_health': None,  # Sanitized before the journal mode is applied.
     'event_gap': ('error_type', 'code'),
-    'capture_retry': ('error_type', 'code', 'pair_mismatch', 'window_failure', 'native_window'),
+    'capture_retry': ('error_type', 'code', 'before_first_sample', 'pair_mismatch', 'window_failure', 'native_window'),
     'capture_error': ('error_type', 'code', 'cursor_failure', 'window_failure', 'stream_gap_failure'),
     'history_error': ('code',),
     'history_notice_error': ('code',),
@@ -292,6 +292,7 @@ KEY_EVENTS[NATIVE_HOOK_STARTUP_OVERFLOW] = ('utc', 'event', 'provider', 'dropped
 REPEATED_KEY_EVENTS = frozenset(('connection_failed', 'frida_keepalive', 'native_pc_bootstrap',
                                 'capture_retry', 'capture_error', 'history_error', 'observer_error'))
 CAPTURE_ERROR_REPEAT_SECONDS = 10.
+CAPTURE_STALE_REPORT_PERIOD = 30.
 _CAPTURE_HEALTH_PHASES = frozenset(('stale', 'still_stale', 'recovered'))
 _CAPTURE_HEALTH_CODES = frozenset((
     'sample_gap', 'publication_delay', 'callback_busy', 'native_clock_busy', 'event_barrier_busy',
@@ -548,6 +549,37 @@ def _event_fields(data, fields):
     return result
 
 
+def _capture_failure_identity(data):
+    """Compare only sanitized fault facts, never the advancing observation clock."""
+    def without_progress(point):
+        # These are producer watermarks. Keep the accepted cursor, scope,
+        # generation and guard state, including on nested window guards.
+        return {k: without_progress(v) if isinstance(v, dict) else v for k, v in point.items()
+                if k not in ('frame', 'native_frame', 'native_fixed_time', 'game_time',
+                             'sequence', 'epoch', 'start', 'end')}
+
+    key = data.copy()
+    if 'window_failure' in data:
+        key['window_failure'] = without_progress(data['window_failure'])
+    if 'stream_gap_failure' in data:
+        gap = key['stream_gap_failure'] = data['stream_gap_failure'].copy()
+        if 'handoff' in gap:
+            handoff = gap['handoff']
+            gap['handoff'] = dict(handoff, points={
+                name: without_progress(point) if name.startswith('successor_') else point
+                for name, point in handoff['points'].items()})
+        if 'partial_prefix' in gap:
+            # The same rejected record can recur via different validation
+            # branches after the old owner closes, with a growing unread tail.
+            partial = gap['partial_prefix'].copy()
+            partial.pop('through')
+            partial.pop('record_count')
+            partial['points'] = {k: partial['points'][k] for k in ('record', 'previous')}
+            gap['partial_prefix'] = partial
+            gap['frames'] = [(f['module'], f['function']) for f in gap['frames']]
+    return key
+
+
 class DesktopCaptureJournal:
     """Best-effort disk audit for the single live desktop worker."""
 
@@ -730,6 +762,8 @@ class DesktopCaptureJournal:
                     data.pop('queue_reset')
             if kind in ('capture_retry', 'capture_error') and isinstance(data, dict):
                 data = dict(data)
+                if kind != 'capture_retry' or data.get('before_first_sample') is not True:
+                    data.pop('before_first_sample', None)
                 mismatch = data.pop('pair_mismatch', None)
                 if (kind == 'capture_retry' and data.get('code') == 'read_failed'
                         and type(mismatch) is str and mismatch in PairMismatch.MESSAGES):
@@ -768,15 +802,27 @@ class DesktopCaptureJournal:
                     data['cleanup_ok'] = cleanup_ok
                 if kind == 'connected':
                     self._last_key_events.pop('connection_failed', None)
+                if kind in ('connected', 'event_capture_segment', 'observer_ready'):
+                    self._last_key_events.pop('capture_error', None)
+                    self._last_key_events.pop('capture_retry', None)
                 if kind == 'history_saved':
                     self._last_key_events.pop('history_error', None)
-                if kind == 'capture_error':
+                if kind in ('capture_error', 'capture_retry'):
                     now = time.monotonic()
+                    # Once sampling has started, capture_health supplies periodic
+                    # evidence. A blocked first sample has no accepted clock yet.
+                    if kind == 'capture_error':
+                        period = CAPTURE_ERROR_REPEAT_SECONDS
+                    elif data.get('before_first_sample'):
+                        period = CAPTURE_STALE_REPORT_PERIOD
+                    else:
+                        period = None
+                    identity = _capture_failure_identity(data) if period else data.copy()
                     previous = self._last_key_events.get(kind)
-                    if (previous is not None and previous[0] == data
-                            and now - previous[1] < CAPTURE_ERROR_REPEAT_SECONDS):
+                    if (previous is not None and previous[0] == identity
+                            and (period is None or now - previous[1] < period)):
                         return
-                    self._last_key_events[kind] = (data.copy(), now)
+                    self._last_key_events[kind] = (identity, now)
                 elif kind in REPEATED_KEY_EVENTS:
                     if self._last_key_events.get(kind) == data:
                         return

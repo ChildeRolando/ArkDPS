@@ -9,7 +9,7 @@ import desktop_bridge
 from collector import BattleChanged, NativeClockBusy
 from desktop_bridge import CollectionWorker, DesktopState, _CaptureHealth, _capture_retry_code
 from event_capture import CaptureRetry
-from event_probe import CallbackBusyMark
+from event_probe import CallbackBusyMark, PublicationPending
 from test_battle_lifecycle import FakeCollector
 
 
@@ -196,11 +196,25 @@ def run_snapshot_worker(tmp_path, monkeypatch, steps, *, debug=False):
         def close(self):
             pass
 
+        def read_lifecycle(self):
+            nonlocal clock
+            if steps[len(views)][0] == 'idle':
+                _, duration = next(pending)
+                clock += duration
+                return dict(self.lifecycle, battle=None, ready=False)
+            return super().read_lifecycle()
+
         def read(self):
             nonlocal clock
             action, duration = next(pending)
             if action == 'disconnect':
                 raise BattleChanged('connection lost')
+            if action == 'publication':
+                clock += duration
+                raise PublicationPending('C:/private/producer')
+            if action == 'initializing':
+                clock += duration
+                raise CaptureRetry('waiting for initialization')
             frame = 1 if action == 'new' else self.sample['frame'] + 1
             self.advance(frame, frame, frame * 10.)
             self.after = (dict(self.lifecycle, target='scene') if action in ('life', 'both') else None)
@@ -236,6 +250,48 @@ def run_snapshot_worker(tmp_path, monkeypatch, steps, *, debug=False):
     assert len(views) == len(steps) and next(pending, None) is None
     return (views, [r['data'] for r in rows if r['kind'] == 'capture_retry'],
             [r['data'] for r in rows if r['kind'] == 'capture_health'])
+
+
+@pytest.mark.parametrize('debug', [False, True])
+def test_first_sample_typed_retries_are_throttled_without_stale_or_error_text(tmp_path, monkeypatch, debug):
+    steps = [('idle', 3.), ('initializing', 3.), ('publication', 1.), ('publication', 1.),
+             ('publication', 4.), ('both', 5.), ('ok', 0.)]
+    views, retries, health = run_snapshot_worker(tmp_path, monkeypatch, steps, debug=debug)
+    assert views[:-1] == [('waiting', None)] * (len(steps) - 1)
+    assert views[-1][0] in ('live', 'degraded')
+    assert health == []
+    assert [r['code'] for r in retries] == (
+        ['observer_retry', 'observer_retry', 'read_failed'] if debug else ['observer_retry', 'read_failed'])
+    assert retries[-1]['pair_mismatch'] == 'both'
+    assert all(r['before_first_sample'] is True for r in retries)
+    assert 'private' not in json.dumps(retries)
+    if debug:
+        assert [r['count'] for r in retries] == [1, 2, 1]
+        assert all(b['monotonic'] - a['monotonic'] >= 5 for a, b in zip(retries, retries[1:]))
+
+
+def test_native_first_publication_retries_keep_the_request_and_log_no_idle_transition(tmp_path, monkeypatch):
+    from test_native_pc_clock_busy_cadence import run_worker
+    from test_sampling_transaction_continuation import scheduled_wait, world
+
+    source, probe, _, _ = world()
+    probe._sampling_scheduler_supported = True
+    requests = []
+
+    def pending(operation, **kwargs):
+        assert operation == 'mark' and kwargs['sampling'] == 'fresh'
+        requests.append(kwargs.get('sample_request'))
+        return scheduled_wait('8')
+
+    monkeypatch.setattr(probe, '_raw_request', pending)
+    actions = ['waiting', 'preparing', 'end'] + [lambda *_: source.poll()] * 4
+    _, _, waits, _, _ = run_worker(tmp_path, monkeypatch, actions, backend='native')
+    rows = [json.loads(line) for path in tmp_path.rglob('wpf-*.jsonl')
+            for line in path.read_text(encoding='utf-8').splitlines()]
+    assert [(r['kind'], r['data']['code']) for r in rows if r['kind'] in ('capture_retry', 'capture_health')] == [
+        ('capture_retry', 'observer_retry')]
+    assert waits == pytest.approx([.2] * (len(actions) + 1))
+    assert requests == [None, '8', '8', '8'] and source.commits == []
 
 
 @pytest.mark.parametrize('debug', [False, True])

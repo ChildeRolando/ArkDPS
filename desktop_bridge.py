@@ -36,7 +36,7 @@ from collector import BattleChanged, NativeClockBusy, ProcessChanged, SampleUnav
 from connection import (PC_EVENT_BACKENDS, ConnectionConfig, ConnectionConfigStore, ConnectionDiagnostics,
                         DetectionStatus, detect_instances, native_event_feed_path, resolve_configured,
                         event_queue_memory_mib, event_queue_memory_argument)
-from desktop_audit import (DesktopCaptureJournal, NATIVE_HOOK_STARTUP_EVENTS,
+from desktop_audit import (CAPTURE_STALE_REPORT_PERIOD, DesktopCaptureJournal, NATIVE_HOOK_STARTUP_EVENTS,
                             NATIVE_HOOK_STARTUP_OVERFLOW, sanitize_native_hook_startup, sanitize_native_window)
 from event_capture import CaptureRetry
 from event_observer import ObserverReadRetry, ObserverStatus
@@ -63,7 +63,6 @@ BRIDGE_EVENT_BUDGET = .025
 COLLECTION_PERIOD = .2
 COLLECTION_MIN_REST = .05
 CAPTURE_STALE_SECONDS = 2.
-CAPTURE_STALE_REPORT_PERIOD = 30.
 NATIVE_BUSY_ATTEMPTS = 3
 NATIVE_BUSY_BUDGET = .04
 NATIVE_BUSY_REST = .005
@@ -3153,7 +3152,17 @@ class CollectionWorker:
                                 capture_health.observe(now=finished, started=started,
                                     generation=sessions.generation, active=active, code=code,
                                     native_window=window, pair_mismatch=mismatch)
-                                if lifecycle == 'playing' or isinstance(exc, MappingRetry):
+                                # A blocked first acquisition has no accepted clock for stale
+                                # reporting. Record only typed failures, never an ordinary
+                                # lifecycle wait or initialization, under the same throttle.
+                                first_read_failure = (lifecycle != 'playing'
+                                    and current_revision == self._request_revision
+                                    and observer_state[0] != WAITING_GAME_INIT
+                                    and sessions.latest_sample is None
+                                    and (sampling_observation is None or current_observation and observed_kind == 'gap')
+                                    and code in ('observer_retry', 'callback_busy', 'native_clock_busy',
+                                                 'event_barrier_busy', 'read_failed'))
+                                if lifecycle == 'playing' or isinstance(exc, MappingRetry) or first_read_failure:
                                     # Keep the log throttle, never carry unreported
                                     # failures into another battle's count.
                                     if retry_generation != sessions.generation:
@@ -3162,12 +3171,13 @@ class CollectionWorker:
                                     retries += 1
                                     now = time.monotonic()
                                     if now - last_retry_audit >= 5:
-                                        reason = str(exc).partition('\n')[0].strip()
+                                        reason = code if first_read_failure else str(exc).partition('\n')[0].strip()
                                         if reason.startswith('observer ') and ' request failed:' in reason:
                                             reason = reason.partition(':')[0]
                                         audit('capture_retry', {
                                             'error_type': type(exc).__name__,
                                             'code': code, 'window_failure': barrier_failure_context(exc),
+                                            **({'before_first_sample': True} if first_read_failure else {}),
                                             **({'pair_mismatch': mismatch} if mismatch else {}),
                                             'native_window': window,
                                             **({'retry_target_ms': round((retry_at - read_perf) * 1000, 2)}
