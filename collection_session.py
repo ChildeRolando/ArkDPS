@@ -359,19 +359,25 @@ class CollectionSession:
             self.event_status = 'ready'
             self._audit_diagnostic('observer_ready', {
                 'remote': self.frida_remote, **getattr(self.observer, 'probe_modes', {}),
+                **self._android_attach_diagnostic(),
                 **({'iteration': self._recovery_iteration} if reconnect else {}),
             })
             return True
         except ObserverPending as exc:
             self._retire_observer(keep_lease=reconnect)
             return self._wait_for_observer(exc)
-        except (BattleChanged, UnsupportedVersion):
+        except (BattleChanged, UnsupportedVersion) as exc:
             # The snapshot source is invalid too. Never report a usable fallback.
+            # A PID change during session creation or lease confirmation may
+            # remove the observer before the desktop gets the exception.
+            if isinstance(exc, ProcessChanged) and (step := self._android_attach_diagnostic()):
+                self._audit_diagnostic('observer_error', {'error_type': type(exc).__name__, **step})
             self._retire_observer()
             raise
         except Exception as exc:
             self.event_status, self.event_error = 'failed', str(exc)
             failure = {'reason': str(exc), 'error_type': type(exc).__name__}
+            failure.update(self._android_attach_diagnostic())
             code = getattr(exc, 'code', None)
             if type(code) in (str, int):
                 failure['code'] = code
@@ -389,6 +395,13 @@ class CollectionSession:
                 return self._wait_for_observer(ObserverPending(
                     'endpoint_unavailable', '事件会话暂时无法恢复。'))
             return False
+
+    def _android_attach_diagnostic(self):
+        if self._is_native_pc() or self.observer is None:
+            return {}
+        from mumu_diagnostics import attach_step
+        step = attach_step(getattr(self.observer, 'mumu_attach_step', None))
+        return {'mumu_attach_step': step} if step else {}
 
     def _release_observer_lease(self):
         if self._observer_lease is not None:

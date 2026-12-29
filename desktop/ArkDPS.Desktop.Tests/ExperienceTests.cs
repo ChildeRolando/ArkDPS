@@ -654,6 +654,13 @@ internal static class ExperienceTests
         ["mumu_since_ready"] = "5_to_30s", ["mumu_signal"] = "segv"
     };
 
+    private static Dictionary<string, string> SelfExit() => new()
+    {
+        ["mumu_exit"] = "self_exit", ["mumu_stage"] = "attaching", ["mumu_observer"] = "failed",
+        ["mumu_evidence"] = "exit_info", ["mumu_android"] = "15",
+        ["mumu_attach"] = "first_in_worker", ["mumu_attach_step"] = "session", ["mumu_exit_code"] = "zero"
+    };
+
     private static void MuMuDiagnostics(string root)
     {
         var at = Start.AddDays(2);
@@ -706,6 +713,10 @@ internal static class ExperienceTests
         Check(Read(true).Last.Length == 10 && Read(true).Last.Any(x => x.Describe().Contains("再次")) &&
             Read(true).Last.Any(x => x.Event == "mumu_thread" && x.Describe().Contains("观察器")),
             "allow only the categories of the crashing thread and same-process attach attempt");
+        extra["mumu_attach_step"] = "ready";
+        Save(5, RunId, extra);
+        Check(Read(true).Last.Any(x => x.Event == "mumu_attach_step" && x.Detail == "ready"),
+            "keep the last observed step even when no self-exit code applies");
         foreach (var (mode, label) in new[] { ("first", "首次加载"), ("reuse", "复用原服务"),
             ("conflict", "归属冲突"), ("waiting", "等待中") })
         {
@@ -724,6 +735,51 @@ internal static class ExperienceTests
         extra["mumu_evidence"] = "exit_info";
         Save(5, RunId, extra);
         Check(Read(true).Last.Length == 0, "an exit summary alone cannot identify a crashing thread");
+
+        foreach (var (step, label) in new[] { ("session", "建立会话"), ("prepare_script", "准备脚本"),
+            ("create_script", "创建脚本"), ("load_script", "加载脚本"), ("wait_ready", "等待就绪"), ("ready", "已就绪") })
+        {
+            var details = SelfExit();
+            details["mumu_attach_step"] = step;
+            if (step == "ready")
+            {
+                details["mumu_stage"] = "idle";
+                details["mumu_observer"] = "ready";
+            }
+            Save(5, RunId, details);
+            var trace = FeedbackDiagnostics.Relevant(Read().Current, "disconnect", "mumu");
+            var progress = trace.Single(x => x.Event == "mumu_attach_step");
+            Check(progress.Detail == step && progress.Describe().Contains(label) &&
+                progress.Describe().Contains("最后到达") && progress.Describe().Contains("无法据此判断退出原因") &&
+                trace.Single(x => x.Event == "mumu_exit_code").Describe().Contains("退出码 · 0") &&
+                (ticket with { Issue = "disconnect", Trace = trace }).Valid(),
+                "display the last step separately from the exit cause and preserve the zero exit code bucket");
+        }
+        var oldExit = SelfExit();
+        oldExit.Remove("mumu_exit_code");
+        oldExit.Remove("mumu_attach_step");
+        Save(5, RunId, oldExit);
+        var legacy = Read(true).Last;
+        Check(legacy.Length == 6 && (ticket with { Trace = legacy }).Valid(),
+            "older self exits need neither an exit code nor a last step");
+        oldExit.Remove("mumu_attach");
+        oldExit["mumu_exit_code"] = "nonzero";
+        Save(3600, RunId, oldExit);
+        var codeOnly = Read(true).Last;
+        Check(codeOnly.Any(x => x.Event == "mumu_exit_code" && x.Describe().Contains("非零")) &&
+            (ticket with { Trace = codeOnly }).Valid(),
+            "a nonzero self exit can be reported without an observer attempt");
+        foreach (var (field, value) in new[] { ("mumu_attach", ""), ("mumu_attach_step", Private),
+            ("mumu_exit", "user_requested"), ("mumu_exit_code", "0") })
+        {
+            var invalid = SelfExit();
+            if (value.Length == 0) invalid.Remove(field);
+            else invalid[field] = value;
+            Save(5, RunId, invalid);
+            var trace = invalid.Select(pair => new DiagnosticEvent(5, pair.Key, pair.Value)).ToArray();
+            Check(Read(true).Last.Length == 0 && !(ticket with { Trace = trace }).Valid(),
+                "reject invalid step or exit code provenance in both preview and ticket: " + field);
+        }
 
         File.WriteAllLines(file, [Header(),
             Row("worker_started", new { utc = at.AddMinutes(-3), connection_outcomes = true }),
@@ -964,14 +1020,31 @@ internal static class ExperienceTests
         summaryOnly.SendOnce.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(incidentStore.Read().Feedback.Last().Trace.Length == 0,
             "previewing a saved summary never implies consent to attach it");
+
+        var selfExit = SelfExit().Select(x => new DiagnosticEvent(5, x.Key, x.Value)).ToArray();
+        var progress = new FeedbackWindow(incidentStore, deploy, FeedbackSample() with { Platform = "mumu" },
+            preview: new([], selfExit, true));
+        ((RadioButton)progress.Options.Children[4]).IsChecked = true;
+        progress.UseIncident.IsChecked = true;
+        progress.PreviewTrace.IsExpanded = true;
+        Check(progress.WithTrace.IsEnabled && progress.TraceLines.Text.Contains("应用自行退出") &&
+            progress.TraceLines.Text.Contains("退出码 · 0") && progress.TraceLines.Text.Contains("建立会话") &&
+            progress.TraceLines.Text.Contains("无法据此判断退出原因") && !progress.TraceLines.Text.Contains("崩溃"),
+            "a self exit is not presented as a crash or attributed to the observer's last step");
+        RenderFeedback(progress, "mumu-self-exit-narrow", 340, 508, showTrace: true);
     }
 
-    private static void RenderFeedback(FeedbackWindow dialog, string label, int w, int h)
+    private static void RenderFeedback(FeedbackWindow dialog, string label, int w, int h, bool showTrace = false)
     {
         var surface = (FrameworkElement)dialog.Content;
         surface.Measure(new Size(w,h));
         surface.Arrange(new Rect(0,0,w,h));
         surface.UpdateLayout();
+        if (showTrace)
+        {
+            dialog.TraceLines.BringIntoView();
+            surface.UpdateLayout();
+        }
         bool Fits(Button b)
         {
             var p = b.TranslatePoint(new Point(), surface);

@@ -20,12 +20,19 @@ UTC = '2026-12-29T01:02:03.456+00:00'
 EPOCH = int(datetime.fromisoformat(UTC).timestamp())
 BASE = dict(mumu_stage='playing', mumu_observer='ready', mumu_android='12')
 RUN = 'a' * 32
+NO_DELAY = SimpleNamespace(wait=lambda seconds: False, is_set=lambda: False)
 
 
 def history(code=5, status=11, package=PKG, pid=333, stamp='2026-12-29 09:02:03.456'):
     return (f'  ApplicationExitInfo #0:\r\n    timestamp={stamp}\r\n    pid={pid}\r\n'
             f'    process={package}\r\n    reason={code} (NOT TRUSTED)\r\n'
             f'    subreason=5 (CRASH)\r\n    status={status}\r\n    description=private\r\n')
+
+
+def compact_history(code=5, status=11, package=PKG, pid=333, stamp='2026-12-29 09:02:03.456'):
+    return ('        ApplicationExitInfo #0:\n'
+            f'          timestamp={stamp} pid={pid} realUid=10051 packageUid=10051 definingUid=10027 user=0\n'
+            f'          process={package} reason={code} (CRASH_NATIVE) subreason=0 (UNKNOWN) status={status}\n')
 
 
 def native(package=PKG, signal=11, stamp=EPOCH, platform='libunity.so'):
@@ -60,7 +67,7 @@ def inspect(monkeypatch, history='', log='', *, main='', header=None, confirmed=
             return main
         assert 'logcat -b crash' in cmd and f'-d -T {EPOCH-7}.000' in cmd
         return log
-    return diag.collect(TARGET, 100., 95., confirmed, shell=read)
+    return diag.collect(TARGET, 100., 95., confirmed, shell=read, closing=NO_DELAY)
 
 
 @pytest.mark.parametrize(('code', 'label'), [(0, 'unknown'), (1, 'self_exit'), (2, 'signaled'),
@@ -70,7 +77,27 @@ def test_exact_exit_type_and_signal_not_inferred_from_free_text(monkeypatch, cod
     result = inspect(monkeypatch, history(code))
     assert result['mumu_exit'] == label and result['mumu_evidence'] == 'exit_info'
     assert ('mumu_signal' in result) == (code in (2, 5))
+    assert result.get('mumu_exit_code') == ('nonzero' if code == 1 else None)
     assert 'private' not in str(result)
+
+
+@pytest.mark.parametrize('release,record', [('12', history), ('15', compact_history)])
+def test_structured_exit_rows_select_only_the_bound_main_process(monkeypatch, release, record):
+    header = f'{EPOCH} +0800\n{release}\n{BOOT}\nabsent\n'
+    other = (record(package='com.android.webview:sandboxed_process0:service:0') +
+             record(package=PKG + ':GP7Worker') + record(pid=444) +
+             record(stamp='2026-12-29 09:01:30.000'))
+    rows = other + record(2, 6) + '          description=reason=5 (CRASH_NATIVE) status=11\n'
+    assert inspect(monkeypatch, rows, header=header) == dict(
+        mumu_android=release, mumu_exit='signaled', mumu_signal='abrt', mumu_evidence='exit_info')
+    assert inspect(monkeypatch, rows + record(), header=header)['mumu_evidence'] == 'conflict'
+    for forged in (record().replace('pid=', 'description=pid='),
+                   record().replace('reason=', 'description=reason='),
+                   'description=private ' + record().lstrip(),
+                   record(package=PKG + ':child') + f'description=process={PKG} reason=5 status=11\n'):
+        assert inspect(monkeypatch, forged, header=header)['mumu_evidence'] == 'process_check'
+    missing = record().replace('status=11', 'description=status=11')
+    assert 'mumu_signal' not in inspect(monkeypatch, missing, header=header)
 
 
 def test_native_thread_module_and_signal_require_same_target_and_crash_writer(monkeypatch):
@@ -146,7 +173,7 @@ def test_native_log_buffers_have_independent_read_budgets(monkeypatch, missing):
         if cmd.startswith('logcat -b ' + missing):
             raise subprocess.TimeoutExpired('adb', 1)
         return unity_crash() if cmd.startswith('logcat -b main') else native()
-    facts = diag.collect(TARGET, 100., 95., True, shell=read)
+    facts = diag.collect(TARGET, 100., 95., True, shell=read, closing=NO_DELAY)
     assert facts['mumu_evidence'] == 'crash_log'
     assert facts['mumu_signal'] == ('abrt' if missing == 'crash' else 'segv')
 
@@ -181,6 +208,110 @@ def test_live_identity_boot_change_invalid_time_zone_and_timeout(monkeypatch):
     assert diag.collect(TARGET, 100., 95., False, shell=timeout)['mumu_exit'] == 'unverified'
 
 
+def replay(monkeypatch, first, late, *, seconds_per_read=0):
+    now = 101.
+    calls = []
+    monkeypatch.setattr(diag, 'time', SimpleNamespace(monotonic=lambda: now))
+
+    def wait(seconds):
+        nonlocal now
+        assert 0 <= seconds <= 1.2
+        now += seconds
+        return False
+
+    def read(cmd):
+        nonlocal now
+        now += seconds_per_read
+        kind = ('probe' if cmd.startswith('date ') else 'history' if cmd.startswith('dumpsys ')
+                else 'main' if cmd.startswith('logcat -b main ') else 'crash')
+        calls.append(kind)
+        attempt = calls.count('probe')
+        assert 1 <= attempt <= 2
+        data = first if attempt == 1 else late
+        if kind == 'probe':
+            return data.get(kind, f'{EPOCH+attempt-1} +0800\n15\n{BOOT}\nabsent\n')
+        if kind in ('main', 'crash') and not seconds_per_read:
+            assert f'-T {EPOCH-7}.000' in cmd
+        return data.get(kind, '')
+
+    closing = SimpleNamespace(wait=wait, is_set=lambda: False)
+    result = diag.collect(TARGET, 100., 95., True, shell=read, closing=closing)
+    return result, calls
+
+
+def test_android15_main_process_self_exit_is_terminal_even_with_zero_uids(monkeypatch):
+    rows = ('        ApplicationExitInfo #0:\n'
+            '          timestamp=2026-12-29 09:02:03.456 pid=333 realUid=0 packageUid=0 definingUid=0 user=0\n'
+            f'          process={PKG} reason=1 (EXIT_SELF) subreason=0 (UNKNOWN) status=0\n')
+    details, calls = replay(monkeypatch, dict(history=rows), {})
+    assert details == dict(mumu_android='15', mumu_exit='self_exit', mumu_evidence='exit_info',
+                           mumu_exit_code='zero')
+    assert calls == ['probe', 'history', 'crash', 'main']
+
+
+@pytest.mark.parametrize('record', [history, compact_history])
+def test_self_exit_code_requires_a_trusted_status_and_unique_exit(monkeypatch, record):
+    for status, expected in [(0, 'zero'), (1, 'nonzero'), (11, 'nonzero'), (255, 'nonzero')]:
+        details = inspect(monkeypatch, record(1, status))
+        assert details['mumu_exit_code'] == expected and 'mumu_signal' not in details
+    for status in ('', '00', '0x0', '-1', '256', '0.0', 'private', '0 status=1', '0\n    status=1'):
+        details = inspect(monkeypatch, record(1, status))
+        assert details['mumu_exit'] == 'self_exit' and 'mumu_exit_code' not in details
+    for untrusted in (record(1, 0).replace('status=0', ''), record(1, 0).replace('status=', 'description=status='),
+                      record(1, 0) + record(1, 0)):
+        assert 'mumu_exit_code' not in inspect(monkeypatch, untrusted)
+    assert 'mumu_exit_code' not in inspect(monkeypatch, record(1, 0), native())
+    late, _ = replay(monkeypatch, {}, dict(history=record(1, 0)))
+    assert late['mumu_exit_code'] == 'zero'
+
+
+@pytest.mark.parametrize('first,expected_retry', [
+    ({}, ['probe', 'history', 'crash', 'main']),
+    (dict(history=compact_history(2, 6)), ['probe', 'crash', 'main']),
+    (dict(main=unity_crash()), ['probe', 'history']),
+])
+def test_publication_lag_rechecks_only_missing_sources(monkeypatch, first, expected_retry):
+    late = dict(history=compact_history(2, 6), main=unity_crash())
+    details, calls = replay(monkeypatch, first, late)
+    assert calls == ['probe', 'history', 'crash', 'main'] + expected_retry
+    assert details == dict(mumu_android='15', mumu_exit='native_crash', mumu_evidence='both',
+                           mumu_signal='abrt', mumu_thread='observer', mumu_module='observer')
+
+
+def test_late_sources_keep_original_window_and_cannot_splice_or_overwrite_conflict(monkeypatch):
+    lines = unity_crash().splitlines()
+    late = dict(history=compact_history(stamp='2026-12-29 09:02:05.123'),
+                crash=native(stamp=EPOCH + 2), main='\n'.join(lines[2:]))
+    details, _ = replay(monkeypatch, dict(main='\n'.join(lines[:2])), late)
+    assert details == dict(mumu_android='15', mumu_exit='unknown', mumu_evidence='process_check')
+    details, _ = replay(monkeypatch, dict(history=compact_history(2, 6)), dict(crash=native()))
+    assert details['mumu_evidence'] == 'conflict'
+    details, calls = replay(monkeypatch, dict(history=history()+history()), dict(history=history()))
+    assert details['mumu_evidence'] == 'conflict' and calls.count('probe') == 1
+
+
+@pytest.mark.parametrize('stat', ['absent', '333 (abc) S ' + '0 ' * 18 + '66'])
+def test_late_record_requires_same_guest_and_pid_generation(monkeypatch, stat):
+    probe = f'{EPOCH} +0800\n15\n{BOOT}\n{stat}\n'
+    first = dict(probe=probe, history=compact_history(2, 6))
+    for unexpected in ('', probe.replace(BOOT, 'new boot'), probe.replace('+0800', '-0800'),
+                       probe.replace(str(EPOCH), str(EPOCH+50)), probe.replace(stat, 'unreadable'),
+                       probe.replace(stat, '333 (abc) S ' + '0 ' * 18 + '77')):
+        details, calls = replay(monkeypatch, first, dict(probe=unexpected, main=unity_crash()))
+        assert details['mumu_exit'] == 'signaled' and calls[4:] == ['probe']
+    details, _ = replay(monkeypatch, first, dict(probe=probe, main=unity_crash()))
+    assert details['mumu_evidence'] == 'both'
+
+
+def test_no_second_scan_for_live_or_unreadable_pid_or_exhausted_budget(monkeypatch):
+    for stat, reads in [('unreadable', 4), ('333 (abc) S ' + '0 ' * 18 + '55', 1)]:
+        probe = f'{EPOCH} +0800\n15\n{BOOT}\n{stat}\n'
+        _, calls = replay(monkeypatch, dict(probe=probe), dict(history=history()))
+        assert len(calls) == reads
+    _, calls = replay(monkeypatch, {}, dict(history=history()), seconds_per_read=1.)
+    assert calls == ['probe', 'history', 'crash', 'main']
+
+
 @pytest.mark.parametrize('debug', [False, True])
 def test_both_journal_modes_and_last_receipt_are_allowlisted(tmp_path, debug):
     details = dict(BASE, mumu_exit='unverified', mumu_evidence='unavailable')
@@ -205,12 +336,38 @@ def session():
     return SimpleNamespace(collector=collector, observer=observer, closed=False, event_status='recording')
 
 
+def test_shutdown_interrupts_optional_second_scan(tmp_path, monkeypatch):
+    tracker = diag.IncidentMonitor(tmp_path)
+    waiting = diag.Event()
+    calls = []
+    wait = tracker._closing.wait
+
+    def observe_wait(seconds):
+        waiting.set()
+        return wait(seconds)
+
+    def read(target, cmd):
+        calls.append(cmd)
+        if cmd.startswith('date '):
+            return f'{EPOCH} +0800\n15\n{BOOT}\nabsent\n'
+        return ''
+
+    monkeypatch.setattr(diag.Target, 'shell', read)
+    monkeypatch.setattr(tracker._closing, 'wait', observe_wait)
+    tracker.lost(session(), 'playing', ProcessChanged('gone'))
+    job = tracker.jobs[0]
+    assert waiting.wait(3)
+    tracker.drain(lambda *_: None, closing=True)
+    assert job.result(3)['details']['mumu_evidence'] == 'process_check'
+    assert len(calls) == 4
+
+
 def test_loss_uses_frozen_target_one_job_per_loss_and_fresh_attempts(tmp_path, monkeypatch):
     from threading import Event
     gate = Event()
     calls = []
 
-    def collect(target, when, live, confirmed):
+    def collect(target, when, live, confirmed, *, closing):
         assert gate.wait(3)
         calls.append((target, confirmed))
         return dict(mumu_android='12', mumu_evidence='exit_info', mumu_exit='native_crash')
@@ -245,6 +402,67 @@ def test_event_enums_match_public_contract():
     expected = {k: set(v) for k,v in contract['diagnostics']['events'].items()
                 if k.startswith('mumu_') and k != 'mumu_recency'}
     assert diag._FIELDS == expected
+
+
+def test_optional_fields_require_their_owning_fact_and_accept_old_receipts(tmp_path):
+    old = dict(BASE, mumu_exit='self_exit', mumu_evidence='exit_info')
+    assert diag.clean_details(old) == old
+    valid = dict(old, mumu_exit_code='nonzero', mumu_attach='first_in_worker', mumu_attach_step='load_script')
+    assert diag.clean_details(valid) == valid
+    diag.save_incident(tmp_path, RUN, UTC, valid)
+    assert json.loads((tmp_path / 'mumu-last-incident.json').read_text())['details'] == valid
+    for invalid in (dict(old, mumu_attach_step='ready'), dict(valid, mumu_exit='signaled'),
+                    dict(valid, mumu_exit_code=0), dict(valid, mumu_attach_step='private')):
+        assert diag.clean_details(invalid) is None
+
+
+@pytest.mark.parametrize('step', ['session', 'prepare_script', 'create_script', 'load_script', 'wait_ready', 'ready'])
+def test_step_from_current_audit_survives_retirement(tmp_path, monkeypatch, step):
+    tracker = diag.IncidentMonitor(tmp_path)
+    owner = session()
+    monkeypatch.setattr(tracker, '_read', lambda *args: args[-1])
+    tracker.observe('observer_starting', owner)
+    tracker.observe('observer_ready' if step == 'ready' else 'observer_error', owner,
+                    {'mumu_attach_step': step, 'reason': 'private'})
+    owner.observer = None
+    tracker.lost(owner, 'playing')
+    facts = tracker.jobs[0].result(3)
+    tracker.drain(lambda *_: None, closing=True)
+    assert facts['mumu_attach_step'] == step and facts['mumu_attach'] == 'first_in_worker'
+    assert 'private' not in str(facts)
+
+
+@pytest.mark.parametrize('case', ['live', 'invalid', 'error', 'waiting', 'retry', 'preflight', 'new_owner', 'reset'])
+def test_live_step_cannot_leak_between_attempts_or_override_error_audit(tmp_path, monkeypatch, case):
+    tracker = diag.IncidentMonitor(tmp_path)
+    owner = session()
+    monkeypatch.setattr(tracker, '_read', lambda *args: args[-1])
+    tracker.observe('observer_starting', owner)
+    owner.observer.mumu_attach_step = 'create_script'
+    if case == 'invalid':
+        owner.observer.mumu_attach_step = ['private']
+    elif case == 'error':
+        tracker.observe('observer_error', owner, {'mumu_attach_step': ['private']})
+    elif case != 'live':
+        tracker.observe('observer_ready', owner, {'mumu_attach_step': 'ready'})
+        if case == 'waiting':
+            tracker.observe('observer_waiting', owner)
+        elif case == 'retry':
+            owner.observer = session().observer
+            tracker.observe('observer_starting', owner)
+            owner.observer.mumu_attach_step = 'session'
+        elif case == 'preflight':
+            owner.event_status = 'attaching'
+        elif case == 'new_owner':
+            owner.observer = session().observer
+        else:
+            tracker.reset(True)
+    tracker.lost(owner, 'playing')
+    facts = tracker.jobs[0].result(3)
+    tracker.drain(lambda *_: None, closing=True)
+    assert facts.get('mumu_attach_step') == {'live': 'create_script', 'retry': 'session'}.get(case)
+    if case == 'retry':
+        assert facts['mumu_attach'] == 'repeat_in_worker'
 
 
 @pytest.mark.parametrize('kind, data, expected', [
@@ -330,13 +548,13 @@ def test_non_crash_conflict_and_independent_sources(monkeypatch):
             if command.startswith(failed_source):
                 raise subprocess.TimeoutExpired('timeout', 1)
             return history() if command.startswith('dumpsys') else native()
-        result = diag.collect(TARGET, 100., 95., True, shell=read)
+        result = diag.collect(TARGET, 100., 95., True, shell=read, closing=NO_DELAY)
         assert result['mumu_exit'] == 'native_crash' and result['mumu_evidence'] == expected
 
 
 def test_startup_detach_and_process_change_share_first_incident(tmp_path, monkeypatch):
     calls = []
-    def read(target, when, live, confirmed):
+    def read(target, when, live, confirmed, *, closing):
         calls.append(confirmed)
         return dict(mumu_android='12', mumu_evidence='crash_log', mumu_exit='native_crash')
     monkeypatch.setattr(diag, 'collect', read)

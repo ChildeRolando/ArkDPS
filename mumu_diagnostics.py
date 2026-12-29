@@ -26,6 +26,7 @@ _EXITS = {1: 'self_exit', 2: 'signaled', 3: 'low_memory', 4: 'java_crash', 5: 'n
 _SIGNALS = {4: 'ill', 5: 'trap', 6: 'abrt', 7: 'bus', 8: 'fpe', 9: 'kill', 11: 'segv'}
 _FIELDS = {
     'mumu_exit': {*_EXITS.values(), 'unknown', 'still_running', 'unverified'},
+    'mumu_exit_code': {'zero', 'nonzero'},
     'mumu_stage': {'connecting', 'waiting', 'attaching', 'idle', 'playing', 'finalizing', 'unknown'},
     'mumu_observer': {'disabled', 'waiting', 'attaching', 'ready', 'failed', 'detached', 'unknown'},
     'mumu_android': {'12', '15', 'other', 'unknown'},
@@ -34,10 +35,12 @@ _FIELDS = {
     'mumu_module': {'unity', 'il2cpp', 'translator', 'runtime', 'observer', 'system', 'other'},
     'mumu_thread': {'observer', 'unity', 'runtime', 'other'},
     'mumu_attach': {'first_in_worker', 'repeat_in_worker'},
+    'mumu_attach_step': {'session', 'prepare_script', 'create_script', 'load_script', 'wait_ready', 'ready'},
     'mumu_agent': {'first', 'reuse', 'conflict', 'waiting'},
     'mumu_since_ready': {'under_5s', '5_to_30s', 'over_30s'},
 }
 _REQUIRED = frozenset(('mumu_exit', 'mumu_stage', 'mumu_observer', 'mumu_android', 'mumu_evidence'))
+_SHELL_TIMEOUT = 1.2
 
 
 def _agent_state(kind, data):
@@ -57,8 +60,14 @@ def _agent_state(kind, data):
     return None
 
 
+def attach_step(value):
+    return value if type(value) is str and value in _FIELDS['mumu_attach_step'] else None
+
+
 def clean_details(details):
     if (type(details) is not dict or not _REQUIRED <= details.keys()
+            or ('mumu_exit_code' in details and details['mumu_exit'] != 'self_exit')
+            or ('mumu_attach_step' in details and 'mumu_attach' not in details)
             or any(type(v) is not str or v not in _FIELDS.get(k, ()) for k, v in details.items())):
         return None
     return dict(details)
@@ -86,26 +95,44 @@ def save_incident(directory, run_id, utc, details):
         name.unlink(missing_ok=True)
 
 
+# MuMu 12 prints separate fields. On 15 the PID and UIDs share the
+# timestamp row, and process/reason/subreason/status share the next row.
+# Read only the structured prefix, never search description text for keys.
+_EXIT_PREFIX = re.compile(
+    r'\s*timestamp=(?P<timestamp>\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{1,6})'
+    r'\s+pid=(?P<pid>\d+)(?:\s+(?:realUid|packageUid|definingUid|user)=-?\d+)*'
+    r'\s+process=(?P<process>\S+)'
+    r'\s+reason=(?P<reason>\d+)(?:[ \t]+\([^()=\r\n]*\))?'
+    r'(?:\s+subreason=\d+(?:[ \t]+\([^()=\r\n]*\))?)?'
+    r'(?:\s+status=(?P<status>-?\d+)(?!\s+status=))?(?=\s|$)')
+
+
 def _exit_info(text, package, pid, zone, start, end):
     # Exit history also contains isolated services and WebView subprocesses.
     # Never borrow their death, or a previous use of the same numeric PID.
     records = []
-    for chunk in re.split(r'(?m)^\s*ApplicationExitInfo #\d+:\s*', text)[1:]:
-        fields = dict(re.findall(r'(?m)^[ \t]*(timestamp|pid|process|reason|status)=([^\r\n]*)', chunk))
-        if fields.get('process') != package or fields.get('pid') != str(pid):
+    for chunk in re.split(r'(?m)^[ \t]*ApplicationExitInfo #\d+:', text)[1:]:
+        fields = _EXIT_PREFIX.match(chunk)
+        if not fields or fields['process'] != package or fields['pid'] != str(pid):
             continue
         try:
             stamp = datetime.strptime(fields['timestamp'] + zone, '%Y-%m-%d %H:%M:%S.%f%z').timestamp()
-            code = int(fields['reason'].split()[0])
-        except (KeyError, IndexError, ValueError, OverflowError):
+            code = int(fields['reason'])
+        except (ValueError, OverflowError):
             continue
         if not start <= stamp <= end:
             continue
         reason = _EXITS.get(code, 'unknown')
-        status = fields.get('status', '')
-        signal = (int(status) if reason in ('native_crash', 'signaled')
-                  and re.fullmatch(r'[1-9][0-9]?', status) else None)
-        records.append((reason, signal))
+        status = fields['status'] or ''
+        # Android reuses status for the exit code or signal, depending on
+        # reason. A missing or malformed value must never imply exit(0).
+        value = None
+        if reason == 'self_exit':
+            if re.fullmatch(r'0|[1-9][0-9]{0,2}', status) and int(status) <= 255:
+                value = int(status)
+        elif reason in ('native_crash', 'signaled') and re.fullmatch(r'[1-9][0-9]?', status):
+            value = int(status)
+        records.append((reason, value))
     return records
 
 
@@ -212,7 +239,8 @@ def _crash_log(text, package, pid, start, end, *, main=''):
 def classify(exits, crashes):
     if len(exits) > 1 or len(crashes) > 1:
         return dict(mumu_exit='unknown', mumu_evidence='conflict')
-    reason, signal = exits[0] if exits else ('unknown', None)
+    reason, status = exits[0] if exits else ('unknown', None)
+    signal = status if reason in ('native_crash', 'signaled') else None
     crash = crashes[0] if crashes else None
     if crash:
         if ((reason not in ('unknown', 'signaled', crash['exit']))
@@ -224,6 +252,8 @@ def classify(exits, crashes):
     else:
         evidence = 'exit_info' if exits else 'process_check'
     facts = dict(mumu_exit=reason, mumu_evidence=evidence)
+    if reason == 'self_exit' and status is not None:
+        facts['mumu_exit_code'] = 'zero' if status == 0 else 'nonzero'
     if signal:
         facts['mumu_signal'] = _SIGNALS.get(signal, 'other')
     if crash:
@@ -257,76 +287,116 @@ class Target:
 
     def shell(self, command):
         # This post-loss diagnostic owns no sampler channel or port forwarding.
-        result = subprocess.run([self.adb, '-s', self.serial, 'shell', command], timeout=1.2,
+        result = subprocess.run([self.adb, '-s', self.serial, 'shell', command], timeout=_SHELL_TIMEOUT,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         return result.stdout[:262144].decode('utf-8', errors='replace') if result.returncode == 0 else ''
 
 
-def collect(target, lost_at, last_alive, confirmed, *, shell=None):
+def _probe(target, read):
+    header = read("date '+%s %z'; getprop ro.build.version.release; "
+                  "cat /proc/sys/kernel/random/boot_id; "
+                  f"cat /proc/{target.pid}/stat 2>/dev/null || "
+                  f"{{ test -d /proc/{target.pid} && echo unreadable || echo absent; }}").splitlines()
+    if len(header) != 4 or header[2].strip() != target.boot:
+        raise ValueError('missing or changed guest')
+    epoch, zone = header[0].split()
+    if not epoch.isdecimal() or not re.fullmatch(r'[+-]\d{4}', zone):
+        raise ValueError('invalid guest clock')
+    release = header[1].partition('.')[0]
+    android = release if release in ('12', '15') else 'other' if release.isdecimal() else 'unknown'
+    # Keep the actual start tick for a replacement PID. A zombie of the
+    # original process may disappear between reads without changing identity.
+    stat = header[3]
+    if stat in ('absent', 'unreadable'):
+        birth = 0 if stat == 'absent' else None
+    else:
+        if stat.split(' ', 1)[0] != str(target.pid) or ')' not in stat:
+            raise ValueError('invalid PID')
+        fields = stat.rsplit(')', 1)[1].split()
+        birth = int(fields[19])
+        if birth <= 0:
+            raise ValueError('invalid birth')
+        if birth == target.birth and fields[0] in ('Z', 'X', 'x'):
+            birth = 0
+    return int(epoch), zone, android, birth
+
+
+def _evidence(target, read, zone, start, end, exits=None, matches=None):
+    def optional(command):
+        try:
+            return read(command)
+        except (OSError, subprocess.TimeoutExpired):
+            return ''
+
+    # Re-read only missing sources. Never concatenate logs across snapshots
+    # or count two copies of an ApplicationExitInfo record as two deaths.
+    if not exits:
+        history = optional(f"dumpsys activity exit-info {target.package} | "
+                           "grep -E '^[[:space:]]*(ApplicationExitInfo #|(timestamp|pid|process|reason|status)=)' "
+                           "| head -c 131072")
+        exits = _exit_info(history, target.package, target.pid, zone, start, end)
+    if not matches:
+        # Use a device-time window, not a line tail that can lose the header.
+        crash = optional(f"logcat -b crash -d -T {int(start)}.000 -v epoch DEBUG:F AndroidRuntime:E '*:S' | "
+                         "grep -E ' (DEBUG|AndroidRuntime) *: *(pid:|signal |#00 +pc |FATAL EXCEPTION:|Process:|[*]{3} )' "
+                         "| head -c 65536")
+        # Some Unity failures leave only REASON_SIGNALED and an empty crash
+        # buffer. Never request an unrestricted main log or persist its text.
+        main = optional(f"logcat -b main --pid={target.pid} -d -T {int(start)}.000 -v epoch CRASH:E '*:S' | "
+                        "grep -E ' CRASH *: *(pid:|signal |#00 +pc |[*]{3} )' | head -c 65536")
+        matches = _crash_log(crash, target.package, target.pid, start, end, main=main)
+    return exits, matches
+
+
+def collect(target, lost_at, last_alive, confirmed, *, shell=None, closing=None):
     """No device access until a real loss. Only examine a bound primary process."""
     read = shell or target.shell
+    # A second look must fit within the original four-command timeout budget.
+    deadline = time.monotonic() + 4 * _SHELL_TIMEOUT
     unknown = dict(mumu_android='unknown', mumu_exit='unknown' if confirmed else 'unverified',
                    mumu_evidence='unavailable')
     # Use the guest's own wall clock and time zone. Its boot ID and process
     # birth must match the connection, even when an emulator reuses a PID.
     try:
-        header = read("date '+%s %z'; getprop ro.build.version.release; "
-                      "cat /proc/sys/kernel/random/boot_id; "
-                      f"cat /proc/{target.pid}/stat 2>/dev/null || "
-                      f"{{ test -d /proc/{target.pid} && echo unreadable || echo absent; }}").splitlines()
-        if len(header) != 4 or header[2].strip() != target.boot:
-            return unknown
-        epoch, zone = header[0].split()
-        if not epoch.isdecimal() or not re.fullmatch(r'[+-]\d{4}', zone):
-            return unknown
-        release = header[1].partition('.')[0]
-        android = release if release in ('12', '15') else 'other' if release.isdecimal() else 'unknown'
+        epoch, zone, android, birth = _probe(target, read)
         unknown.update(mumu_android=android)
-        if header[3] not in ('absent', 'unreadable'):
-            if (header[3].split(' ', 1)[0] != str(target.pid) or ')' not in header[3]):
-                return unknown
-            fields = header[3].rsplit(')', 1)[1].split()
-            # Zombies still have the original PID and start tick after a fatal signal.
-            if int(fields[19]) == target.birth and fields[0] not in ('Z', 'X', 'x'):
-                return dict(unknown, mumu_exit='unknown' if confirmed else 'still_running',
-                            mumu_evidence='conflict' if confirmed else 'process_check')
+        if birth == target.birth:
+            return dict(unknown, mumu_exit='unknown' if confirmed else 'still_running',
+                        mumu_evidence='conflict' if confirmed else 'process_check')
         elapsed = time.monotonic() - lost_at
         if not 0 <= elapsed <= 30:
             return unknown
-        when = int(epoch) - elapsed
+        when = epoch - elapsed
         start = when - (min(120., max(1., lost_at - last_alive)) if last_alive > 0 else 1.) - 1
         end = when + 3
-        # Filter at source. No unbounded dumps, app-private data, tombstone
-        # files, stack text, exception messages or uploaded Android logs.
-        try:
-            history = read(f"dumpsys activity exit-info {target.package} | "
-                           "grep -E 'ApplicationExitInfo #|^[[:space:]]*(timestamp|pid|process|reason|status)=' "
-                           "| head -c 131072")
-        except (OSError, subprocess.TimeoutExpired):
-            history = ''
-        exits = _exit_info(history, target.package, target.pid, zone, start, end)
-        # A long native backtrace can push the identifying header out of a
-        # fixed line tail. Use the same bounded device-time window as exit-info.
-        try:
-            crash = read(f"logcat -b crash -d -T {int(start)}.000 -v epoch DEBUG:F AndroidRuntime:E '*:S' | "
-                         "grep -E ' (DEBUG|AndroidRuntime) *: *(pid:|signal |#00 +pc |FATAL EXCEPTION:|Process:|[*]{3} )' "
-                         "| head -c 65536")
-        except (OSError, subprocess.TimeoutExpired):
-            crash = ''
-        # Some Unity failures leave only REASON_SIGNALED and an empty crash
-        # buffer. Never request an unrestricted main log or persist its text.
-        try:
-            main = read(f"logcat -b main --pid={target.pid} -d -T {int(start)}.000 -v epoch CRASH:E '*:S' | "
-                        "grep -E ' CRASH *: *(pid:|signal |#00 +pc |[*]{3} )' | head -c 65536")
-        except (OSError, subprocess.TimeoutExpired):
-            main = ''
-        matches = _crash_log(crash, target.package, target.pid, start, end, main=main)
-        if not exits and not matches and not confirmed:
-            return unknown
-        return dict(mumu_android=android, **classify(exits, matches))
+        exits, matches = _evidence(target, read, zone, start, end)
     except (IndexError, ValueError, OSError, subprocess.TimeoutExpired):
         return unknown
+
+    pending = (not exits and len(matches) <= 1 or
+               not matches and len(exits) == 1 and exits[0][0] in ('unknown', 'signaled', 'native_crash', 'java_crash'))
+    if birth is not None and pending:
+        closing = closing or Event()
+
+        def retry(command):
+            if closing.is_set() or time.monotonic() + _SHELL_TIMEOUT > deadline:
+                return ''
+            return read(command)
+
+        # Android publishes exit history and crash logs asynchronously. Freeze
+        # the original time window, even if the second query runs much later.
+        if not closing.wait(max(0., lost_at + 1.8 - time.monotonic())):
+            try:
+                later, tz, version, current = _probe(target, retry)
+                drift = later - (time.monotonic() - lost_at) - when
+                if (tz, version, current) == (zone, android, birth) and abs(drift) <= 2:
+                    exits, matches = _evidence(target, retry, zone, start, end, exits, matches)
+            except (IndexError, ValueError, OSError, subprocess.TimeoutExpired):
+                pass  # Keep independent evidence from the first snapshot.
+    if not exits and not matches and not confirmed:
+        return unknown
+    return dict(mumu_android=android, **classify(exits, matches))
 
 
 class IncidentMonitor:
@@ -335,6 +405,7 @@ class IncidentMonitor:
         self.directory = Path(directory)
         self.jobs = deque()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mumu-exit')
+        self._closing = Event()
         self.attempts = deque(maxlen=16)
         self.reset(False)
         self._last_terminal = None
@@ -342,6 +413,7 @@ class IncidentMonitor:
     def reset(self, enabled):
         self.observation = 'waiting' if enabled else 'disabled'
         self.ready_at = self.attach = self.agent = None
+        self.attach_step = self._attach_owner = None
         self.reported = False
         self.detached = None
 
@@ -349,6 +421,10 @@ class IncidentMonitor:
         if kind in ('observer_starting', 'observer_waiting'):
             self.agent = _agent_state(kind, data)
             self.attach = self.ready_at = self.detached = None
+            self.attach_step = self._attach_owner = None
+        if kind in ('observer_ready', 'observer_error'):
+            step = data.get('mumu_attach_step') if type(data) is dict else None
+            self.attach_step = attach_step(step)
         if kind == 'observer_waiting':
             self.observation = 'waiting'
             return
@@ -356,6 +432,7 @@ class IncidentMonitor:
             target = Target.bound(session)
             if target:
                 self.attach = 'repeat_in_worker' if target in self.attempts else 'first_in_worker'
+                self._attach_owner = (target, id(getattr(session, 'observer', None)))
                 self.attempts.append(target)
             self.observation = 'attaching'
         elif kind == 'observer_ready':
@@ -403,6 +480,16 @@ class IncidentMonitor:
         facts = dict(mumu_stage=stage, mumu_observer=mode)
         if self.attach:
             facts['mumu_attach'] = self.attach
+            # An observer can be retired immediately after its error audit.
+            # Only sample a live step from the owner of this exact attempt.
+            bound, owner_id = self._attach_owner
+            if (target == bound and (observer is None or id(observer) == owner_id)
+                    and (mode != 'attaching' or self.observation == 'attaching')):
+                step = self.attach_step
+                if step is None and self.observation in ('attaching', 'ready'):
+                    step = attach_step(getattr(observer, 'mumu_attach_step', None))
+                if step:
+                    facts['mumu_attach_step'] = step
         # A loss during a new attempt's preflight can precede observer_starting.
         # Do not attach the prior wait reason to that new attempt.
         if self.agent and (self.agent in ('waiting', 'conflict')) == (mode == 'waiting'):
@@ -417,7 +504,7 @@ class IncidentMonitor:
         if self._last_terminal == target:
             return None
         time.sleep(max(0., lost_at + .6 - time.monotonic()))
-        details = dict(facts, **collect(target, lost_at, live, confirmed.is_set()))
+        details = dict(facts, **collect(target, lost_at, live, confirmed.is_set(), closing=self._closing))
         # One executor owns this state. Once Android has identified an exit for
         # this birth, a later teardown cannot replace it with weaker evidence.
         if (details['mumu_exit'] != 'unknown' and
@@ -432,6 +519,7 @@ class IncidentMonitor:
 
     def drain(self, write, *, closing=False):
         if closing:
+            self._closing.set()
             self.executor.shutdown(wait=False)
         while self.jobs and self.jobs[0].done():
             job = self.jobs.popleft()

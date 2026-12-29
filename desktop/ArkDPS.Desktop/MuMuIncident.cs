@@ -10,8 +10,8 @@ namespace ArkDPS.Desktop;
 internal sealed record MuMuIncident(DateTimeOffset Stamp, DiagnosticEvent[] Entries, bool SameRun)
 {
     private static readonly string[] Fields = ["mumu_exit", "mumu_stage", "mumu_observer", "mumu_android",
-        "mumu_evidence", "mumu_signal", "mumu_module", "mumu_thread", "mumu_attach",
-        "mumu_agent", "mumu_since_ready", "mumu_recency"];
+        "mumu_evidence", "mumu_exit_code", "mumu_signal", "mumu_module", "mumu_thread", "mumu_attach",
+        "mumu_agent", "mumu_attach_step", "mumu_since_ready", "mumu_recency"];
 
     internal static bool IsField(DiagnosticEvent entry) => entry.Event.StartsWith("mumu_", StringComparison.Ordinal);
 
@@ -28,6 +28,8 @@ internal sealed record MuMuIncident(DateTimeOffset Stamp, DiagnosticEvent[] Entr
         string exit = facts["mumu_exit"], evidence = facts["mumu_evidence"];
         if (facts.ContainsKey("mumu_recency") &&
             (group.Length != trace.Length || group[0].Ago != FeedbackDiagnostics.Seconds)) return false;
+        if (facts.ContainsKey("mumu_attach_step") && !facts.ContainsKey("mumu_attach")) return false;
+        if (facts.ContainsKey("mumu_exit_code") && exit != "self_exit") return false;
         if (facts.ContainsKey("mumu_signal") && exit is not ("native_crash" or "signaled")) return false;
         if ((facts.ContainsKey("mumu_module") || facts.ContainsKey("mumu_thread")) &&
             (exit != "native_crash" || evidence is not ("both" or "crash_log"))) return false;
@@ -101,7 +103,8 @@ internal sealed record MuMuIncident(DateTimeOffset Stamp, DiagnosticEvent[] Entr
             "mumu_exit" => "游戏进程", "mumu_stage" => "采集阶段", "mumu_observer" => "事件观察器",
             "mumu_android" => "Android", "mumu_evidence" => "判断依据", "mumu_module" => "崩溃记录中的模块",
             "mumu_thread" => "崩溃线程类别", "mumu_attach" => "本轮采集器对同一游戏进程启动观察器",
-            "mumu_agent" => "游戏内事件代理",
+            "mumu_agent" => "游戏内事件代理", "mumu_attach_step" => "观察器最后到达的步骤",
+            "mumu_exit_code" => "退出码",
             "mumu_signal" => "系统信号", "mumu_since_ready" => "观察器就绪至失联", "mumu_recency" => "记录时间",
             _ => "未知"
         };
@@ -112,7 +115,11 @@ internal sealed record MuMuIncident(DateTimeOffset Stamp, DiagnosticEvent[] Entr
             "signaled" => "收到信号退出", "still_running" => "仍在运行", "unverified" => "无法确认",
             "system" => field == "mumu_module" ? "系统库" : "系统终止",
             "connecting" => "连接中", "waiting" => "等待中", "attaching" => "接入中", "idle" => "空闲",
-            "playing" => "战斗中", "finalizing" => "结算中", "disabled" => "已关闭", "ready" => "就绪",
+            "playing" => "战斗中", "finalizing" => "结算中", "disabled" => "已关闭",
+            "session" => "建立会话", "prepare_script" => "准备脚本", "create_script" => "创建脚本",
+            "load_script" => "加载脚本", "wait_ready" => "等待就绪",
+            "ready" => field == "mumu_attach_step" ? "已就绪" : "就绪",
+            "zero" => "0", "nonzero" => "非零",
             "failed" => "失败", "detached" => "已断开", "12" => "12", "15" => "15",
             "exit_info" => "系统退出记录", "crash_log" => "崩溃记录", "both" => "退出和崩溃记录",
             "process_check" => "进程检查", "unavailable" => "记录不可用",
@@ -126,6 +133,7 @@ internal sealed record MuMuIncident(DateTimeOffset Stamp, DiagnosticEvent[] Entr
             "under_1h" => "2 分钟至 1 小时前", "1_to_24h" => "1 至 24 小时前",
             "other" => "其他", _ => "未知"
         };
-        return label + " · " + detail;
+        string note = field == "mumu_attach_step" ? "（无法据此判断退出原因）" : "";
+        return label + " · " + detail + note;
     }
 }

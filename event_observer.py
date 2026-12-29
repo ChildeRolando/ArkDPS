@@ -80,6 +80,7 @@ class FridaEventObserver:
         self._pending_request = None
         self._reconnect_session = None
         self.detach_reason = None
+        self.mumu_attach_step = None
         self._accepted_ack_receipt = None
         self._verified_terminal_read = None
         reset_probe_cursor(self)
@@ -186,6 +187,7 @@ class FridaEventObserver:
     def start(self):
         if self.status != ObserverStatus.STOPPED or self.session is not None:
             raise RuntimeError('observer is already started')
+        self.mumu_attach_step = None
         from native_pc.internal_entry import atomic_support_batch
         if atomic_support_batch(Path(__file__).resolve().parent) is not None:
             raise RuntimeError('分批观测包仅支持 PC ArkPie 原生实时采集，不支持 Frida 或模拟器。')
@@ -207,8 +209,15 @@ class FridaEventObserver:
             import frida
             if frida.__version__ != '17.26.1':
                 raise RuntimeError('Frida 17.26.1 is required')
+            # Last operation reached by the host, not a claim about the
+            # point of process death. Detach notifications can arrive late.
+            android = self.contract is MUMU_CONTRACT
+            if android:
+                self.mumu_attach_step = 'session'
             self.session = self._attach_session(frida)
             self.session.on('detached', self._session_callback(self._detached))
+            if android:
+                self.mumu_attach_step = 'prepare_script'
             source = self._probe_source()
             if os.environ.get('ARKDPS_TRACE_HP_CONTEXT') == '1':
                 source = 'globalThis.arkdpsTraceHpContext = true;\n' + source
@@ -227,15 +236,23 @@ class FridaEventObserver:
                 source = 'globalThis.arkdpsAtomicLedgerWire = true;\n' + source
             self._probe_source_manifest['submitted_sha256'] = sha256(source.encode('utf-8')).hexdigest()
             self.probe_modes['probe_source'] = dict(self._probe_source_manifest)
+            if android:
+                self.mumu_attach_step = 'create_script'
             self.script = self.session.create_script(source)
             self.script.on('message', self._session_callback(self._message))
+            if android:
+                self.mumu_attach_step = 'load_script'
             self.script.load()
+            if android:
+                self.mumu_attach_step = 'wait_ready'
             notified = self.ready.wait(20)
             with self._request_lock:
                 if (not notified or self.error or self.status != ObserverStatus.ATTACHING
                         or _android_session_closed(self)):
                     raise RuntimeError(self.error or 'observer did not become ready')
                 self.status = ObserverStatus.READY
+                if android:
+                    self.mumu_attach_step = 'ready'
         except Exception as exc:
             self.error = str(exc)
             try:

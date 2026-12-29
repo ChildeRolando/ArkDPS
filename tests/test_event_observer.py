@@ -168,6 +168,33 @@ def android_transport(monkeypatch, *, lose_during_load=False):
     return observer
 
 
+@pytest.mark.parametrize('step', ['session', 'prepare_script', 'create_script', 'load_script',
+                                  'wait_ready', 'ready'])
+def test_android_attach_step_survives_teardown_without_changing_observer_result(monkeypatch, step):
+    observer = android_transport(monkeypatch)
+    transport = observer._attach_session(None)
+    script = transport.create_script('fixture')
+    monkeypatch.setattr(observer, '_attach_session', lambda _: transport)
+    monkeypatch.setattr(transport, 'create_script', lambda _: script)
+    def fail(*_args):
+        raise RuntimeError('transport closed')
+    failures = {'session': (observer, '_attach_session'), 'prepare_script': (observer, '_probe_source'),
+                'create_script': (transport, 'create_script'), 'load_script': (script, 'load'),
+                'wait_ready': (observer.ready, 'wait')}
+    if step in failures:
+        monkeypatch.setattr(*failures[step], fail)
+    events = []
+    session = CollectionSession(None, None, collector=observer.collector,
+                                observer_factory=lambda *_: observer, audit=lambda k, v: events.append((k, v)))
+    assert session._attach_observer() is (step == 'ready')
+    kind, data = events[-1]
+    assert kind == ('observer_ready' if step == 'ready' else 'observer_error')
+    assert data['mumu_attach_step'] == step
+    assert (session.observer is observer) is (step == 'ready')
+    session._retire_observer()
+    assert observer.session is observer.script is None
+
+
 @pytest.mark.parametrize('reason', ['connection-terminated', 'application-requested', 'device-lost'])
 def test_android_live_transport_loss_reconnects_but_cannot_ack_the_old_cursor(monkeypatch, reason):
     observer = android_transport(monkeypatch)
@@ -439,6 +466,7 @@ def test_native_pc_start_loads_pc_probe_and_reuses_full_cleanup(monkeypatch):
     observer = NativePcFridaObserver(native_collector())
     observer.start()
     assert observer.status == ObserverStatus.READY
+    assert observer.mumu_attach_step is None
     observer.stop()
     assert calls == ['stop', 'unload', 'detach']
     assert observer.script is observer.session is None

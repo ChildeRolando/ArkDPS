@@ -94,6 +94,23 @@ def test_shared_entry_attaches_before_locating_and_publishes_core_result():
     assert calls[-2:] == ['detach', 'collector_close']
 
 
+def test_android_pid_loss_during_attach_keeps_last_step_and_propagates(monkeypatch):
+    current, collector, calls = session()
+    records = []
+    current.audit = lambda kind, payload: records.append((kind, payload))
+    def lose_target(observer):
+        observer.mumu_attach_step = 'create_script'
+        raise ProcessChanged('discarded target')
+    monkeypatch.setattr(LiveObserver, 'start', lose_target)
+    try:
+        with pytest.raises(ProcessChanged):
+            current.connect()
+        assert current.observer is None and calls.count('detach') == 1
+        assert ('observer_error', {'error_type': 'ProcessChanged', 'mumu_attach_step': 'create_script'}) in records
+    finally:
+        current.close()
+
+
 def test_observer_waits_for_its_lifecycle_dependency_before_preparation(monkeypatch):
     current, collector, calls = session()
     collector.observer_requires_lifecycle = True
