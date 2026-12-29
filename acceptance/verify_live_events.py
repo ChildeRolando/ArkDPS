@@ -74,6 +74,18 @@ def near(left, right):
         raise ValueError(f'amount mismatch: {left} != {right}')
 
 
+def verified_empty_damage(row):
+    """An empty settlement ledger has no observed amount, including after a reconnect."""
+    lane = row.get('settled_damage')
+    return (row.get('event_coverage_complete') is True and isinstance(lane, dict)
+            and lane.get('complete') is True
+            and all(type(lane.get(k)) is int and lane[k] == 0
+                    for k in ('observed_hits', 'unverified_hits', 'nominal_hits'))
+            and lane.get('observed_damage_complete') is False
+            and lane.get('observed_damage', False) is None
+            and lane.get('observed_damage_window', False) is None)
+
+
 def check_pc_f32_counters(events, publications, *, source_domain='all'):
     """PC compatibility entry; caller must first validate registered PC build guards."""
     return check_native_f32_counters(events, publications, source_domain=source_domain, reader_profile='native_pc')
@@ -1749,6 +1761,7 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
                 raise ValueError('ambiguous source ownership')
             ownership[source] = owner
     totals = defaultdict(float)
+    damage_owners = set()
     enemy_entries = {}
     enemy_phases = {}
     published_enemy_state = last['statistics'].get('enemy_state')
@@ -1828,6 +1841,8 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
                 eid=eid, frame=event['frame'], game_time=event['game_time'],
                 phase_total_hp=total, phase_count=count, phase_from_birth=from_birth)
             continue
+        if kind in ('damage_settlement', 'hp_damage', 'elemental_burst') and source in ownership:
+            damage_owners.add(ownership[source])
         if kind == 'damage_settlement' and _single_settlement_event(event) and source is not None:
             nominal = event.get('nominal_amount')
             if type(nominal) not in (int, float) or not math.isfinite(nominal) or nominal < 0:
@@ -1844,6 +1859,8 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
         if not outgoing_counter_event(event):
             excluded_friendly_damage.append(event)
             continue
+        if kind == 'damage':
+            damage_owners.add(ownership[source])
         totals[ownership[source], kind] += amount
         if kind == 'shield_absorbed':
             proof = event['proof']
@@ -1904,11 +1921,17 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
         counter_deltas[source] = check
     elemental_owners = {item['settlement_sequence']: item['owner'] for item in
         supplement_evidence['source_null_burst_witnesses']} if supplement_evidence else {}
+    damage_owners.update(elemental_owners.values())
     pc_family_evidence = check_pc_families(accepted, rows, ownership, counter_deltas,
         elemental_owners=elemental_owners) if pc_settlements else None
     for owner, row in rows.items():
         for kind, field in (('damage', 'observed_damage'), ('healing', 'observed_healing'),
                             ('shield_absorbed', 'shield_absorbed')):
+            # A zero-amount hit still counts as a witness. Never coerce an
+            # absent measurement to zero or infer hits from pre-seed damage.
+            if (kind == 'damage' and row[field] is None and owner not in damage_owners
+                    and totals[owner, kind] == 0 and verified_empty_damage(row)):
+                continue
             near(totals[owner, kind], row[field])
         if row['counter_snapshot_complete'] and not pc_f32_counters:
             for kind in ('damage', 'healing'):

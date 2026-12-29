@@ -54,6 +54,46 @@ def test_missing_raw_event_fails_reconciliation(tmp_path):
         module.verify(tmp_path)
 
 
+@pytest.mark.parametrize('fault', [None, 'hit', 'zero_hit', 'unknown', 'missing', 'false_zero',
+                                   'partial', 'nominal', 'shield', 'healing'])
+def test_empty_settlement_after_reconnect_requires_proof_and_no_damage_events(tmp_path, fault):
+    records, path = evidence(tmp_path)
+    first, last = records[0]['data'], records[2]['data']
+    first['native_rows'] = last['native_rows'] = [dict(id='token_cathy', damage=120, healing=0)]
+    row = last['statistics']['rows']['char_cathy']
+    row.update(observed_damage=None, damage=120, healing=0, counter_snapshot_complete=True,
+               event_coverage_complete=True, settled_damage=dict(complete=True, observed_hits=0,
+                   unverified_hits=0, nominal_hits=0, observed_damage=None,
+                   observed_damage_complete=False, observed_damage_window=None))
+    if fault in ('hit', 'zero_hit'):
+        amount = 30 if fault == 'hit' else 0
+        records[1]['data']['events'].append(dict(sequence=3, frame=2, game_time=1,
+            source='token_cathy', kind='damage', amount=amount, target='enemy', damage_type=1))
+        last['event_watermark']['sequence'] = 3
+        last['native_rows'] = [dict(id='token_cathy', damage=120 + amount, healing=0)]
+        row['damage'] += amount
+    elif fault == 'missing':
+        del row['settled_damage']
+    elif fault == 'unknown':
+        row['settled_damage']['unverified_hits'] = 1
+    elif fault == 'false_zero':
+        row['settled_damage']['observed_hits'] = False
+    elif fault == 'partial':
+        row['event_coverage_complete'] = False
+    elif fault == 'nominal':
+        row['settled_damage']['nominal_hits'] = 1
+    elif fault == 'shield':
+        row['shield_absorbed'] = None
+    elif fault == 'healing':
+        row['observed_healing'] = None
+    path.write_text('\n'.join(map(json.dumps, records)), encoding='utf-8')
+    if fault:
+        with pytest.raises(ValueError, match='amount mismatch'):
+            module.verify(tmp_path)
+    else:
+        assert module.verify(tmp_path)['complete']
+
+
 @pytest.mark.parametrize('fault', ['cut_before_tail', 'same_count_stale_tail', 'missing_count',
                                    'wrong_count', 'missing_last_sample', 'metadata_only', 'boolean_clock'])
 def test_maa_capture_cannot_report_a_shortened_or_unknown_window_as_complete(tmp_path, fault):
