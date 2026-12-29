@@ -226,6 +226,12 @@ MuMu 连接先校验进程身份与游戏版本，通过只读通道确认已登
 
 2026-12-29 实机验证：真实 `CollectionSession`、观察者租约和完整事件探针在该 Android 15 实例的大厅 9.30 秒内到达 `ready`（`mumu_attach_step=ready`），8 秒观察窗口内游戏进程存活并跨越约两轮 4 秒扫描，11 个 Frida 线程已改名；映射仍只有一组 ARM 代理（inode 3932279）和一份 native memfd（inode 20043），租约归属校验通过。关闭采集器后游戏继续存活。同一进程再次连接时租约复核为 `reuse`，观察者再次 `ready` 且存活，关闭后仍存活。验证不包括战斗内事件对账、长时间运行、Android 16+ 或其他游戏的保护变化；本段验证时游戏在大厅，未进入关卡。证据归档在 [runtime/mumu-android15-thread-guard-20261229/](../runtime/mumu-android15-thread-guard-20261229/)（含内核跟踪片段、两次实机探针日志、设备属性和脚本）；前序诊断报告见本机 `.codex/visualizations/2026/12/28/01a2bd2f-7d69-7cd3-bc57-7dc4a4437703/mumu-android15-20261229/Android15首次挂载实机诊断.md`。代码候选提交为 `dad9178`（基于 `dcbfdeb` 的 `codex/fix-issue-113` 分支）。
 
+### 2026-12-29 战斗内完整事件对账与连续作战实机验证
+
+同一 Android 15 实例（MuMu 6.8.8.0、官服 2.8.01、Frida 17.26.1、MaaCore v6.24.0-beta.1）上，在代码候选 `dad9178`（文档工作树 `47992b3`）的干净工作树上用真实 `app.py --platform mumu --require-events --require-progress --stage OF-8` 与完整事件探针验证一局不中断战斗。大厅连接时观察者为首次挂载（`observer_starting.agent=first`），`observer_ready` 后由 MAA 导航至 OF-8 详情并进入战斗；本次使用该账号当前编队（德克萨斯、新能天使、风笛、夕、年等，6 名干员中 5 名实际入场，沿用原 OF-8 位置与方向，不暂停）。战斗从 frame 25（game_time 0.83s）连续记录到 frame 7103（236.77s），水位 sequence 0 → 495：58 个发布样本为 `recording`、514 个为 `finished`，累计 572 个发布样本、采集墙钟 480.26 秒（首条发布至 `finished` 约 260 秒连续运行，跨越约 65 个 4 秒扫描周期）；整个采集期间无 `failure`、`cleanup_error`、`observer_error`、`observer_waiting` 或 `observer_snapshot_fallback`，1,112 次 `retry` 都是跨帧/生命周期对齐的可重试读取。采集结束时同一游戏进程 PID 21851 存活，9 个 Frida 线程保持 `wq...` 名称，映射只有一份 ARM 代理（目录 `arkdps-frida-40e76b106a354e3e9083cf1e5cae77b8`，inode 3932279）和一份 native memfd（inode 22245）。
+
+离线完整事件对账用 `verify_segments.verify_segment` 的 Android 专用路径：495 条事件（`damage_settlement` 134、`damage` 204、`skill_start` 20、`skill_end` 31、`enemy_enter` 59、`enemy_finish` 42、`character_born` 5），134 次正伤害总计 156,115.3471571533，15,970 次原生分列单精度精确核对、8,007 次归属/累计核对、58 个生产者屏障全部通过；5 名干员分别 20/55/31/27/1 击，基线前与末水位后事件均为 0。本局最终以 Mission Failed 结束（未以通关为验收目标，结算画面与日志保留）；旧通用校验器 `verify_live_events.verify` 因不处理 Android `character_born` 事件而返回错误，Android 专用路径已通过，`verify_segment` 将两者分开记录。证据归档在 [runtime/mumu-android15-battle-20261229/](../runtime/mumu-android15-battle-20261229/)（含 `battle-1/capture.jsonl`、`summary.json`、`battle-1-proof.json`、MAA 回调、截图和驱动脚本）；首次失败尝试为旧编队 `of8-job.json` 的干员不在当前编队，立即被发现并归档在证据目录的 `attempt-2-zero-deployment/`，未计入通过证据。未覆盖：过关胜利、长时间循环多局、战斗内断线重连、Android 16+ 或其他关卡/游戏。
+
 ## 宿主机实机操作
 
 设备由当前取得窗口的执行角色串行操作，开测前核对兄弟运行和宿主机最新占用。先按[实验手册](experiment-playbook.md)核对关卡、零理智、实验编队和部署；保留 MAA 回调，禁止理智药、源石和养成。采集命令不导航或部署。
