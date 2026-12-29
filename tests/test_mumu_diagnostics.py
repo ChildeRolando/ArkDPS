@@ -36,7 +36,17 @@ def native(package=PKG, signal=11, stamp=EPOCH, platform='libunity.so'):
         f'      #00 pc 000000000013db40 /private/path/{platform} (private)'])
 
 
-def inspect(monkeypatch, history='', log='', *, header=None, confirmed=True):
+def unity_crash(stamp=EPOCH, platform='frida-agent-arm64.so'):
+    prefix = f'         {stamp}.669  333  880 E CRASH   : '
+    return '\n'.join(prefix + line for line in [
+        '*** *** *** *** *** *** *** ***',
+        f'pid: 333, tid: 880, name: frida-agent-emu  >>> {PKG} <<<',
+        'signal 6 (SIGABRT), code -6 (SI_TKILL), fault addr --------',
+        f'      #00 pc 0000000000ff41b8  /private/path/{platform}',
+        'No handler for signal 6'])
+
+
+def inspect(monkeypatch, history='', log='', *, main='', header=None, confirmed=True):
     monkeypatch.setattr(diag, 'time', SimpleNamespace(monotonic=lambda: 101.))
     def read(cmd):
         if cmd.startswith('date '):
@@ -44,6 +54,10 @@ def inspect(monkeypatch, history='', log='', *, header=None, confirmed=True):
         if cmd.startswith('dumpsys '):
             assert PKG in cmd and 'exit-info' in cmd
             return history
+        if cmd.startswith('logcat -b main'):
+            assert f'--pid={TARGET.pid} -d -T {EPOCH-7}.000' in cmd
+            assert "CRASH:E '*:S'" in cmd and 'grep -E' in cmd and cmd.endswith('head -c 65536')
+            return main
         assert 'logcat -b crash' in cmd and f'-d -T {EPOCH-7}.000' in cmd
         return log
     return diag.collect(TARGET, 100., 95., confirmed, shell=read)
@@ -68,6 +82,73 @@ def test_native_thread_module_and_signal_require_same_target_and_crash_writer(mo
     assert inspect(monkeypatch, log=native(platform='secret-file'))['mumu_module'] == 'other'
     conflict = inspect(monkeypatch, history(), native(signal=6))
     assert conflict == dict(mumu_android='12', mumu_evidence='conflict', mumu_exit='unknown')
+
+
+def test_signaled_exit_and_empty_crash_buffer_use_same_thread_unity_report(monkeypatch):
+    facts = inspect(monkeypatch, history(2, 6), main=unity_crash(), confirmed=False)
+    assert facts == dict(mumu_android='12', mumu_evidence='both', mumu_exit='native_crash',
+                         mumu_signal='abrt', mumu_module='observer', mumu_thread='observer')
+    assert diag.clean_details(dict(BASE, **facts)) == dict(BASE, **facts)
+    assert inspect(monkeypatch, main=unity_crash()) == dict(facts, mumu_evidence='crash_log')
+    assert inspect(monkeypatch, history(2, 6))['mumu_exit'] == 'signaled'
+
+
+@pytest.mark.parametrize(('before', 'after'), [
+    ('333  880 E', '444  880 E'), ('333  880 E', '333  881 E'), ('pid: 333', 'pid: 444'),
+    ('tid: 880', 'tid: 881'), (PKG, PKG + ':GP7Worker'), (PKG, PKG + '.other'),
+    ('333  880 E CRASH   : signal', '333  881 E CRASH   : signal'),
+    ('333  880 E CRASH   : signal', '334  880 E CRASH   : signal'),
+    ('CRASH', 'DEBUG'), ('signal 6 (SIGABRT)', 'signal 6 (SIGSEGV)'),
+    ('signal 6 (SIGABRT)', 'other signal 6 (SIGABRT)'),
+    (f'{EPOCH}.669', f'{EPOCH-100}.669'),
+])
+def test_unbound_or_malformed_main_log_cannot_upgrade_os_signal(monkeypatch, before, after):
+    facts = inspect(monkeypatch, history(2, 6), main=unity_crash().replace(before, after))
+    assert facts == dict(mumu_android='12', mumu_evidence='exit_info', mumu_exit='signaled',
+                         mumu_signal='abrt')
+
+
+def test_unity_log_cannot_splice_frames_or_borrow_delayed_signal(monkeypatch):
+    report = unity_crash().splitlines()
+    second = report[2].replace('6 (SIGABRT)', '11 (SIGSEGV)')
+    ambiguous = '\n'.join(report[:3] + [second] + report[3:])
+    assert inspect(monkeypatch, main=ambiguous)['mumu_evidence'] == 'conflict'
+    report[3] = report[3].replace('333  880 E', '333  881 E')
+    assert 'mumu_module' not in inspect(monkeypatch, main='\n'.join(report))
+    report[1] = report[1].replace(str(EPOCH), str(EPOCH - 4))
+    assert inspect(monkeypatch, main='\n'.join(report))['mumu_exit'] == 'unknown'
+
+
+def test_android_dump_and_matching_unity_log_describe_one_fault(monkeypatch):
+    dump = native(signal=6, platform='frida-agent-arm64.so').replace('SIGSEGV', 'SIGABRT')
+    for log in (dump, dump.rsplit('\r\n', 1)[0]):
+        assert inspect(monkeypatch, history(2, 6), log, main=unity_crash()) == dict(
+            mumu_android='12', mumu_evidence='both', mumu_exit='native_crash',
+            mumu_signal='abrt', mumu_module='observer', mumu_thread='observer')
+    for other in (native(), dump.replace('tid: 880', 'tid: 881'),
+                  dump.replace('frida-agent-arm64.so', 'libunity.so'),
+                  dump.replace('frida-agent-emu', 'UnityMain'),
+                  dump.replace(str(EPOCH), str(EPOCH-4)), dump + '\n' + dump):
+        assert inspect(monkeypatch, log=other, main=unity_crash())['mumu_evidence'] == 'conflict'
+    for incompatible in (history(10), history(2, 11), history(5, 11)):
+        assert inspect(monkeypatch, incompatible, main=unity_crash()) == dict(
+            mumu_android='12', mumu_evidence='conflict', mumu_exit='unknown')
+
+
+@pytest.mark.parametrize('missing', ['main', 'crash'])
+def test_native_log_buffers_have_independent_read_budgets(monkeypatch, missing):
+    monkeypatch.setattr(diag, 'time', SimpleNamespace(monotonic=lambda: 101.))
+    def read(cmd):
+        if cmd.startswith('date '):
+            return f'{EPOCH} +0800\n12\n{BOOT}\nabsent\n'
+        if cmd.startswith('dumpsys'):
+            return ''
+        if cmd.startswith('logcat -b ' + missing):
+            raise subprocess.TimeoutExpired('adb', 1)
+        return unity_crash() if cmd.startswith('logcat -b main') else native()
+    facts = diag.collect(TARGET, 100., 95., True, shell=read)
+    assert facts['mumu_evidence'] == 'crash_log'
+    assert facts['mumu_signal'] == ('abrt' if missing == 'crash' else 'segv')
 
 
 def test_java_main_requires_fatal_line_and_exact_pid(monkeypatch):

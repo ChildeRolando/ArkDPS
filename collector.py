@@ -4,13 +4,16 @@ Only cumulative character damage and the game's fixed-step clock are published.
 All data for one sample is read in a device-side frame-guarded transaction.
 """
 from __future__ import annotations
+from contextlib import contextmanager
 from metrics import timed
 import json
 import math
+import os
 import re
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -33,6 +36,9 @@ from roster import RosterReader, RosterSnapshot, RosterUnavailable, parse_result
 DEFAULT_ADB = r'C:\Program Files\Netease\MuMu Player 12\nx_main\adb.exe'
 DEFAULT_SERIAL = '127.0.0.1:16384'
 PORT = 27381
+# Allow the existing poll loop one reconnect interval to recover an uncertain
+# Android identity. Never publish a sample or extend last_pid_check on failure.
+IDENTITY_RETRY_SECONDS = 5.0
 # Unity native object's managed back-reference, verified against the current
 # Android runtime. connect() verifies the build before using this layout.
 NATIVE_MANAGED_REFERENCE = 0x28
@@ -51,6 +57,27 @@ def android_event_layout(build=None) -> dict[str, int]:
 
 class SampleUnavailable(RuntimeError):
     pass
+
+
+class AndroidObserverResident(RuntimeError):
+    """A previous observer is still mapped into this Android process."""
+
+
+@contextmanager
+def _exclusive_observer_start(pid):
+    # Serialize the check and actual load across desktop/CLI processes. The
+    # lock contains no game identity and is released by the OS on host exit.
+    # Only this short admission phase is locked, never battle polling.
+    path = Path(tempfile.gettempdir()) / 'arkdps-mumu-observer-start.lock'
+    with path.open('a+b') as lock:
+        lock.seek(pid)
+        if os.name == 'nt':
+            import msvcrt
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
 
 
 class NativeClockBusy(SampleUnavailable):
@@ -168,6 +195,7 @@ class Collector:
         # Dedicated port: do not share the upstream app's stream.
         self.names = load_character_names()
         self.last_pid_check = 0.0
+        self._identity_failure_since = None
         self.cache_path = runtime / 'address_hint.json'
         self._roster_reader = None
         self._lifecycle_reader = None
@@ -211,6 +239,7 @@ class Collector:
     def connect(self, force=False, *, locate=True, lifecycle=False):
         self.log('正在连接 MuMu…')
         self._lifecycle_reader = None
+        self._identity_failure_since = None
         self.observer_boot_reason = None
         self.android_build = None
         self.core.bc_addr = 0
@@ -357,11 +386,9 @@ class Collector:
     def _read_bound_snapshot(self, *, with_roster):
         started = time.perf_counter()
         captured_monotonic = time.monotonic()
-        if time.monotonic() - self.last_pid_check > 2:
-            _package, pid = self.core.mc._pid_for_known_package()
-            if pid != self.core.mc.pid:
-                raise ProcessChanged('游戏进程已变化，正在重新定位')
-            self.last_pid_check = time.monotonic()
+        if (getattr(self, '_identity_failure_since', None) is not None
+                or time.monotonic() - self.last_pid_check > 2):
+            self._check_process_identity()
         channel = self.core._chan
         headers = channel.transaction_read(self._base_ops())
         if headers[0] is not None and not u64(headers[0], gs.BattleControllerFields.UNITY_CACHED_PTR):
@@ -529,21 +556,62 @@ class Collector:
         self._check_process_identity()
         return True
 
+    @contextmanager
+    def guard_observer_start(self):
+        """A detached emulated session can leave its agent in the game.
+
+        The actual address space, not the current host, port, or server PID,
+        determines whether it is safe to create a new observer. A replaced
+        or deleted file can still be mapped by the previous agent.
+        """
+        mc = self.core.mc
+        pid = int(mc.pid)
+        if pid <= 0:
+            raise ProcessChanged('游戏进程已变化')
+        with _exclusive_observer_start(pid):
+            self._check_process_identity()
+            # Return a classification only. Require a nonempty map, an
+            # observed executable mapping and a successful read through EOF.
+            result = mc.shell(
+                r"""awk '$2 ~ /x/ { executable=1 } """
+                r"""/[\/:]frida-agent(-[[:alnum:]_]+)?\.so( \(deleted\))?$/ { resident=1 } """
+                r"""END { if (resident) print "resident"; else if (executable) print "clear" }' """
+                f'/proc/{pid}/maps && echo complete', timeout=5)
+            self._check_process_identity()
+            verdict = result.strip().splitlines()
+            if verdict == ['resident', 'complete']:
+                raise AndroidObserverResident('游戏进程仍保留事件观察器，累计统计继续。战斗结束后重启游戏可恢复详细统计。')
+            if verdict != ['clear', 'complete']:
+                raise RuntimeError('无法确认游戏进程是否仍有事件观察器，暂只统计总量。')
+            yield
+
     def _check_process_identity(self):
         # This check brackets every paired acquisition, including menu polls.
         # Cached metadata must never be reused across PID/birth reuse.
-        _package, pid = self.core.mc._pid_for_known_package()
-        if pid != self.core.mc.pid:
-            raise ProcessChanged('游戏进程已变化')
-        raw = self.core.mc.shell(
-            f'cat /proc/sys/kernel/random/boot_id /proc/{int(pid)}/stat', timeout=5)
+        mc = self.core.mc
         try:
+            _package, pid = mc._pid_for_known_package()
+            if pid != mc.pid:
+                raise ProcessChanged('游戏进程已变化')
+            raw = mc.shell(f'cat /proc/sys/kernel/random/boot_id /proc/{int(pid)}/stat', timeout=5)
             boot, stat = raw.strip().split('\n', 1)
+            if not boot.strip() or not stat.startswith(f'{pid} ('):
+                raise ValueError('invalid Android process record')
             identity = (boot.strip(), int(stat.rsplit(')', 1)[1].split()[19]))
-        except (ValueError, IndexError) as exc:
-            raise SampleUnavailable('无法核对游戏进程出生标识') from exc
-        if identity != self.core.mc.process_instance:
+        except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError, IndexError) as exc:
+            from collection_failures import can_contain_feature_failure
+            if not can_contain_feature_failure(exc):
+                raise
+            now = time.monotonic()
+            if getattr(self, '_identity_failure_since', None) is None:
+                self._identity_failure_since = now
+            if now - self._identity_failure_since >= IDENTITY_RETRY_SECONDS:
+                # Let the worker reconnect, without manufacturing a process exit.
+                raise RuntimeError('持续无法核对游戏进程身份，正在重新连接') from exc
+            raise SampleUnavailable('暂时无法核对游戏进程身份') from exc
+        if identity != mc.process_instance:
             raise ProcessChanged('游戏进程出生标识已变化')
+        self._identity_failure_since = None
         self.last_pid_check = time.monotonic()
 
     def bind_battle(self, address):

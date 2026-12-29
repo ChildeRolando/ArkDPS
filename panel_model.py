@@ -100,7 +100,11 @@ def rate_notice(event: EventAvailability | None) -> tuple[bool, str, str, str, s
     error = _error_summary(event.error)
     detail = f'（{error}）' if error else ''
     if event.live:
-        if event.status == 'ready':
+        if event.status == 'restart_game':
+            reason = '本次仅统计总量，接敌速率不可用'
+            hint = '伤害和治疗总量继续统计。要恢复详细统计，请在战斗结束后正常重启游戏。已缺失的事件无法补采。'
+            action, label = '', ''
+        elif event.status == 'ready':
             reason = '接敌数据尚未可用：观察者已就绪，等待战斗事件'
             hint = '进入战斗并取得有效事件样本后显示接敌数据。'
             action, label = '', ''

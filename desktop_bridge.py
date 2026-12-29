@@ -91,6 +91,8 @@ def _write_diagnostic_event(category, event):
 
 
 def event_label(status, error=None):
+    if status == 'restart_game':
+        return '仅统计伤害和治疗总量 · 战斗结束后重启游戏可恢复详细统计'
     labels = {'recording': '事件观察中 · 护盾仅含观察区间',
               'ready': '观察者已就绪 · 等待战斗样本', 'attaching': '正在挂载事件观察',
               WAITING_GAME_INIT: '等待游戏初始化',
@@ -1947,13 +1949,21 @@ class DesktopState:
             live_event_status = self.observer_status or 'snapshot_only'
             if self.observer_status not in (None, 'snapshot_only'):
                 live_event_error = self.observer_error
+        # The current observer can require a new game process before a battle
+        # sample exists. Never reuse a retained sample's recovery instruction.
+        observer_status = self.observer_status
+        if self.effective_connection.platform == 'mumu' and (
+                observer_status == 'restart_game' or (
+                    observer_status in (None, 'failed') and not self._waiting_for_connection_sample
+                    and live_event_status == 'failed' and sample.get('event_recovery') == 'restart_game')):
+            observer_status = live_event_status = 'restart_game'
         live_event = EventAvailability(status=live_event_status,
                                        error=live_event_error, live=True,
                                        recovery=sample.get('event_recovery') if not self._waiting_for_connection_sample else None)
         event_status, event_error = self.event_status, self.event_error
-        if event_status is None or self.observer_status in (
-                WAITING_GAME_INIT, 'disabled', 'failed', 'incompatible', 'stopped', 'snapshot_only'):
-            event_status, event_error = self.observer_status, self.observer_error
+        if event_status is None or observer_status in (
+                WAITING_GAME_INIT, 'disabled', 'failed', 'incompatible', 'stopped', 'snapshot_only', 'restart_game'):
+            event_status, event_error = observer_status, self.observer_error
         return dict(protocol=PROTOCOL_VERSION, layout=self.layout.to_dict(),
                     native_hook_candidate=self.native_hook_profile,
                     event_capture_control=dict(self.event_capture_control),
@@ -1965,7 +1975,7 @@ class DesktopState:
                     battle_waiting=self.battle_waiting,
                     connection_text=self.connection_text, diagnostic=self.diagnostic,
                     game_fps=self.game_fps_snapshot(),
-                    observer_status=self.observer_status, event_status=self.event_status,
+                    observer_status=observer_status, event_status=self.event_status,
                     native_pc_bootstrap=self.native_pc_bootstrap,
                     sampling_rejection=self.sampling_rejection,
                     event_text=event_label(event_status, event_error),
@@ -2694,7 +2704,8 @@ class CollectionWorker:
                     if current_config is not None and current_config.platform == 'mumu':
                         if kind == 'connection_attempt':
                             incidents.reset(current_enabled)
-                        elif kind in ('observer_starting', 'observer_ready', 'observer_error'):
+                        elif kind in ('observer_starting', 'observer_ready', 'observer_error',
+                                      'observer_snapshot_fallback'):
                             incidents.observe(kind, self.session)
                             if kind == 'observer_error' and incidents.attach and not self.stop.is_set():
                                 incidents.lost(self.session, last_lifecycle, connecting=True, detached=True)
@@ -3049,7 +3060,9 @@ class CollectionWorker:
                                                       error)
                             if current_enabled and current_config.platform == 'mumu':
                                 observer = self.session.observer
-                                if getattr(self.session, 'event_status', None) == WAITING_GAME_INIT:
+                                if getattr(self.session, 'event_recovery', None) == 'restart_game':
+                                    observer_state = ('restart_game', self.session.event_error)
+                                elif getattr(self.session, 'event_status', None) == WAITING_GAME_INIT:
                                     observer_state = (WAITING_GAME_INIT, self.session.event_error)
                                 elif observer is not None:
                                     observer_state = (observer.status, observer.error)
@@ -3309,6 +3322,7 @@ class CollectionWorker:
                                     capture_dir / f'{journal.run}.arkframework')
                             regeneration.poll_reporting(time.monotonic(), audit)
                         if (usable and current_enabled and current_target is not None
+                                and getattr(self.session, 'event_recovery', None) != 'restart_game'
                                 and (not bundled_observer or self.session.event_status != WAITING_GAME_INIT)
                                 and time.monotonic() - self.last_endpoint_check >= 5):
                             started = time.monotonic()

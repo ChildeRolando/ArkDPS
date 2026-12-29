@@ -1,12 +1,13 @@
 """Shared GUI/CLI lifecycle; default event observation can degrade to snapshots."""
 import math
 import time
+from contextlib import nullcontext
 from dataclasses import asdict
 
 from autochess_context import native_local_player
 from battle_history import BattleRecord, HistoryError
 
-from collector import (Collector, SampleUnavailable, BattleChanged, ProcessChanged,
+from collector import (AndroidObserverResident, Collector, SampleUnavailable, BattleChanged, ProcessChanged,
                        UnsupportedVersion, collector_process)
 from enemy_telemetry import defense_enemy_projection
 from collection_failures import can_contain_feature_failure
@@ -70,6 +71,7 @@ class CollectionSession:
         self.performance_diagnostics = performance_diagnostics or (lambda: False)
         self._performance_timings = TimingWindow(self.performance_diagnostics, self.audit, source='collector')
         self.event_status = 'unavailable'
+        self.event_recovery = None
         self.event_error = None
         self._next_boot_check = float('-inf')
         self._next_lifecycle_locate = float('-inf')
@@ -273,6 +275,29 @@ class CollectionSession:
                 raise SampleUnavailable('等待游戏初始化超时')
             time.sleep(min(0.2, remaining))
 
+    def _configure_observer(self):
+        if self.observer_factory is None:
+            from event_observer import FridaEventObserver, NativePcFridaObserver
+            self.observer_factory = NativePcFridaObserver if self._is_native_pc() else FridaEventObserver
+        self.observer = self.observer_factory(self.collector, self.frida_remote)
+        configure_queue = getattr(self.observer, 'set_event_queue_memory_mib', None)
+        if callable(configure_queue):
+            budget = self.event_queue_memory_mib() if callable(self.event_queue_memory_mib) else self.event_queue_memory_mib
+            configure_queue(validate_event_queue_memory_mib(budget))
+        if self.autochess_enabled is not None:
+            configure = getattr(self.observer, 'set_autochess_setting', None)
+            if callable(configure):
+                configure(self.autochess_enabled)
+        timing = getattr(self.observer, 'set_request_timing_audit', None) if self._is_native_pc() else None
+        if callable(timing):
+            if self.debug_mode is None:
+                timing(self.audit)
+            else:
+                timing(self.audit, enabled=self.debug_mode)
+        configure_performance = getattr(self.observer, 'set_performance_diagnostics', None)
+        if callable(configure_performance):
+            configure_performance(self.audit, enabled=self.performance_diagnostics)
+
     def _attach_observer(self):
         # A failed stop can leave live hooks or a native session behind. The
         # session keeps their ownership across snapshot fallback and must not
@@ -297,35 +322,27 @@ class CollectionSession:
                 self.event_status = WAITING_GAME_INIT
                 self._next_boot_check = time.monotonic() + _BOOT_POLL_PERIOD
                 return False
-            if self.observer_factory is None:
-                from event_observer import FridaEventObserver, NativePcFridaObserver
-                self.observer_factory = NativePcFridaObserver if self._is_native_pc() else FridaEventObserver
-            self.observer = self.observer_factory(self.collector, self.frida_remote)
-            configure_queue = getattr(self.observer, 'set_event_queue_memory_mib', None)
-            if callable(configure_queue):
-                budget = self.event_queue_memory_mib() if callable(self.event_queue_memory_mib) else self.event_queue_memory_mib
-                configure_queue(validate_event_queue_memory_mib(budget))
-            if self.autochess_enabled is not None:
-                configure = getattr(self.observer, 'set_autochess_setting', None)
-                if callable(configure):
-                    configure(self.autochess_enabled)
-            timing = getattr(self.observer, 'set_request_timing_audit', None) if self._is_native_pc() else None
-            if callable(timing):
-                if self.debug_mode is None:
-                    timing(self.audit)
-                else:
-                    timing(self.audit, enabled=self.debug_mode)
-            configure_performance = getattr(self.observer, 'set_performance_diagnostics', None)
-            if callable(configure_performance):
-                configure_performance(self.audit, enabled=self.performance_diagnostics)
-            if not self._is_native_pc():
-                self._audit_diagnostic('observer_starting', {})
-            self.observer.start()
+            android = not self._is_native_pc()
+            guard = getattr(self.collector, 'guard_observer_start', None) if android else None
+            with guard() if guard else nullcontext():
+                self._configure_observer()
+                if android:
+                    self._audit_diagnostic('observer_starting', {})
+                self.observer.start()
             self.event_status = 'ready'
             self._audit_diagnostic('observer_ready', {
                 'remote': self.frida_remote, **getattr(self.observer, 'probe_modes', {}),
             })
             return True
+        except AndroidObserverResident as exc:
+            # The previous host is gone or belongs to another desktop. Never
+            # unload its agent or retry on a new battle in the same process.
+            self.event_status, self.event_error = 'failed', str(exc)
+            self.event_recovery = 'restart_game'
+            self._audit_diagnostic('observer_snapshot_fallback', {
+                'code': 'android_observer_resident', 'event_status': self.event_status,
+            })
+            return False
         except (BattleChanged, UnsupportedVersion):
             # The snapshot source is invalid too. Never report a usable fallback.
             self._retire_observer()
@@ -562,7 +579,7 @@ class CollectionSession:
         from native_pc.native_hook_source import NativeHookEventProbe
         if isinstance(self.observer, NativeHookEventProbe):
             self.observer.raise_uncontained_request_failure()
-        snapshot_fallback = self._enter_native_snapshot_fallback()
+        snapshot_fallback = self.event_recovery == 'restart_game' or self._enter_native_snapshot_fallback()
         try:
             observer = self.observer
             if (not snapshot_fallback and isinstance(observer, NativeHookEventProbe)
@@ -619,11 +636,11 @@ class CollectionSession:
         if self.events_paused and not snapshot_fallback:
             sample.update(event_status='paused', event_error='事件采集已暂停，累计快照继续')
         status = sample['event_status']
-        if status == 'unavailable' or self.event_status == WAITING_GAME_INIT:
+        if self.event_recovery == 'restart_game' or status == 'unavailable' or self.event_status == WAITING_GAME_INIT:
             sample.update(event_status=self.event_status, event_error=self.event_error)
         else:
             self.event_status, self.event_error = status, sample['event_error']
-        if snapshot_fallback:
+        if snapshot_fallback or self.event_recovery == 'restart_game':
             sample['event_recovery'] = 'restart_game'
         self._attach_enemy_guarded(sample)
         self.audit('published', sample)

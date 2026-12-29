@@ -61,3 +61,37 @@ def test_desktop_live_projection_passes_explicit_recovery_and_drops_stale_marker
     view = state.snapshot()['panels'][0]
     assert view['rate_action'] == 'retry'
     assert 'Frida' in view['rate_hint']
+
+
+@pytest.mark.parametrize('phase', ['lobby', 'live', 'sample_first', 'retained'])
+def test_mumu_restart_guidance_covers_lobby_and_live_totals_without_retry(tmp_path, phase):
+    state = DesktopState(tmp_path)
+    config = dict(state.layout.panels[0].to_dict(), rate_basis='engagement')
+    cmd(state, 'panel_update', config=config)
+    if phase == 'retained':
+        state.accept('sample', sample())
+        state.accept('scanning', True)
+        state.accept('scanning', False)
+    if phase != 'sample_first':
+        state.accept('observer', ('restart_game', 'internal_detail'))
+    if phase in ('live', 'sample_first'):
+        value = sample()
+        value.update(event_status='failed', event_recovery='restart_game')
+        state.accept('sample', value)
+    snapshot = state.snapshot()
+    assert snapshot['observer_status'] == 'restart_game'
+    assert '重启游戏' in snapshot['event_text'] and 'internal_detail' not in snapshot['event_text']
+    assert '总量' in snapshot['event_text']
+    panel = snapshot['panels'][0]
+    assert not panel['rate_available'] and all(entry['rate'] is None for entry in panel['entries'])
+    assert panel['rate_action'] == panel['rate_action_label'] == ''
+    assert '重启游戏' in panel['rate_hint'] and '重连' not in panel['rate_hint']
+    if phase in ('live', 'sample_first'):
+        assert snapshot['event_status'] == 'failed'
+        assert panel['entries']
+    state.accept('scanning', True)
+    state.accept('observer', ('ready', None))
+    state.accept('scanning', False)
+    refreshed = state.snapshot()
+    assert refreshed['observer_status'] == 'ready'
+    assert '重启游戏' not in refreshed['event_text'] + refreshed['panels'][0]['rate_hint']

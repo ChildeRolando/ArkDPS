@@ -117,19 +117,21 @@ def _module(frame):
     return 'other'
 
 
-_LOG_LINE = re.compile(r'^\s*(\d{9,12}\.\d+) +(\d+) +(\d+) +[FE] +(DEBUG|AndroidRuntime) *: *(.*)$')
-_NATIVE = re.compile(r'pid: *(\d+), *tid: *\d+, *name: *(.*?) +>>> ([\w.]+) <<<')
+_LOG_LINE = re.compile(r'^\s*(\d{9,12}\.\d+) +(\d+) +(\d+) +[FE] +(DEBUG|AndroidRuntime|CRASH) *: *(.*)$')
+_NATIVE = re.compile(r'pid: *(\d+), *tid: *([1-9]\d*), *name: *(.*?) +>>> ([\w.]+) <<<')
 _JAVA = re.compile(r'Process: ([\w.]+), PID: (\d+)')
 
 
-def _crash_log(text, package, pid, start, end):
-    """Bind native records to the crash dumper thread and Java records to the app."""
+def _log_records(text, package, pid, start, end, *, main):
+    """Keep transient fault thread and time only to correlate the two buffers."""
     writers, java, records = {}, {}, []
     for line in text.splitlines():
         match = _LOG_LINE.match(line)
         if not match:
             continue
         when, writer, tid, tag, message = match.groups()
+        if (tag == 'CRASH') != main:
+            continue
         stamp = float(when)
         if not start <= stamp <= end:
             continue
@@ -140,27 +142,53 @@ def _crash_log(text, package, pid, start, end):
             elif (hit := _JAVA.fullmatch(message)) is not None:
                 if (writer == hit[2] == str(pid) and hit[1] == package
                         and 0 <= stamp - java.get(key, 0) <= 2):
-                    records.append({'exit': 'java_crash'})
+                    records.append((stamp, tid, {'exit': 'java_crash'}))
                 java.pop(key, None)
             continue
         if message.startswith(('*** ***', 'pid:')):
             writers.pop(key, None)
             hit = _NATIVE.fullmatch(message)
-            if hit and hit[3] == package and hit[1] == str(pid):
-                writers[key] = stamp, {'exit': 'native_crash', 'thread': _thread(hit[2])}
+            # Android's DEBUG dumper is a different process. Unity's main-buffer
+            # CRASH entry must instead come from the exact faulting app thread.
+            if (hit and hit[4] == package and hit[1] == str(pid)
+                    and (not main or key == (hit[1], hit[2]))):
+                writers[key] = stamp, hit[2], {'exit': 'native_crash', 'thread': _thread(hit[3])}
             continue
         if key not in writers:
             continue
-        first, record = writers[key]
+        first, fault_tid, record = writers[key]
         if not 0 <= stamp - first <= 3:
             continue
-        if (sig := re.match(r'signal +([1-9]\d?) +\(', message)) and 'signal' not in record:
-            record['signal'] = int(sig[1])
-            records.append(record)
+        if sig := re.match(r'signal +([1-9]\d?) +\(([^)]*)\)', message):
+            number = int(sig[1])
+            if main and (number not in _SIGNALS or sig[2] != 'SIG' + _SIGNALS[number].upper()):
+                writers.pop(key, None)
+                continue
+            if 'signal' in record:
+                # Two signals under one header cannot own the same stack.
+                records.append((first, fault_tid, {'exit': 'native_crash', 'signal': number}))
+                writers.pop(key, None)
+                continue
+            record['signal'] = number
+            records.append((first, fault_tid, record))
         elif 'signal' in record and (frame := re.match(r'#00 +pc +[\da-fA-F]+ +(\S+)', message)):
             record['module'] = _module(frame[1])
             writers.pop(key, None)
     return records
+
+
+def _crash_log(text, package, pid, start, end, *, main=''):
+    system = _log_records(text, package, pid, start, end, main=False)
+    app = _log_records(main, package, pid, start, end, main=True)
+    if len(system) == len(app) == 1:
+        at, tid, dump = system[0]
+        logged, thread, local = app[0]
+        # A single fault may be reported twice. Keep incompatible or duplicate
+        # candidates separate so classify() rejects them as conflicting.
+        if (tid == thread and abs(at - logged) <= 3
+                and all(dump[k] == local[k] for k in dump.keys() & local.keys())):
+            return [dict(dump, **local)]
+    return [record for _, _, record in system + app]
 
 
 def classify(exits, crashes):
@@ -172,7 +200,8 @@ def classify(exits, crashes):
         if ((reason not in ('unknown', 'signaled', crash['exit']))
                 or (signal and crash.get('signal') and signal != crash['signal'])):
             return dict(mumu_exit='unknown', mumu_evidence='conflict')
-        evidence = 'both' if reason == crash['exit'] else 'crash_log'
+        matching_signal = reason == 'signaled' and signal and signal == crash.get('signal')
+        evidence = 'both' if reason == crash['exit'] or matching_signal else 'crash_log'
         reason, signal = crash['exit'], crash.get('signal')
     else:
         evidence = 'exit_info' if exits else 'process_check'
@@ -211,7 +240,7 @@ class Target:
     def shell(self, command):
         # This post-loss diagnostic owns no sampler channel or port forwarding.
         result = subprocess.run([self.adb, '-s', self.serial, 'shell', command], timeout=1.2,
-                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         return result.stdout[:262144].decode('utf-8', errors='replace') if result.returncode == 0 else ''
 
@@ -267,7 +296,14 @@ def collect(target, lost_at, last_alive, confirmed, *, shell=None):
                          "| head -c 65536")
         except (OSError, subprocess.TimeoutExpired):
             crash = ''
-        matches = _crash_log(crash, target.package, target.pid, start, end)
+        # Some Unity failures leave only REASON_SIGNALED and an empty crash
+        # buffer. Never request an unrestricted main log or persist its text.
+        try:
+            main = read(f"logcat -b main --pid={target.pid} -d -T {int(start)}.000 -v epoch CRASH:E '*:S' | "
+                        "grep -E ' CRASH *: *(pid:|signal |#00 +pc |[*]{3} )' | head -c 65536")
+        except (OSError, subprocess.TimeoutExpired):
+            main = ''
+        matches = _crash_log(crash, target.package, target.pid, start, end, main=main)
         if not exits and not matches and not confirmed:
             return unknown
         return dict(mumu_android=android, **classify(exits, matches))
@@ -303,7 +339,7 @@ class IncidentMonitor:
         elif kind == 'observer_ready':
             self.observation = 'ready'
             self.ready_at = time.monotonic()
-        elif kind == 'observer_error':
+        elif kind in ('observer_error', 'observer_snapshot_fallback'):
             self.observation = 'failed'
 
     def lost(self, session, state, error=None, *, connecting=False, detached=False):

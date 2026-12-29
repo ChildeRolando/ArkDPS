@@ -75,6 +75,17 @@ internal static class ConnectionGuidanceTests
             bootstrap: Watch(123, "observer_cleanup_pending")), Waiting, "断开旧连接", "稍等");
         Check("loading is distinct from ready", Show("waiting", "waiting_game_init"), Waiting, "等待游戏加载", "登录");
         Check("ready lobby", Show("waiting", "ready", pc: true), Ready, "已连接", "进入战斗");
+        foreach (string phase in new[] { "waiting", "preparing", "degraded", "paused", "live", "frozen" })
+        {
+            var result = Show(phase, "restart_game", phase == "waiting" ? "" : "failed");
+            Check("MuMu totals during " + phase, result, Waiting, "总量", "战斗结束后重启游戏");
+            if (result.Action.Contains("重连") || result.Action.Contains("重新连接"))
+                throw new InvalidOperationException("MuMu restart guidance suggests an unsafe reconnect");
+        }
+        Check("MuMu restart preserves stale warning", Show("stale", "restart_game"), Error, "已过期", "上次数据");
+        Check("MuMu restart preserves sampling warning", Show("sampling_rejected", "restart_game"),
+            Waiting, "还不能确定", "未计入排行");
+        Check("ordinary MuMu failure can still reconnect", Show("waiting", "failed"), Error, "无法记录", "重新连接");
         Check("disabled details", Show("waiting", "snapshot_only", pc: true, enabled: false),
             Neutral, "只看总量", "记录每次伤害和治疗");
         Check("no false success for unavailable PC details", Show("live", "snapshot_only", pc: true),
