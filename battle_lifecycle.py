@@ -21,6 +21,7 @@ from autochess_context import (NATIVE_AUTOCHESS_CHARACTER_COUNTERS, native_autoc
                                native_autochess_event_identity)
 from snapshot_adapter import BattleStatisticsAdapter, FrameMismatch, PairMismatch, AdapterError, MappingUnavailable
 from terminal_counters import terminal_counter_resolution
+from collector import read_counter_roster
 from event_capture import (LiveEventCapture, CaptureRetry, read_event_batch,
                            acknowledge_event_batch, read_terminal_mark, source_attribution_batch,
                            read_pending_scope_prefix, read_partial_scope_prefix, confirm_sampling_mark)
@@ -902,14 +903,7 @@ class BattleFeed:
         return sequence
 
     def _read_marked_snapshot(self, collector, observer, *, before, capture=None):
-        metadata = before.get('metadata')
-        # A shared Android frame guard still needs the closing lifecycle read
-        # in _read_pair. Observers keep their separate mark/barrier protocol.
-        if observer is None and before.get('state') == 2:
-            read_pair = getattr(collector, 'read_snapshot_pair', None)
-            if callable(read_pair) and 'AUTOCHESS' not in str((metadata or {}).get('stage_id', '')).upper():
-                sample, roster = read_pair()
-                return sample, roster, None
+        metadata = before.get('metadata') or {}
         events = None
         mark = None
         if observer is not None:
@@ -919,12 +913,21 @@ class BattleFeed:
                 raise CaptureRetry(str(exc)) from exc
             except Exception as exc:
                 events = {'error': str(exc)}
-        sample = collector.read()
+        # A producer offering scoped membership needs an independent counter
+        # anchor only. The offer selects the read shape, never the admission
+        # contract: its roots and both marks still have to be proved below.
+        scope = mark.get('native_autochess_context') if isinstance(mark, dict) else None
+        scoped_window = (before.get('state') == 2 and metadata.get('platform') == 'android'
+                         and 'AUTOCHESS' in str(metadata.get('stage_id', '')).upper()
+                         and isinstance(scope, dict) and scope.get('status') in ('available', 'partial'))
+        if scoped_window:
+            sample, roster = collector.read(), None
+        else:
+            sample, roster = read_counter_roster(collector, defer_split_roster=True)
         if metadata:
             sample['battle_metadata'] = deepcopy(metadata)
         opening_context = (android_autochess_mark_context(sample, mark)
-            if sample.get('state') == 2 and (metadata or {}).get('platform') == 'android'
-            and 'AUTOCHESS' in str(metadata.get('stage_id', '')).upper() else None)
+                           if scoped_window and sample.get('state') == 2 else None)
         if opening_context is not None:
             # A separately guarded counter read binds roots; the exact closing
             # producer clock and its event-only prefix supply published time.
@@ -946,14 +949,14 @@ class BattleFeed:
                     dict(before=mark, after=end_mark, sequence=sequence))
         if mark is not None and events is None:
             try:
-                # Skip the roster transaction when the guarded counters already
-                # crossed the opening mark. The closing mark is still required.
+                # Reject before closing the window or issuing a deferred read.
                 baseline_barrier(mark, sample, mark, contract=contract_for(observer, sample))
             except BarrierBusy:
                 raise
             except StreamGap as exc:
                 events = {'error': str(exc)}
-        roster = collector.read_roster()
+        if roster is None:
+            roster = collector.read_roster()
         if mark is not None and events is None:
             try:
                 end_mark = observer.mark()
@@ -1488,10 +1491,10 @@ class BattleFeed:
             after = self.current_lifecycle
             # Discard both snapshots, but keep a definitive boundary seen by
             # the closing lifecycle read. An unknown/failed read cannot end a battle.
-            if (observer is None and self._pending_scope is None and after is not before
+            if (self._pending_scope is None and after is not before
                     and after and 'battle' in after):
                 if after['battle'] is None:
-                    return self._end_before_reuse('battle_absent', capture=published_capture)
+                    return self._end_before_reuse('battle_absent', observer=observer, capture=published_capture)
                 if after.get('state') in (0, 1) and after.get('ready') is False:
                     return self._end_before_reuse('battle_initializing')
             exit_metadata = (after.get('metadata') or {}) if after else {}

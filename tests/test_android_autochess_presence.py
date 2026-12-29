@@ -83,6 +83,7 @@ def test_android_presence_uses_closing_event_clock_and_no_additional_roster_read
         pytest.fail('Android event-only samples must not read the broad roster')
 
     battle.read_roster = unexpected_roster
+    battle.read_snapshot_pair = unexpected_roster
     battle.cross()
     observation = battle.poll()
     point = observation.sample['scoped_presence']

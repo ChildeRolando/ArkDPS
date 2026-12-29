@@ -92,6 +92,23 @@ def collector_process(collector):
     return process if process is not None else collector.core.mc
 
 
+def read_counter_roster(collector, *, defer_split_roster=False):
+    """Prefer one guarded transaction whenever both snapshots are required.
+
+    Legacy readers can defer their second request until the opening event
+    barrier accepts the counters. A rejected joint read never falls back to
+    separate reads.
+    """
+    paired = getattr(collector, 'read_snapshot_pair', None)
+    if callable(paired):
+        sample, roster = paired()
+        if roster is None:
+            raise RosterUnavailable('同帧读取缺少编队快照')
+        return sample, roster
+    sample = collector.read()
+    return sample, None if defer_split_roster else collector.read_roster()
+
+
 def check_battle_ownership(bc, native, managed_reference, logger_owner):
     if not native or managed_reference != bc or logger_owner != bc:
         raise BattleChanged('战局归属已变化；保留最后有效记录并重新定位')

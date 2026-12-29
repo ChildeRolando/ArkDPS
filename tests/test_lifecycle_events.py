@@ -526,6 +526,37 @@ def test_same_map_clock_and_address_reuse_discards_old_event_queue_and_history_s
         session.close()
 
 
+@pytest.mark.parametrize('boundary', [dict(battle=None, state=None), dict(state=1)])
+def test_observed_closing_boundary_seals_old_counters_and_discards_queued_prefix(monkeypatch, boundary):
+    session, collector, _, records = connected()
+    try:
+        first = session.read()
+        advance(session, collector)
+        opening = collector.read_lifecycle()
+        bracket = iter((opening, dict(opening, **boundary, ready=False)))
+        with monkeypatch.context() as patch:
+            patch.setattr(collector, 'read_lifecycle', lambda: next(bracket))
+            with pytest.raises(CaptureRetry, match='lifecycle: end'):
+                session.read()
+        archive, = [data for kind, data in records if kind == 'archive_ready']
+        assert archive['statistics']['rows']['char_a']['damage'] == 100
+        assert session.observer.events == [event(1)]
+        collector.frame, collector.game_time, collector.damage = 3, 2, 145
+        second = session.read()
+        assert second['battle_id'] != first['battle_id']
+        assert second['statistics']['rows']['char_a']['observed_damage'] == 0
+        assert second['statistics']['rows']['char_a']['damage'] == 145
+        assert not session.observer.events
+        collector.frame, collector.game_time, collector.damage = 4, 3, 155
+        session.observer.sequence = session.observer.epoch = 2
+        session.observer.events = [event(2, frame=4, game_time=3, amount=10)]
+        current = session.read()
+        assert current['battle_id'] == second['battle_id']
+        assert current['statistics']['rows']['char_a']['observed_damage'] == 10
+    finally:
+        session.close()
+
+
 def test_transient_frame_failure_preserves_events_until_a_reliable_pair(monkeypatch):
     session, collector, _, _ = connected()
     try:

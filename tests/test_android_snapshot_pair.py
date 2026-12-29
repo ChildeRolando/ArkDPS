@@ -7,7 +7,7 @@ import pytest
 from battle_lifecycle import BattleRuntime
 from collector import (CERTIFIED_ANDROID_BUILDS, Collector, EnemyReader, LOGGER_CONTROLLER,
                        TcpChannel, gs)
-from event_capture import CaptureRetry
+from event_capture import CaptureRetry, LiveEventCapture
 from roster import build_operations
 from snapshot_adapter import PairMismatch
 from test_meter import blocks
@@ -17,6 +17,7 @@ from test_roster import data_bytes, populated_player, string_bytes
 class FrameChannel:
     controller, native, static = 100, 200, 300
     frame = 10
+    state = 2
     paused = False
     fault = None
 
@@ -28,7 +29,7 @@ class FrameChannel:
     def transaction_read(self, operations):
         controller, logger, stats, entries = [bytearray(op[-1]) for op in operations]
         struct.pack_into('<Q', controller, gs.BattleControllerFields.UNITY_CACHED_PTR, self.native)
-        struct.pack_into('<i', controller, gs.BattleControllerFields.M_STATE, 2)
+        struct.pack_into('<i', controller, gs.BattleControllerFields.M_STATE, self.state)
         struct.pack_into('<Q', logger, LOGGER_CONTROLLER, self.controller)
         struct.pack_into('<f', stats, gs.BattleStatsFields.TOTAL_DAMAGE, self.frame * 10)
         struct.pack_into('<i', entries, gs.ListInternal.SIZE, 1)
@@ -61,7 +62,7 @@ class FrameChannel:
             controller = bytearray(self.ops[0][-1])
             fields = gs.BattleControllerFields
             struct.pack_into('<Q', controller, fields.UNITY_CACHED_PTR, self.native + int(self.fault == 'owner'))
-            struct.pack_into('<i', controller, fields.M_STATE, 3 if self.fault == 'state' else 2)
+            struct.pack_into('<i', controller, fields.M_STATE, 3 if self.fault == 'state' else self.state)
             results[self.layout['controller']] = controller
             player = populated_player(results, self.layout, (1,))
             data, key, _ = player['characters'][0]
@@ -88,7 +89,7 @@ def android(monkeypatch, request):
     collector._check_process_identity = lambda: None
     collector._lifecycle_reader = SimpleNamespace(sample=lambda: dict(
         battle=(channel.controller, channel.native), ready=True, transiting=False,
-        source='level_main_01-07', target='', state=2,
+        source='level_main_01-07', target='', state=channel.state,
         metadata=dict(platform='android', stage_id='level_main_01-07', evidence='fixture')))
     monkeypatch.setattr('roster.check_battle_layout', lambda *_: None)
     return collector, channel
@@ -145,10 +146,92 @@ def test_android_common_guard_still_checks_closing_lifecycle(android):
 
 def test_android_observer_keeps_its_original_barriers(android):
     collector, channel = android
-    channel.paused = True
     mark = dict(sequence=0, epoch=0, active=0, frame=10,
                 game_time=(10 * gs.FP_ONE // 30) / gs.FP_ONE)
-    observer = SimpleNamespace(mark=lambda: mark, read_through=lambda _: dict(events=[]))
+    marks, acks = [], []
+    observer = SimpleNamespace(mark=lambda: marks.append(len(channel.calls)) or mark,
+                               read_through=lambda _: dict(events=[]), commit_events=acks.append)
     observation = BattleRuntime().poll(collector, observer)
     assert observation.events['before'] == observation.events['after'] == mark
-    assert channel.calls == [(10, True, False), (10, False, True)]
+    assert marks == [0, 1] and acks == [0]
+    assert channel.calls == [(10, True, True)]
+
+
+def test_incomplete_joint_read_cannot_borrow_an_independent_roster(android):
+    collector, channel = android
+    channel.paused = True
+    runtime = BattleRuntime()
+    baseline = runtime.poll(collector)
+    channel.frame = 11
+    collector.read_snapshot_pair = lambda: (collector.read(), None)
+    with pytest.raises(CaptureRetry):
+        runtime.poll(collector)
+    assert runtime.sessions.latest_sample == baseline.sample
+    assert channel.calls == [(10, True, True), (11, True, False)]
+
+
+def test_android_observer_cannot_commit_a_pair_if_the_closing_mark_changed(android):
+    collector, channel = android
+    channel.paused = True
+    marks, consumed = [], []
+
+    def mark():
+        marks.append(len(channel.calls))
+        return dict(sequence=0, epoch=len(marks), active=0, frame=10,
+                    game_time=(10 * gs.FP_ONE // 30) / gs.FP_ONE)
+
+    observer = SimpleNamespace(mark=mark, read_through=consumed.append, commit_events=consumed.append)
+    runtime = BattleRuntime()
+    with pytest.raises(CaptureRetry, match='epoch'):
+        runtime.poll(collector, observer)
+    assert consumed == [] and runtime.sessions.latest_sample is None
+    assert 1 <= len(channel.calls) <= 3
+    assert marks == [n for i in range(len(channel.calls)) for n in (i, i + 1)]
+    assert all(counters and roster for _, counters, roster in channel.calls)
+
+
+def test_unscoped_totals_and_terminal_pair_use_the_same_guard(android):
+    collector, channel = android
+    lifecycle = collector._lifecycle_reader.sample
+
+    def scoped_stage():
+        before = lifecycle()
+        before['metadata']['stage_id'] = 'Activities/ACT3AUTOCHESS/level_act3autochess_m01'
+        return before
+
+    collector._lifecycle_reader.sample = scoped_stage
+    runtime = BattleRuntime()
+    first = runtime.poll(collector)
+    assert first.kind == 'sample' and first.sample['sum_damage'] == 100
+    assert 'autochess_context' not in first.sample
+    channel.state = 3
+    final = runtime.poll(collector)
+    assert final.kind == 'terminal' and final.sample['sum_damage'] == 110
+    assert channel.calls == [(10, True, True), (11, True, True)]
+
+
+@pytest.mark.parametrize('observe', [False, True])
+def test_standalone_capture_retries_a_torn_pair_without_losing_coverage(android, observe):
+    collector, channel = android
+    marks, acks = [], []
+
+    def mark():
+        frame = channel.frame if len(marks) % 2 == 0 else marks[-1]
+        marks.append(frame)
+        return dict(sequence=0, epoch=0, active=0, frame=frame,
+                    game_time=(frame * gs.FP_ONE // 30) / gs.FP_ONE)
+
+    observer = SimpleNamespace(mark=mark, read_through=lambda _: dict(events=[]), commit_events=acks.append)
+    capture = LiveEventCapture(collector, observer if observe else None)
+    assert capture.sample()['rows']['char_a']['damage'] == 100
+    channel.fault = 'torn'
+    with pytest.raises(CaptureRetry) as retry:
+        capture.sample()
+    assert isinstance(retry.value.__cause__, PairMismatch)
+    assert not capture.closed and capture.last_sample['frame'] == 10
+    assert acks == ([0] if observe else [])
+    channel.fault = None
+    marks.clear()
+    assert capture.sample()['rows']['char_a']['damage'] == 120
+    assert acks == ([0, 0] if observe else [])
+    assert channel.calls == [(frame, True, True) for frame in (10, 11, 12)]

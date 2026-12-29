@@ -132,12 +132,12 @@ ArkPie 的首次管道请求失败始终记录 `native_hook_request_failed`，�
 
 采集停更诊断 `capture_health` 不受调试模式开关影响。有效采样间隔超过原有两秒过期门槛时记录 `stale`，持续停更最多每 30 秒记录一次 `still_stale`，恢复有效样本时记录 `recovered`。字段只保留固定原因代码、原采样时间形成的年龄或间隔、重试次数、当次读取耗时和已验证来源上下文。原因区分回调忙、原生时钟忙、事件屏障忙、映射缺失、读失败及普通重试。该记录不包含原始事件或异常正文，不更新采样时间，不改变过期判断，也不增加观察器请求。已确认的准备、等待、终局或来源变化会结束原采集诊断区间。
 
-关闭逐次记录时也可用普通日志排查总量停更。`capture_retry` 保留 `code=read_failed`，可选的 `pair_mismatch` 标明当次拒收原因。
+无论是否开启逐次记录，都可用普通日志排查总量停更。`capture_retry` 保留 `code=read_failed`，可选的 `pair_mismatch` 标明当次拒收原因。
 
 | 原因码 | 对应检查 |
 | --- | --- |
 | `lifecycle_changed` | 读取前后的生命周期不同 |
-| `guard_changed` | MuMu 普通关[合并读取](snapshot-adapter.md#输入)的设备端守卫首尾帧不同，未取得可比较的完整快照 |
+| `guard_changed` | MuMu [合并读取](snapshot-adapter.md#输入)的设备端守卫首尾帧不同，未取得可比较的完整快照 |
 | `counter_roster_frame` | 分开读取的累计与编队各自有效，但帧不同 |
 | `both` | 同一次分开读取既有生命周期变化，也有累计与编队帧不一致 |
 
