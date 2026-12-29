@@ -4,6 +4,8 @@ import ctypes as C
 import queue
 import threading
 from types import SimpleNamespace
+from pathlib import Path
+from runpy import run_path
 
 import pytest
 
@@ -277,7 +279,8 @@ def test_utc_sample_never_masks_qpc_regression(ticks):
 
 
 def test_slow_utc_retry_keeps_wall_jump_and_original_frame_stamps(monkeypatch):
-    from tools.audit_frame_times import _timeline
+    # The collector vendor also owns a top-level tools package.
+    timeline_error = run_path(str(Path(__file__).resolve().parents[1] / 'tools/audit_frame_times.py'))['_timeline']
     trace = object.__new__(fps._DxgiTrace)
     trace.session = fps._U64(1)
     trace.name, trace.process, trace.target = 'trace-one', 1, SimpleNamespace(birth=1)
@@ -296,7 +299,7 @@ def test_slow_utc_retry_keeps_wall_jump_and_original_frame_stamps(monkeypatch):
     monkeypatch.setattr(fps.time, 'time', iter([102.0051, 103.0103]).__next__)
     assert trace.poll() == ('ok', 2, 100, 101, None, 41_000)
     assert trace.last_timeline == dict(bucket, trace_id='one', clock_span_qpc=3, utc_skew_us=1_000_000)
-    assert _timeline(dict(present_timeline=trace.last_timeline, frame_count=2)) == 'clock_uncertain'
+    assert timeline_error(dict(present_timeline=trace.last_timeline, frame_count=2)) == 'clock_uncertain'
 
 
 def test_failed_stop_keeps_owned_session_for_retry():
