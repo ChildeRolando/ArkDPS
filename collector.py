@@ -4,16 +4,13 @@ Only cumulative character damage and the game's fixed-step clock are published.
 All data for one sample is read in a device-side frame-guarded transaction.
 """
 from __future__ import annotations
-from contextlib import contextmanager
 from metrics import timed
 import json
 import math
-import os
 import re
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -57,27 +54,6 @@ def android_event_layout(build=None) -> dict[str, int]:
 
 class SampleUnavailable(RuntimeError):
     pass
-
-
-class AndroidObserverResident(RuntimeError):
-    """A previous observer is still mapped into this Android process."""
-
-
-@contextmanager
-def _exclusive_observer_start(pid):
-    # Serialize the check and actual load across desktop/CLI processes. The
-    # lock contains no game identity and is released by the OS on host exit.
-    # Only this short admission phase is locked, never battle polling.
-    path = Path(tempfile.gettempdir()) / 'arkdps-mumu-observer-start.lock'
-    with path.open('a+b') as lock:
-        lock.seek(pid)
-        if os.name == 'nt':
-            import msvcrt
-            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
-        else:
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
 
 
 class NativeClockBusy(SampleUnavailable):
@@ -556,34 +532,11 @@ class Collector:
         self._check_process_identity()
         return True
 
-    @contextmanager
-    def guard_observer_start(self):
-        """A detached emulated session can leave its agent in the game.
-
-        The actual address space, not the current host, port, or server PID,
-        determines whether it is safe to create a new observer. A replaced
-        or deleted file can still be mapped by the previous agent.
-        """
-        mc = self.core.mc
-        pid = int(mc.pid)
-        if pid <= 0:
+    def observer_lease(self, remote):
+        from mumu_observer import ObserverLease
+        if int(self.core.mc.pid) <= 0:
             raise ProcessChanged('游戏进程已变化')
-        with _exclusive_observer_start(pid):
-            self._check_process_identity()
-            # Return a classification only. Require a nonempty map, an
-            # observed executable mapping and a successful read through EOF.
-            result = mc.shell(
-                r"""awk '$2 ~ /x/ { executable=1 } """
-                r"""/[\/:]frida-agent(-[[:alnum:]_]+)?\.so( \(deleted\))?$/ { resident=1 } """
-                r"""END { if (resident) print "resident"; else if (executable) print "clear" }' """
-                f'/proc/{pid}/maps && echo complete', timeout=5)
-            self._check_process_identity()
-            verdict = result.strip().splitlines()
-            if verdict == ['resident', 'complete']:
-                raise AndroidObserverResident('游戏进程仍保留事件观察器，累计统计继续。战斗结束后重启游戏可恢复详细统计。')
-            if verdict != ['clear', 'complete']:
-                raise RuntimeError('无法确认游戏进程是否仍有事件观察器，暂只统计总量。')
-            yield
+        return ObserverLease(self, remote)
 
     def _check_process_identity(self):
         # This check brackets every paired acquisition, including menu polls.

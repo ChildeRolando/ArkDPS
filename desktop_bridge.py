@@ -31,7 +31,7 @@ from battle_lifecycle import (BattleRuntime, MappingRetry, NATIVE_PC_AUTOCHESS_S
 from battle_share import (AUTOCHESS_SNAPSHOT_NOTE, json_bytes, record_display, record_statistics,
                          write_export)
 from collection_failures import can_contain_feature_failure
-from collection_session import (CollectionSession, DEFAULT_FRIDA_REMOTE, WAITING_GAME_INIT,
+from collection_session import (CollectionSession, DEFAULT_FRIDA_REMOTE, WAITING_GAME_INIT, WAITING_OBSERVER,
                                 HISTORY_NOTICE_FAILED)
 from collector import BattleChanged, NativeClockBusy, ProcessChanged, SampleUnavailable, SnapshotGap, ROOT
 from connection import (PC_EVENT_BACKENDS, ConnectionConfig, ConnectionConfigStore, ConnectionDiagnostics,
@@ -42,14 +42,14 @@ from desktop_audit import (CAPTURE_STALE_REPORT_PERIOD, DesktopCaptureJournal, N
 from event_capture import CaptureRetry
 from event_observer import ObserverReadRetry, ObserverStatus
 from event_probe import BarrierBusy, CallbackBusyMark, NATIVE_PC_CONTRACT, barrier_failure_context
-from frida_provision import BUNDLED_SERVER_ARCHIVE, ensure_frida_endpoint, keep_frida_endpoint
+from frida_provision import ensure_frida_endpoint, keep_frida_endpoint
 from layout_store import LayoutStore, GuiGeometry, HudPlacement, HudStyle
 from log_context import LogContext
 from metrics import observation_age, TimingWindow, timing_batch
 from native_pc.event_source import PcEventSource, PcEventSourceCleanupError
 from panel_model import (Category, EventAvailability, PanelConfig, Ranking, RateBasis, detail_rates,
                          live_damage_rates, observed_live_damage_rate, observed_live_damage_total,
-                         panel_statistics, render_panel,
+                         observer_wait_hint, panel_statistics, render_panel,
                          rows_from_statistics, settled_boss_damage_rates, team_status, format_compact)
 import stage_names
 from game_assets import current as game_assets, display_enemies, display_statistics
@@ -91,8 +91,8 @@ def _write_diagnostic_event(category, event):
 
 
 def event_label(status, error=None):
-    if status == 'restart_game':
-        return '仅统计伤害和治疗总量 · 战斗结束后重启游戏可恢复详细统计'
+    if status == WAITING_OBSERVER:
+        return '等待恢复详细统计 · ' + observer_wait_hint(error)
     labels = {'recording': '事件观察中 · 护盾仅含观察区间',
               'ready': '观察者已就绪 · 等待战斗样本', 'attaching': '正在挂载事件观察',
               WAITING_GAME_INIT: '等待游戏初始化',
@@ -1349,6 +1349,12 @@ class DesktopState:
             self.event_status, self.event_error = value
         elif kind == 'observer':
             self.observer_status, self.observer_error = value
+            if self.observer_status == WAITING_OBSERVER:
+                # A retry can begin inside read(), without a new scan. Keep the
+                # last battle visible but never claim its stream is still live.
+                self._waiting_for_connection_sample = True
+                self.event_status = self.event_error = None
+                self.analysis_interrupted = True
         elif kind == 'native_pc_bootstrap':
             self.native_pc_bootstrap = value
         elif kind == 'sampling_rejection':
@@ -1949,21 +1955,13 @@ class DesktopState:
             live_event_status = self.observer_status or 'snapshot_only'
             if self.observer_status not in (None, 'snapshot_only'):
                 live_event_error = self.observer_error
-        # The current observer can require a new game process before a battle
-        # sample exists. Never reuse a retained sample's recovery instruction.
-        observer_status = self.observer_status
-        if self.effective_connection.platform == 'mumu' and (
-                observer_status == 'restart_game' or (
-                    observer_status in (None, 'failed') and not self._waiting_for_connection_sample
-                    and live_event_status == 'failed' and sample.get('event_recovery') == 'restart_game')):
-            observer_status = live_event_status = 'restart_game'
         live_event = EventAvailability(status=live_event_status,
                                        error=live_event_error, live=True,
                                        recovery=sample.get('event_recovery') if not self._waiting_for_connection_sample else None)
         event_status, event_error = self.event_status, self.event_error
-        if event_status is None or observer_status in (
-                WAITING_GAME_INIT, 'disabled', 'failed', 'incompatible', 'stopped', 'snapshot_only', 'restart_game'):
-            event_status, event_error = observer_status, self.observer_error
+        if event_status is None or self.observer_status in (
+                WAITING_GAME_INIT, WAITING_OBSERVER, 'disabled', 'failed', 'incompatible', 'stopped', 'snapshot_only'):
+            event_status, event_error = self.observer_status, self.observer_error
         return dict(protocol=PROTOCOL_VERSION, layout=self.layout.to_dict(),
                     native_hook_candidate=self.native_hook_profile,
                     event_capture_control=dict(self.event_capture_control),
@@ -1975,7 +1973,9 @@ class DesktopState:
                     battle_waiting=self.battle_waiting,
                     connection_text=self.connection_text, diagnostic=self.diagnostic,
                     game_fps=self.game_fps_snapshot(),
-                    observer_status=observer_status, event_status=self.event_status,
+                    observer_status=self.observer_status, event_status=self.event_status,
+                    observer_wait_hint=(observer_wait_hint(self.observer_error)
+                                        if self.observer_status == WAITING_OBSERVER else None),
                     native_pc_bootstrap=self.native_pc_bootstrap,
                     sampling_rejection=self.sampling_rejection,
                     event_text=event_label(event_status, event_error),
@@ -2704,9 +2704,9 @@ class CollectionWorker:
                     if current_config is not None and current_config.platform == 'mumu':
                         if kind == 'connection_attempt':
                             incidents.reset(current_enabled)
-                        elif kind in ('observer_starting', 'observer_ready', 'observer_error',
-                                      'observer_snapshot_fallback'):
-                            incidents.observe(kind, self.session)
+                        elif kind in ('observer_starting', 'observer_waiting', 'observer_ready',
+                                      'observer_error', 'observer_snapshot_fallback'):
+                            incidents.observe(kind, self.session, value)
                             if kind == 'observer_error' and incidents.attach and not self.stop.is_set():
                                 incidents.lost(self.session, last_lifecycle, connecting=True, detached=True)
                     if (kind == 'native_hook_request_timing' and retry_timing is not None
@@ -2820,7 +2820,6 @@ class CollectionWorker:
                     last_autochess_scene = object()
                     clock_burst = None
                     opening_retry = None
-                    bundled_observer = self.endpoint == DEFAULT_FRIDA_REMOTE and BUNDLED_SERVER_ARCHIVE.is_file()
                     initial_config, initial_events = self.effective
                     audit('worker_started', {'platform': initial_config.platform, 'event_observation': initial_events,
                                              'connection_outcomes': True})
@@ -2871,6 +2870,38 @@ class CollectionWorker:
                             rejection_changed=rejection_changed,
                             sampling_rejection=rejection if rejection_changed else None,
                             sample=sample, error=error)))
+
+                    def publish_observer_state():
+                        nonlocal last_observer_state
+                        pc = current_config.platform == 'native_pc'
+                        if not current_enabled:
+                            state = ('snapshot_only' if pc else 'disabled', None)
+                        elif pc:
+                            state = (self.session.event_status, self.session.event_error)
+                            observer = self.session.observer
+                            provider_status = getattr(observer, 'status', ObserverStatus.READY)
+                            if provider_status in (
+                                    ObserverStatus.FAILED, ObserverStatus.INCOMPATIBLE, ObserverStatus.STOPPED):
+                                error = (self.session.event_error
+                                         if observer is not None and getattr(
+                                             self.session, '_snapshot_fallback_observer', None) is observer
+                                         else getattr(observer, 'error', None) or self.session.event_error)
+                                state = (provider_status, error)
+                        else:
+                            observer = self.session.observer
+                            status = getattr(self.session, 'event_status', None)
+                            if status in (WAITING_GAME_INIT, WAITING_OBSERVER):
+                                state = (status, self.session.event_error)
+                            elif observer is not None:
+                                state = (observer.status, observer.error)
+                            else:
+                                state = ('failed', self.session.event_error)
+                        if state != last_observer_state:
+                            if (not pc and getattr(getattr(self.session, 'observer', None), 'target_detached', False)):
+                                incidents.lost(self.session, runtime.sessions.state, detached=True)
+                            last_observer_state = state
+                            self.events.put(('observer', state))
+                        return state
 
                     def bind_observer_endpoint(target):
                         nonlocal endpoint_bound
@@ -2981,9 +3012,9 @@ class CollectionWorker:
                                         target = resolve_configured(config)
                                         current_target = target
                                         self.events.put(('diagnostic', target.diagnostics.as_dict()))
-                                        if enabled and not bundled_observer:
-                                            bind_observer_endpoint(target)
-                                        if enabled and bundled_observer:
+                                        if enabled:
+                                            # Even a development endpoint can rebind an existing
+                                            # ADB route. Prepare it only after acquiring ownership.
                                             session_kwargs['prepare_observer'] = (
                                                 lambda target=target: bind_observer_endpoint(target))
                                         adb, serial = target.adb_path, target.serial
@@ -3044,36 +3075,7 @@ class CollectionWorker:
                                 self.stop.wait(COLLECTION_PERIOD)
                                 continue
                             # Attachment can be confirmed in the lobby, before any battle sample.
-                            observer_state = (('snapshot_only', None) if current_config.platform == 'native_pc'
-                                              else ('disabled', None))
-                            if current_config.platform == 'native_pc' and current_enabled:
-                                observer_state = (self.session.event_status, self.session.event_error)
-                                observer = self.session.observer
-                                provider_status = getattr(observer, 'status', ObserverStatus.READY)
-                                if provider_status in (
-                                        ObserverStatus.FAILED, ObserverStatus.INCOMPATIBLE, ObserverStatus.STOPPED):
-                                    error = (self.session.event_error
-                                             if observer is not None and getattr(
-                                                 self.session, '_snapshot_fallback_observer', None) is observer
-                                             else getattr(observer, 'error', None) or self.session.event_error)
-                                    observer_state = (provider_status,
-                                                      error)
-                            if current_enabled and current_config.platform == 'mumu':
-                                observer = self.session.observer
-                                if getattr(self.session, 'event_recovery', None) == 'restart_game':
-                                    observer_state = ('restart_game', self.session.event_error)
-                                elif getattr(self.session, 'event_status', None) == WAITING_GAME_INIT:
-                                    observer_state = (WAITING_GAME_INIT, self.session.event_error)
-                                elif observer is not None:
-                                    observer_state = (observer.status, observer.error)
-                                else:
-                                    observer_state = ('failed', self.session.event_error)
-                            if observer_state != last_observer_state:
-                                if (current_config.platform == 'mumu'
-                                        and getattr(getattr(self.session, 'observer', None), 'target_detached', False)):
-                                    incidents.lost(self.session, runtime.sessions.state, detached=True)
-                                last_observer_state = observer_state
-                                self.events.put(('observer', observer_state))
+                            observer_state = publish_observer_state()
                             runtime = self.session.runtime
                             feed, sessions = runtime.feed, runtime.sessions
                             consume_sequence = sessions.sequence
@@ -3131,6 +3133,9 @@ class CollectionWorker:
                                 else:
                                     sample = self.session.read()
                                 finished = time.monotonic()
+                                if current_config.platform == 'mumu' and current_enabled:
+                                    # A successful retry can supply its first sample immediately.
+                                    observer_state = publish_observer_state()
                                 prior_clock_point = clock_point if sample else None
                                 observed_feed, observed_sequence, observed_kind, _ = (
                                     sampling_observation or (None, None, None, None))
@@ -3160,6 +3165,9 @@ class CollectionWorker:
                                     captured=sample.get('captured_monotonic') if sample else None)
                             except CaptureRetry as exc:
                                 finished = time.monotonic()
+                                if current_config.platform == 'mumu' and current_enabled:
+                                    # A wait can also start or end without a battle sample.
+                                    observer_state = publish_observer_state()
                                 lifecycle = runtime.sessions.state
                                 rejection = _PRESENTATION_UNCHANGED
                                 # A failed read may already have consumed a native
@@ -3233,7 +3241,7 @@ class CollectionWorker:
                                 # lifecycle wait or initialization, under the same throttle.
                                 first_read_failure = (lifecycle != 'playing'
                                     and current_revision == self._request_revision
-                                    and observer_state[0] != WAITING_GAME_INIT
+                                    and observer_state[0] not in (WAITING_GAME_INIT, WAITING_OBSERVER)
                                     and sessions.latest_sample is None
                                     and (sampling_observation is None or current_observation and observed_kind == 'gap')
                                     and code in ('observer_retry', 'callback_busy', 'native_clock_busy',
@@ -3322,8 +3330,8 @@ class CollectionWorker:
                                     capture_dir / f'{journal.run}.arkframework')
                             regeneration.poll_reporting(time.monotonic(), audit)
                         if (usable and current_enabled and current_target is not None
-                                and getattr(self.session, 'event_recovery', None) != 'restart_game'
-                                and (not bundled_observer or self.session.event_status != WAITING_GAME_INIT)
+                                and observer_state[0] not in (WAITING_GAME_INIT, WAITING_OBSERVER)
+                                and self.session.observer is not None
                                 and time.monotonic() - self.last_endpoint_check >= 5):
                             started = time.monotonic()
                             observer = self.session.observer

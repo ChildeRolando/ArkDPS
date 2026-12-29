@@ -1,4 +1,4 @@
-"""One-shot native recovery is explicit and never offers a destructive reconnect."""
+"""Desktop recovery follows the current observer's platform and lifetime."""
 import pytest
 
 from panel_model import EventAvailability, rate_notice
@@ -63,35 +63,37 @@ def test_desktop_live_projection_passes_explicit_recovery_and_drops_stale_marker
     assert 'Frida' in view['rate_hint']
 
 
-@pytest.mark.parametrize('phase', ['lobby', 'live', 'sample_first', 'retained'])
-def test_mumu_restart_guidance_covers_lobby_and_live_totals_without_retry(tmp_path, phase):
+@pytest.mark.parametrize('phase', ['lobby', 'live', 'retained'])
+def test_mumu_wait_hides_previous_coverage_until_a_fresh_observation(tmp_path, phase):
     state = DesktopState(tmp_path)
     config = dict(state.layout.panels[0].to_dict(), rate_basis='engagement')
     cmd(state, 'panel_update', config=config)
+    if phase != 'lobby':
+        state.accept('sample', dict(sample(), event_status='recording'))
     if phase == 'retained':
-        state.accept('sample', sample())
         state.accept('scanning', True)
         state.accept('scanning', False)
-    if phase != 'sample_first':
-        state.accept('observer', ('restart_game', 'internal_detail'))
-    if phase in ('live', 'sample_first'):
-        value = sample()
-        value.update(event_status='failed', event_recovery='restart_game')
-        state.accept('sample', value)
+    state.accept('observer', ('waiting_observer', '另一个 ArkDPS 正在采集。'))
     snapshot = state.snapshot()
-    assert snapshot['observer_status'] == 'restart_game'
-    assert '重启游戏' in snapshot['event_text'] and 'internal_detail' not in snapshot['event_text']
-    assert '总量' in snapshot['event_text']
+    assert snapshot['observer_status'] == 'waiting_observer'
+    assert snapshot['status'] == ('waiting' if phase == 'lobby' else 'frozen')
+    assert snapshot['event_status'] is None
+    assert snapshot['observer_wait_hint'] == '另一个 ArkDPS 正在采集。ArkDPS 会自动重试。'
+    assert snapshot['observer_wait_hint'] in snapshot['event_text']
+    assert '重启' not in snapshot['event_text'] and '总量' not in snapshot['event_text']
     panel = snapshot['panels'][0]
     assert not panel['rate_available'] and all(entry['rate'] is None for entry in panel['entries'])
     assert panel['rate_action'] == panel['rate_action_label'] == ''
-    assert '重启游戏' in panel['rate_hint'] and '重连' not in panel['rate_hint']
-    if phase in ('live', 'sample_first'):
-        assert snapshot['event_status'] == 'failed'
+    assert panel['rate_hint'] == snapshot['observer_wait_hint']
+    if phase != 'lobby':
         assert panel['entries']
-    state.accept('scanning', True)
     state.accept('observer', ('ready', None))
-    state.accept('scanning', False)
     refreshed = state.snapshot()
     assert refreshed['observer_status'] == 'ready'
-    assert '重启游戏' not in refreshed['event_text'] + refreshed['panels'][0]['rate_hint']
+    assert refreshed['observer_wait_hint'] is None
+    assert '自动重试' not in refreshed['event_text'] + refreshed['panels'][0]['rate_hint']
+    assert not refreshed['panels'][0]['rate_available']
+    state.accept('sample', dict(sample(), event_status='recording'))
+    resumed = state.snapshot()
+    assert resumed['event_status'] == 'recording'
+    assert resumed['panels'][0]['rate_available']

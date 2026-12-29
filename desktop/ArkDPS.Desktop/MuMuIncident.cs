@@ -11,7 +11,7 @@ internal sealed record MuMuIncident(DateTimeOffset Stamp, DiagnosticEvent[] Entr
 {
     private static readonly string[] Fields = ["mumu_exit", "mumu_stage", "mumu_observer", "mumu_android",
         "mumu_evidence", "mumu_signal", "mumu_module", "mumu_thread", "mumu_attach",
-        "mumu_since_ready", "mumu_recency"];
+        "mumu_agent", "mumu_since_ready", "mumu_recency"];
 
     internal static bool IsField(DiagnosticEvent entry) => entry.Event.StartsWith("mumu_", StringComparison.Ordinal);
 
@@ -33,6 +33,8 @@ internal sealed record MuMuIncident(DateTimeOffset Stamp, DiagnosticEvent[] Entr
             (exit != "native_crash" || evidence is not ("both" or "crash_log"))) return false;
         if (facts.ContainsKey("mumu_since_ready") &&
             facts["mumu_observer"] is not ("ready" or "failed" or "detached")) return false;
+        if (facts.TryGetValue("mumu_agent", out var agent) &&
+            (agent is "waiting" or "conflict") != (facts["mumu_observer"] == "waiting")) return false;
         return evidence switch
         {
             "exit_info" => exit is not ("still_running" or "unverified"),
@@ -99,6 +101,7 @@ internal sealed record MuMuIncident(DateTimeOffset Stamp, DiagnosticEvent[] Entr
             "mumu_exit" => "游戏进程", "mumu_stage" => "采集阶段", "mumu_observer" => "事件观察器",
             "mumu_android" => "Android", "mumu_evidence" => "判断依据", "mumu_module" => "崩溃记录中的模块",
             "mumu_thread" => "崩溃线程类别", "mumu_attach" => "本轮采集器对同一游戏进程启动观察器",
+            "mumu_agent" => "游戏内事件代理",
             "mumu_signal" => "系统信号", "mumu_since_ready" => "观察器就绪至失联", "mumu_recency" => "记录时间",
             _ => "未知"
         };
@@ -112,7 +115,9 @@ internal sealed record MuMuIncident(DateTimeOffset Stamp, DiagnosticEvent[] Entr
             "playing" => "战斗中", "finalizing" => "结算中", "disabled" => "已关闭", "ready" => "就绪",
             "failed" => "失败", "detached" => "已断开", "12" => "12", "15" => "15",
             "exit_info" => "系统退出记录", "crash_log" => "崩溃记录", "both" => "退出和崩溃记录",
-            "process_check" => "进程检查", "unavailable" => "记录不可用", "conflict" => "证据不一致",
+            "process_check" => "进程检查", "unavailable" => "记录不可用",
+            "conflict" => field == "mumu_agent" ? "归属冲突" : "证据不一致",
+            "first" => "首次加载", "reuse" => "复用原服务",
             "unity" => "Unity", "il2cpp" => "IL2CPP", "translator" => "指令转译", "runtime" => "运行时",
             "observer" => "事件观察器", "segv" => "SIGSEGV", "abrt" => "SIGABRT", "bus" => "SIGBUS",
             "first_in_worker" => "首次", "repeat_in_worker" => "再次",

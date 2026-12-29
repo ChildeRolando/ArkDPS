@@ -61,7 +61,7 @@ BACKEND = ('desktop_bridge.py', 'battle_history.py', 'battle_lifecycle.py', 'bat
            'capture_cli.py', 'capture_battles.py', 'collection_session.py', 'collection_failures.py', 'collector.py', 'damage_settlement.py', 'atomic_hp.py', 'atomic_components.py',
            'deployment_lifecycle.py', 'terminal_counters.py',
            'connection.py', 'desktop_audit.py', 'log_context.py', 'event_capture.py', 'event_observer.py', 'event_probe.py', 'event_stream.py',
-           'frida_provision.py', 'stack_capture.py', 'stack_capture.wprp', 'game_fps.py', 'game_fps_android.py',
+           'frida_provision.py', 'mumu_observer.py', 'stack_capture.py', 'stack_capture.wprp', 'game_fps.py', 'game_fps_android.py',
            'mumu_diagnostics.py',
            'character_catalog.py', 'enemy_telemetry.py', 'game_assets.py', 'layout_store.py', 'metrics.py', 'panel_model.py',
            'roster.py', 'snapshot_adapter.py', 'source_classification.py',

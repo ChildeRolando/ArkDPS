@@ -15,6 +15,7 @@
       "mumu_exit": ["native_crash", "java_crash", "anr", "low_memory", "user_requested", "self_exit", "signaled", "system", "unknown", "still_running", "unverified"],
       "mumu_thread": ["observer", "unity", "runtime", "other"],
       "mumu_attach": ["first_in_worker", "repeat_in_worker"],
+      "mumu_agent": ["first", "reuse", "conflict", "waiting"],
       "mumu_signal": ["segv", "abrt", "bus", "ill", "fpe", "trap", "kill", "other"],
       "mumu_stage": ["connecting", "waiting", "attaching", "idle", "playing", "finalizing", "unknown"],
       "mumu_observer": ["disabled", "waiting", "attaching", "ready", "failed", "detached", "unknown"],
@@ -45,8 +46,8 @@
       "stalled": ["stale", "recovered", "sample", "capture_retry", "capture_error", "gap", "paused", "fallback", "observer_error", "recovery", "connected"],
       "numbers": ["gap", "observer_ready", "observer_error", "recovery", "fallback", "sample", "paused", "capture_error", "stale", "recovered", "history"],
       "history": ["history", "gap", "sample", "paused", "capture_error", "stale", "recovered", "fallback"],
-      "disconnect": ["attempt", "connected", "connection_failed", "observer_ready", "observer_error", "fallback", "recovery", "stale", "recovered", "capture_retry", "capture_error", "sample", "history", "mumu_exit", "mumu_thread", "mumu_attach", "mumu_signal", "mumu_stage", "mumu_observer", "mumu_android", "mumu_evidence", "mumu_module", "mumu_since_ready", "mumu_recency"],
-      "other": ["attempt", "connected", "connection_failed", "observer_ready", "observer_error", "fallback", "recovery", "sample", "paused", "capture_error", "capture_retry", "gap", "stale", "recovered", "history", "fps", "mumu_exit", "mumu_thread", "mumu_attach", "mumu_signal", "mumu_stage", "mumu_observer", "mumu_android", "mumu_evidence", "mumu_module", "mumu_since_ready", "mumu_recency"]
+      "disconnect": ["attempt", "connected", "connection_failed", "observer_ready", "observer_error", "fallback", "recovery", "stale", "recovered", "capture_retry", "capture_error", "sample", "history", "mumu_exit", "mumu_thread", "mumu_attach", "mumu_agent", "mumu_signal", "mumu_stage", "mumu_observer", "mumu_android", "mumu_evidence", "mumu_module", "mumu_since_ready", "mumu_recency"],
+      "other": ["attempt", "connected", "connection_failed", "observer_ready", "observer_error", "fallback", "recovery", "sample", "paused", "capture_error", "capture_retry", "gap", "stale", "recovered", "history", "fps", "mumu_exit", "mumu_thread", "mumu_attach", "mumu_agent", "mumu_signal", "mumu_stage", "mumu_observer", "mumu_android", "mumu_evidence", "mumu_module", "mumu_since_ready", "mumu_recency"]
     }
   },
   "feedback": {

@@ -523,7 +523,8 @@ internal static class ExperienceTests
         var incident = FeedbackReceipt.Create(FeedbackSample() with
             { Platform = "mumu", Day = store.Today, Status = "disconnected", Fps = "unknown" }, "disconnect") with
             { Note = "游戏闪退", Trace = latest.Last };
-        Check(latest.Last.Any(x => x.Event == "mumu_signal" && x.Detail == "segv") && incident.Valid(),
+        Check(latest.Last.Any(x => x.Event == "mumu_signal" && x.Detail == "segv") &&
+            latest.Last.Any(x => x.Event == "mumu_agent" && x.Detail == "reuse") && incident.Valid(),
             "Python summary can be included as a standalone feedback attachment");
         store.AddFeedback(incident);
         using var capture = port == null ? new Transport() : null;
@@ -705,6 +706,20 @@ internal static class ExperienceTests
         Check(Read(true).Last.Length == 10 && Read(true).Last.Any(x => x.Describe().Contains("再次")) &&
             Read(true).Last.Any(x => x.Event == "mumu_thread" && x.Describe().Contains("观察器")),
             "allow only the categories of the crashing thread and same-process attach attempt");
+        foreach (var (mode, label) in new[] { ("first", "首次加载"), ("reuse", "复用原服务"),
+            ("conflict", "归属冲突"), ("waiting", "等待中") })
+        {
+            var details = Incident();
+            details["mumu_agent"] = mode;
+            if (mode is "conflict" or "waiting")
+            {
+                details.Remove("mumu_since_ready");
+                details["mumu_observer"] = "waiting";
+            }
+            Save(5, RunId, details);
+            Check(Read(true).Last.Any(x => x.Event == "mumu_agent" && x.Describe().Contains(label)),
+                "display the agent's service ownership independently of the worker attempt");
+        }
         extra.Remove("mumu_module");
         extra["mumu_evidence"] = "exit_info";
         Save(5, RunId, extra);
@@ -720,7 +735,8 @@ internal static class ExperienceTests
             new DiagnosticEvent(55, "sample", "seen")]), "new journals distinguish transport from confirmed acquisition");
 
         foreach (var (field, value) in new[] { ("mumu_exit", "user_requested"), ("mumu_exit", "java_crash"),
-            ("mumu_signal", Private), ("mumu_observer", "disabled"), ("mumu_evidence", "exit_info"),
+            ("mumu_signal", Private), ("mumu_agent", Private), ("mumu_agent", "waiting"),
+            ("mumu_observer", "disabled"), ("mumu_evidence", "exit_info"),
             ("mumu_evidence", "conflict"), ("mumu_recency", "under_1h"), ("mumu_android", "11") })
         {
             var invalid = Incident();

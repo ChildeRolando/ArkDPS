@@ -247,6 +247,50 @@ def test_event_enums_match_public_contract():
     assert diag._FIELDS == expected
 
 
+@pytest.mark.parametrize('kind, data, expected', [
+    ('observer_starting', {'agent': 'first'}, 'first'),
+    ('observer_starting', {'agent': 'reuse', 'serial': 'private'}, 'reuse'),
+    ('observer_starting', {'agent': 'private'}, None),
+    ('observer_waiting', {'code': 'service_changed'}, 'conflict'),
+    ('observer_waiting', {'code': 'observer_busy'}, 'waiting'),
+    ('observer_waiting', {'code': 'private'}, None),
+])
+def test_bound_agent_mode_is_distinct_from_this_workers_attach_count(tmp_path, monkeypatch, kind, data, expected):
+    tracker = diag.IncidentMonitor(tmp_path)
+    owner = session()
+    monkeypatch.setattr(tracker, '_read', lambda *args: args[-1])
+    tracker.reset(True)
+    if kind == 'observer_waiting':
+        tracker.observe('observer_starting', owner, {'agent': 'first'})
+        tracker.observe('observer_ready', owner)
+    tracker.observe(kind, owner, data)
+    tracker.lost(owner, 'playing')
+    facts = tracker.jobs[0].result(3)
+    tracker.drain(lambda *_: None, closing=True)
+    assert facts.get('mumu_agent') == expected
+    assert 'private' not in str(facts)
+    if kind == 'observer_waiting':
+        assert facts['mumu_observer'] == 'waiting'
+        assert 'mumu_attach' not in facts and 'mumu_since_ready' not in facts
+    else:
+        assert facts['mumu_attach'] == 'first_in_worker'
+    tracker.reset(True)
+    assert tracker.agent is None
+
+
+def test_loss_before_retry_admission_omits_previous_wait_reason(tmp_path, monkeypatch):
+    tracker = diag.IncidentMonitor(tmp_path)
+    owner = session()
+    monkeypatch.setattr(tracker, '_read', lambda *args: args[-1])
+    tracker.reset(True)
+    tracker.observe('observer_waiting', owner, {'code': 'observer_busy'})
+    owner.event_status = 'attaching'
+    tracker.lost(owner, 'playing')
+    facts = tracker.jobs[0].result(3)
+    tracker.drain(lambda *_: None, closing=True)
+    assert facts == dict(mumu_stage='attaching', mumu_observer='attaching')
+
+
 @pytest.mark.parametrize('fault', [None, 'different_target', 'birth', 'dead', 'script', 'changed_options'])
 def test_rescan_preserves_only_a_proven_live_android_observer(tmp_path, monkeypatch, fault):
     worker = bridge.CollectionWorker(bridge.DesktopState(tmp_path / 'state'))

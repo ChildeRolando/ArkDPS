@@ -52,7 +52,7 @@ def fixture(folder):
     save_incident(folder / 'captures', 'f' * 32, datetime.now(timezone.utc).isoformat(), dict(
         mumu_exit='native_crash', mumu_signal='segv', mumu_evidence='both', mumu_stage='playing',
         mumu_observer='ready', mumu_android='12', mumu_module='unity', mumu_since_ready='5_to_30s',
-        mumu_thread='observer', mumu_attach='repeat_in_worker'))
+        mumu_thread='observer', mumu_attach='repeat_in_worker', mumu_agent='reuse'))
     (folder / 'layout.json').write_text(json.dumps(dict(
         side_mode=True, multiplayer_enabled=False, huds=[], theme='people', number_units='western')))
 

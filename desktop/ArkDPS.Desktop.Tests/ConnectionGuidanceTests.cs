@@ -19,11 +19,11 @@ internal static class ConnectionGuidanceTests
         static ConnectionGuidance Show(string status, string observer = "", string coverage = "",
             bool pc = false, object? diagnostic = null, object? bootstrap = null, object? control = null,
             bool enabled = true, bool retained = false, bool unavailable = false, string? local = null,
-            string? scope = null, object? rejection = null, string? battleId = null)
+            string? scope = null, object? rejection = null, string? battleId = null, string? waitHint = null)
         {
             var state = JsonSerializer.SerializeToElement(new
             {
-                status, observer_status = observer, event_status = coverage, diagnostic, battle_id = battleId,
+                status, observer_status = observer, observer_wait_hint = waitHint, event_status = coverage, diagnostic, battle_id = battleId,
                 error = status == "disconnected" ? "internal_detail" : "",
                 status_text = "internal_detail", event_text = "internal_detail",
                 effective_connection_config = new { platform = pc ? "native_pc" : "mumu", native_pc_event_backend = "native" },
@@ -77,14 +77,20 @@ internal static class ConnectionGuidanceTests
         Check("ready lobby", Show("waiting", "ready", pc: true), Ready, "已连接", "进入战斗");
         foreach (string phase in new[] { "waiting", "preparing", "degraded", "paused", "live", "frozen" })
         {
-            var result = Show(phase, "restart_game", phase == "waiting" ? "" : "failed");
-            Check("MuMu totals during " + phase, result, Waiting, "总量", "战斗结束后重启游戏");
-            if (result.Action.Contains("重连") || result.Action.Contains("重新连接"))
-                throw new InvalidOperationException("MuMu restart guidance suggests an unsafe reconnect");
+            var result = Show(phase, "waiting_observer", phase == "waiting" ? "" : "failed");
+            Check("MuMu reconnect during " + phase, result, Waiting, "等待恢复详细统计", "自动重试");
+            string message = result.Title + result.Action;
+            if (message.Contains("总量") || message.Contains("重启") || message.Contains("重新连接"))
+                throw new InvalidOperationException("MuMu wait should not claim continued totals or request manual recovery");
         }
-        Check("MuMu restart preserves stale warning", Show("stale", "restart_game"), Error, "已过期", "上次数据");
-        Check("MuMu restart preserves sampling warning", Show("sampling_rejected", "restart_game"),
+        Check("MuMu wait explains the conflict", Show("waiting", "waiting_observer",
+            waitHint: "另一个 ArkDPS 正在采集。ArkDPS 会自动重试。"), Waiting, "等待恢复", "另一个 ArkDPS");
+        Check("MuMu wait preserves stale warning", Show("stale", "waiting_observer"), Error, "已过期", "上次数据");
+        Check("MuMu wait preserves sampling warning", Show("sampling_rejected", "waiting_observer"),
             Waiting, "还不能确定", "未计入排行");
+        Check("MuMu wait preserves local transport errors", Show("waiting", "waiting_observer", local: "stale"),
+            Error, "响应慢", "稍等");
+        Check("MuMu observer recovers", Show("waiting", "ready"), Ready, "已连接", "进入战斗");
         Check("ordinary MuMu failure can still reconnect", Show("waiting", "failed"), Error, "无法记录", "重新连接");
         Check("disabled details", Show("waiting", "snapshot_only", pc: true, enabled: false),
             Neutral, "只看总量", "记录每次伤害和治疗");

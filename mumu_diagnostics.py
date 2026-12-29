@@ -34,9 +34,27 @@ _FIELDS = {
     'mumu_module': {'unity', 'il2cpp', 'translator', 'runtime', 'observer', 'system', 'other'},
     'mumu_thread': {'observer', 'unity', 'runtime', 'other'},
     'mumu_attach': {'first_in_worker', 'repeat_in_worker'},
+    'mumu_agent': {'first', 'reuse', 'conflict', 'waiting'},
     'mumu_since_ready': {'under_5s', '5_to_30s', 'over_30s'},
 }
 _REQUIRED = frozenset(('mumu_exit', 'mumu_stage', 'mumu_observer', 'mumu_android', 'mumu_evidence'))
+
+
+def _agent_state(kind, data):
+    # The worker may have just started even though the original service
+    # still owns the game's agent. Never infer this from the attempt count.
+    if type(data) is not dict:
+        return None
+    if kind == 'observer_starting':
+        mode = data.get('agent')
+        return mode if mode in ('first', 'reuse') else None
+    code = data.get('code')
+    if code in ('service_changed', 'ownership_changed', 'multiple_agents', 'route_changed'):
+        return 'conflict'
+    if code in ('owner_unknown', 'map_incomplete', 'map_invalid', 'agent_incomplete', 'route_unknown',
+                'service_missing', 'observer_busy', 'inspection_failed', 'endpoint_unavailable'):
+        return 'waiting'
+    return None
 
 
 def clean_details(details):
@@ -323,19 +341,23 @@ class IncidentMonitor:
 
     def reset(self, enabled):
         self.observation = 'waiting' if enabled else 'disabled'
-        self.ready_at = self.attach = None
+        self.ready_at = self.attach = self.agent = None
         self.reported = False
         self.detached = None
 
-    def observe(self, kind, session):
+    def observe(self, kind, session, data=None):
+        if kind in ('observer_starting', 'observer_waiting'):
+            self.agent = _agent_state(kind, data)
+            self.attach = self.ready_at = self.detached = None
+        if kind == 'observer_waiting':
+            self.observation = 'waiting'
+            return
         if kind == 'observer_starting':
             target = Target.bound(session)
             if target:
                 self.attach = 'repeat_in_worker' if target in self.attempts else 'first_in_worker'
                 self.attempts.append(target)
             self.observation = 'attaching'
-            self.ready_at = None
-            self.detached = None
         elif kind == 'observer_ready':
             self.observation = 'ready'
             self.ready_at = time.monotonic()
@@ -381,6 +403,10 @@ class IncidentMonitor:
         facts = dict(mumu_stage=stage, mumu_observer=mode)
         if self.attach:
             facts['mumu_attach'] = self.attach
+        # A loss during a new attempt's preflight can precede observer_starting.
+        # Do not attach the prior wait reason to that new attempt.
+        if self.agent and (self.agent in ('waiting', 'conflict')) == (mode == 'waiting'):
+            facts['mumu_agent'] = self.agent
         if self.ready_at is not None and mode in ('ready', 'failed', 'detached'):
             delta = lost_at - self.ready_at
             facts['mumu_since_ready'] = 'under_5s' if delta < 5 else '5_to_30s' if delta <= 30 else 'over_30s'

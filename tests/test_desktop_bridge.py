@@ -1554,19 +1554,15 @@ def test_worker_paces_advancing_samples_and_preserves_retry_backoff(tmp_path, mo
     assert [sample['frame'] for kind, sample in events if kind == 'sample'] == [10, 20, 20, 30]
 
 
-@pytest.mark.parametrize('bundled', [False, True])
-def test_worker_publishes_game_initialization_without_observer_or_battle(tmp_path, monkeypatch, bundled):
+@pytest.mark.parametrize('custom_endpoint', [False, True])
+def test_worker_publishes_game_initialization_without_observer_or_battle(tmp_path, monkeypatch, custom_endpoint):
     from types import SimpleNamespace
     import desktop_bridge
 
     state = DesktopState(tmp_path/'state')
-    worker = CollectionWorker(state)
+    worker = CollectionWorker(state, endpoint='127.0.0.1:27044' if custom_endpoint else desktop_bridge.DEFAULT_FRIDA_REMOTE)
     diagnostics = SimpleNamespace(as_dict=dict, selected_serial='serial', version_actual='test')
     target = SimpleNamespace(adb_path='adb', serial='serial', diagnostics=diagnostics)
-    archive = tmp_path / 'server.xz'
-    if bundled:
-        archive.touch()
-    monkeypatch.setattr(desktop_bridge, 'BUNDLED_SERVER_ARCHIVE', archive)
     startup = []
 
     def bind(adb, serial, *, remote):
@@ -1609,7 +1605,7 @@ def test_worker_publishes_game_initialization_without_observer_or_battle(tmp_pat
     worker.run()
 
     prepare = ('prepare', 'adb', 'serial', worker.endpoint)
-    assert startup == (['connect', prepare] if bundled else [prepare, 'connect'])
+    assert startup == ['connect', prepare]
     observer_states = []
     while not worker.events.empty():
         kind, value = worker.events.get_nowait()
@@ -1623,6 +1619,85 @@ def test_worker_publishes_game_initialization_without_observer_or_battle(tmp_pat
         ('waiting', 'waiting_game_init', '等待游戏初始化'),
         ('waiting', 'ready', '观察者已就绪 · 等待战斗样本'),
     ]
+
+
+@pytest.mark.parametrize('with_sample', [True, False])
+def test_worker_waits_for_observer_without_rebinding_or_delaying_the_status(tmp_path, monkeypatch, with_sample):
+    from types import SimpleNamespace
+    import desktop_bridge
+    from event_capture import CaptureRetry
+
+    state = DesktopState(tmp_path/'state')
+    worker = CollectionWorker(state)
+    diagnostics = SimpleNamespace(as_dict=dict, selected_serial='serial', version_actual='test')
+    target = SimpleNamespace(adb_path='adb', serial='serial', diagnostics=diagnostics)
+    clock, endpoint_calls, frames = [0.], [], []
+    reason = '另一个 ArkDPS 正在采集。'
+
+    class Session:
+        cleanup_errors = {}
+        collector = SimpleNamespace(diagnostics=diagnostics)
+        observer = None
+        event_status, event_error = 'waiting_game_init', None
+
+        def __init__(self, *_args, prepare_observer, **_kwargs):
+            self.prepare_observer = prepare_observer
+
+        def enable_lifecycle(self, runtime):
+            self.runtime = runtime
+
+        def connect(self):
+            pass
+
+        def read(self):
+            clock[0] += 6
+            if len(frames) < 2:
+                self.event_status, self.event_error = 'waiting_observer', reason
+                raise CaptureRetry(reason)
+            assert self.prepare_observer()[0]
+            self.observer = SimpleNamespace(status='ready', error=None)
+            self.event_status, self.event_error = 'ready', None
+            if with_sample:
+                return dict(sample(), event_status='recording')
+            raise CaptureRetry('waiting for the first battle')
+
+        def close(self):
+            pass
+
+    def wait(_delay):
+        pending = []
+        while not worker.events.empty():
+            kind, value = worker.events.get_nowait()
+            if kind == 'observer':
+                pending.append(value)
+            assert kind not in ('worker_error', 'error')
+            state.accept(kind, value)
+        frames.append((pending, state.snapshot(), list(endpoint_calls)))
+        if len(frames) == 3:
+            worker.stop.set()
+
+    monkeypatch.setattr(desktop_bridge, 'ROOT', tmp_path)
+    monkeypatch.setattr(desktop_bridge, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(desktop_bridge, 'resolve_configured', lambda _config: target)
+    monkeypatch.setattr(desktop_bridge, 'ensure_frida_endpoint',
+                        lambda *a, **kw: endpoint_calls.append('bind') or (True, 'ready'))
+    monkeypatch.setattr(desktop_bridge, 'keep_frida_endpoint',
+                        lambda *a, **kw: endpoint_calls.append('keep') or (True, 'ready'))
+    monkeypatch.setattr(desktop_bridge, 'CollectionSession', Session)
+    monkeypatch.setattr(worker.stop, 'wait', wait)
+    worker.request(worker.effective[0], True)
+    worker.run()
+    first, waiting, recovered = frames
+    assert first[0] == [('waiting_game_init', None), ('waiting_observer', reason)]
+    assert waiting[0] == []
+    for _, snapshot, calls in (first, waiting):
+        assert not calls and snapshot['observer_status'] == 'waiting_observer'
+        assert snapshot['event_status'] is None and snapshot['battle_id'] is None
+        assert '自动重试' in snapshot['event_text']
+    assert recovered[0] == [('ready', None)] and recovered[2] == ['bind']
+    assert recovered[1]['observer_status'] == 'ready'
+    assert recovered[1]['event_status'] == ('recording' if with_sample else None)
+    assert '自动重试' not in recovered[1]['event_text']
 
 
 def test_worker_only_uses_fast_keepalive_for_successfully_bound_selection(tmp_path, monkeypatch):
@@ -1657,9 +1732,10 @@ def test_worker_only_uses_fast_keepalive_for_successfully_bound_selection(tmp_pa
     class Session:
         cleanup_errors = {}
 
-        def __init__(self, _adb, serial, **_kwargs):
+        def __init__(self, _adb, serial, *, prepare_observer, **_kwargs):
             self.serial = serial
             self.reads = 0
+            self.prepare_observer = prepare_observer
             self.collector = SimpleNamespace(diagnostics=resolve(SimpleNamespace(serial=serial)).diagnostics)
             self.observer = SimpleNamespace(status='ready', error=None)
 
@@ -1668,7 +1744,7 @@ def test_worker_only_uses_fast_keepalive_for_successfully_bound_selection(tmp_pa
             runtime.sessions.state = 'playing'
 
         def connect(self):
-            pass
+            self.prepare_observer()
 
         def read(self):
             self.reads += 1
@@ -2319,8 +2395,9 @@ def test_worker_switches_native_and_mumu_only_after_releasing_old_session(
     class Session:
         cleanup_errors = {}
         event_status, event_error = 'ready', None
-        def __init__(self, adb, serial, *, frida_remote, collector=None, **kwargs):
+        def __init__(self, adb, serial, *, frida_remote, collector=None, prepare_observer=None, **kwargs):
             self.platform = 'native_pc' if collector is not None else 'mumu'
+            self.prepare_observer = prepare_observer
             self.collector = collector or SimpleNamespace(diagnostics=diagnostic('mumu'))
             self.observer = (SimpleNamespace(status=desktop_bridge.ObserverStatus.READY, error=None)
                              if self.platform == 'mumu' else None)
@@ -2332,7 +2409,10 @@ def test_worker_switches_native_and_mumu_only_after_releasing_old_session(
             self.runtime = runtime
             runtime.feed.current_lifecycle = {'battle': None, 'state': None, 'target': ''}
         def connect(self):
-            pass
+            if self.platform == 'mumu':
+                assert self.prepare_observer()[0]
+            else:
+                assert self.prepare_observer is None
         def read(self):
             if len(sessions) == 1:
                 other = 'native_pc' if self.platform == 'mumu' else 'mumu'

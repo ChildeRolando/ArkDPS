@@ -41,12 +41,13 @@ internal readonly record struct ConnectionGuidance(string Title, string Action, 
             return pc ? PcProblem(diagnostic, bootstrap) : EmulatorProblem(diagnostic);
 
         string observer = state.Text("observer_status");
-        if (!pc && observer == "restart_game")
+        if (!pc && observer == "waiting_observer")
         {
-            const string restart = "要恢复详细统计，请保持 ArkDPS 开启，在战斗结束后重启游戏。";
-            if (status == "stale") return new("数据已过期", "现在看到的是上次数据。" + restart, Error);
-            if (status == "sampling_rejected") return new("还不能确定是谁的数据", "本次数据未计入排行。" + restart, Waiting);
-            return new(status == "waiting" ? "已连接 · 仅统计总量" : "仅统计伤害和治疗总量", restart, Waiting);
+            string hint = state.Text("observer_wait_hint");
+            if (hint.Length == 0) hint = "请稍等，ArkDPS 会自动重试。";
+            if (status == "stale") return new("数据已过期", "现在看到的是上次数据。" + hint, Error);
+            if (status == "sampling_rejected") return new("还不能确定是谁的数据", "本次数据未计入排行。" + hint, Waiting);
+            return new("等待恢复详细统计", hint, Waiting);
         }
         // During preparation the retained battle's coverage describes the previous
         // round. Only the current observer can establish readiness or failure here.

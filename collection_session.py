@@ -1,14 +1,14 @@
 """Shared GUI/CLI lifecycle; default event observation can degrade to snapshots."""
 import math
 import time
-from contextlib import nullcontext
 from dataclasses import asdict
 
 from autochess_context import native_local_player
 from battle_history import BattleRecord, HistoryError
 
-from collector import (AndroidObserverResident, Collector, SampleUnavailable, BattleChanged, ProcessChanged,
+from collector import (Collector, SampleUnavailable, BattleChanged, ProcessChanged,
                        UnsupportedVersion, collector_process)
+from mumu_observer import ObserverPending
 from enemy_telemetry import defense_enemy_projection
 from collection_failures import can_contain_feature_failure
 from event_capture import CaptureRetry, LiveEventCapture
@@ -22,6 +22,8 @@ from native_pc_collector import NativePcCollector
 
 DEFAULT_FRIDA_REMOTE = '127.0.0.1:27043'
 WAITING_GAME_INIT = 'waiting_game_init'
+WAITING_OBSERVER = 'waiting_observer'
+_WAITING = (WAITING_GAME_INIT, WAITING_OBSERVER)
 _BOOT_POLL_PERIOD = 1.0
 _LIFECYCLE_LOCATE_RETRY = 5.0
 HISTORY_NOTICE_FAILED = '战绩已保存；列表通知失败，可打开战绩页或点击刷新恢复。'
@@ -71,7 +73,7 @@ class CollectionSession:
         self.performance_diagnostics = performance_diagnostics or (lambda: False)
         self._performance_timings = TimingWindow(self.performance_diagnostics, self.audit, source='collector')
         self.event_status = 'unavailable'
-        self.event_recovery = None
+        self._observer_lease = None
         self.event_error = None
         self._next_boot_check = float('-inf')
         self._next_lifecycle_locate = float('-inf')
@@ -175,7 +177,7 @@ class CollectionSession:
             return False
 
     def _finish_when_game_ready(self):
-        if self.event_status != WAITING_GAME_INIT:
+        if self.event_status not in _WAITING:
             return True
         now = time.monotonic()
         if now < self._next_boot_check:
@@ -208,7 +210,7 @@ class CollectionSession:
                 return False
         self._audit_diagnostic('observer_game_init_ready', {'pid': pid, 'source': source})
         self._finish_connect()
-        return self.event_status != WAITING_GAME_INIT
+        return self.event_status not in _WAITING
 
     def _finish_connect(self):
         if self._observer_requested():
@@ -247,7 +249,7 @@ class CollectionSession:
     def wait_for_game_init(self, *, wait_seconds, cancelled=None):
         """Bound the CLI readiness wait, using the same probe as live collection."""
         deadline = time.monotonic() + wait_seconds
-        while self.event_status == WAITING_GAME_INIT:
+        while self.event_status in _WAITING:
             if cancelled is not None and cancelled():
                 raise InterruptedError('collection cancelled before game initialization')
             try:
@@ -268,10 +270,12 @@ class CollectionSession:
                     self.read()
                 except CaptureRetry:
                     pass
-                if self.event_status != WAITING_GAME_INIT:
+                if self.event_status not in _WAITING:
                     return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                if self.event_status == WAITING_OBSERVER:
+                    raise SampleUnavailable(self.event_error)
                 raise SampleUnavailable('等待游戏初始化超时')
             time.sleep(min(0.2, remaining))
 
@@ -310,10 +314,16 @@ class CollectionSession:
             })
             return False
         self.event_status, self.event_error = 'attaching', None
+        android = not self._is_native_pc()
+        acquire = getattr(self.collector, 'observer_lease', None) if android else None
         try:
+            if acquire:
+                self._observer_lease = acquire(self.frida_remote)
             if self.prepare_observer is not None:
                 ok, detail = self.prepare_observer()
                 if not ok:
+                    if acquire:
+                        raise ObserverPending('endpoint_unavailable', '事件服务暂时无法连接。')
                     raise RuntimeError(detail)
             # Endpoint preparation can outlive the scene or process checked
             # at boot. Require a new proof from the bound read-only source.
@@ -321,27 +331,25 @@ class CollectionSession:
                     and not self._probe_ready(self.collector.observer_lifecycle_ready)):
                 self.event_status = WAITING_GAME_INIT
                 self._next_boot_check = time.monotonic() + _BOOT_POLL_PERIOD
+                self._release_observer_lease()
                 return False
-            android = not self._is_native_pc()
-            guard = getattr(self.collector, 'guard_observer_start', None) if android else None
-            with guard() if guard else nullcontext():
-                self._configure_observer()
-                if android:
-                    self._audit_diagnostic('observer_starting', {})
-                self.observer.start()
+            mode = self._observer_lease.check() if self._observer_lease else None
+            self._configure_observer()
+            if android:
+                self._audit_diagnostic('observer_starting', {'agent': mode} if mode else {})
+            self.observer.start()
+            if self._observer_lease:
+                self._observer_lease.confirm()
             self.event_status = 'ready'
             self._audit_diagnostic('observer_ready', {
                 'remote': self.frida_remote, **getattr(self.observer, 'probe_modes', {}),
             })
             return True
-        except AndroidObserverResident as exc:
-            # The previous host is gone or belongs to another desktop. Never
-            # unload its agent or retry on a new battle in the same process.
-            self.event_status, self.event_error = 'failed', str(exc)
-            self.event_recovery = 'restart_game'
-            self._audit_diagnostic('observer_snapshot_fallback', {
-                'code': 'android_observer_resident', 'event_status': self.event_status,
-            })
+        except ObserverPending as exc:
+            self._retire_observer()
+            self.event_status, self.event_error = WAITING_OBSERVER, str(exc)
+            self._next_boot_check = time.monotonic() + 5
+            self._audit_diagnostic('observer_waiting', {'code': exc.code})
             return False
         except (BattleChanged, UnsupportedVersion):
             # The snapshot source is invalid too. Never report a usable fallback.
@@ -362,6 +370,11 @@ class CollectionSession:
             self._audit_diagnostic('observer_error', failure)
             self._retire_observer()
             return False
+
+    def _release_observer_lease(self):
+        if self._observer_lease is not None:
+            self._observer_lease.close()
+            self._observer_lease = None
 
     def _retire_observer(self):
         """Remove an unusable observer from capture, not from cleanup ownership."""
@@ -385,13 +398,16 @@ class CollectionSession:
                     raise
             else:
                 self._pending_observers.remove(pending)
-        return not self._pending_observers
+        if self._pending_observers:
+            return False
+        self._release_observer_lease()
+        return True
 
     def _prepare_battle_observer(self, observation):
         generation = observation.generation
         previous, self._observer_generation = self._observer_generation, generation
         error = (observation.events or {}).get('error')
-        if (self.event_status == WAITING_GAME_INIT or
+        if (self.event_status in _WAITING or
                 previous is None or previous == generation or not self._observer_requested()):
             return False, self.observer
         status = getattr(self.observer, 'status', None)
@@ -414,6 +430,8 @@ class CollectionSession:
         old_status, old_error = self.event_status, error or self.event_error
         self._attach_observer()
         self.collector.event_capability = dict(status=self.event_status, error=self.event_error)
+        if self.event_status == WAITING_OBSERVER:
+            raise CaptureRetry(self.event_error)
         self._audit_diagnostic('observer_retry', dict(generation=generation, previous_status=old_status,
                                          previous_error=old_error, event_status=self.event_status,
                                          event_error=self.event_error))
@@ -518,6 +536,8 @@ class CollectionSession:
             raise
         if self.capture is None:
             raise RuntimeError('collection session is not connected')
+        if self.event_status == WAITING_OBSERVER:
+            raise CaptureRetry(self.event_error)
         return self._read_lifecycle()
 
     def preserve_host_stream_gap(self, error):
@@ -579,7 +599,7 @@ class CollectionSession:
         from native_pc.native_hook_source import NativeHookEventProbe
         if isinstance(self.observer, NativeHookEventProbe):
             self.observer.raise_uncontained_request_failure()
-        snapshot_fallback = self.event_recovery == 'restart_game' or self._enter_native_snapshot_fallback()
+        snapshot_fallback = self._enter_native_snapshot_fallback()
         try:
             observer = self.observer
             if (not snapshot_fallback and isinstance(observer, NativeHookEventProbe)
@@ -636,11 +656,11 @@ class CollectionSession:
         if self.events_paused and not snapshot_fallback:
             sample.update(event_status='paused', event_error='事件采集已暂停，累计快照继续')
         status = sample['event_status']
-        if self.event_recovery == 'restart_game' or status == 'unavailable' or self.event_status == WAITING_GAME_INIT:
+        if status == 'unavailable' or self.event_status == WAITING_GAME_INIT:
             sample.update(event_status=self.event_status, event_error=self.event_error)
         else:
             self.event_status, self.event_error = status, sample['event_error']
-        if snapshot_fallback or self.event_recovery == 'restart_game':
+        if snapshot_fallback:
             sample['event_recovery'] = 'restart_game'
         self._attach_enemy_guarded(sample)
         self.audit('published', sample)
@@ -818,6 +838,8 @@ class CollectionSession:
                 else:
                     if observer in self._pending_observers:
                         self._pending_observers.remove(observer)
+            if not any(resource == 'observer' for resource, _ in errors):
+                self._release_observer_lease()
             try:
                 self.collector.close()
             except BaseException as exc:
