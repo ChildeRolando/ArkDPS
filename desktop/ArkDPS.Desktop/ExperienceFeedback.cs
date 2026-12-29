@@ -69,7 +69,7 @@ internal sealed record FeedbackReceipt(FeedbackObservation Observation, string I
         && ExperienceContract.FeedbackAllows("platform", Observation.Platform)
         && ExperienceContract.FeedbackAllows("status", Observation.Status)
         && ExperienceContract.FeedbackAllows("fps", Observation.Fps)
-        && FeedbackDiagnostics.ValidNote(Note) && FeedbackDiagnostics.ValidTrace(Issue, Trace);
+        && FeedbackDiagnostics.ValidNote(Note) && FeedbackDiagnostics.ValidTrace(Issue, Trace, Observation.Platform);
 
     internal byte[] Encode()
     {

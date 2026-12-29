@@ -230,6 +230,10 @@ MuMu 连接先校验进程身份与游戏版本，通过只读通道确认已登
 
 宿主机报告旧 PID 2798 第一次挂载与卸载有成功记录，紧接着第二次挂载于 05:46:17.300 发生 SIGSEGV / SEGV_MAPERR，fault addr `0x10`，线程 `frida-agent-emu`（tid 27666）断连并崩溃；日志为同目录下 `of8-4e97b6c-02/android-crash-buffer.txt`。新 PID 27959 和 32573 各自首次挂载均能就绪。尚未确认根因或证明重复挂载安全。后续每轮实机验收由宿主机准备新的游戏进程；用 `READY.json`、`summary.json` 的 PID 与进程实例核对，保留此生命周期限制。采集器本身不重启游戏。
 
+桌面端手动重扫使用相同配置时，先重新解析 MuMu 实例，核对设备、进程出生标识、观察器和脚本。健康且没有待决请求或 ACK 错误时，保持原采集会话和事件游标。切换实例、游戏进程变化或无法核实时仍按原流程重建。此优化只覆盖仍持有健康连接的重扫，不能证明跨次启动重新挂载安全。
+
+排查断连时，先查看 [MuMu 异常摘要](experience-plan.md#主动反馈具体问题)。同一条 `observer_ready` 后跟 `connection_failed` 的时间线也能由主动关闭游戏产生。只在主进程退出记录或与之匹配的崩溃记录明确时归类为崩溃。脱离、收到信号、子进程退出和游戏无响应要分开看，崩溃线程类别无法单独确定具体故障代码。
+
 新采集结束后，`python acceptance/verify_live_events.py <产物目录> --source-owner char_147_shining=char_147_shining --require-partial` 可独立核对闪灵的观察事件前缀、实际吸收证明与发布结果。凯瑟琳组使用 `--source-owner token_10041_cathy_catsld=char_4162_cathy --require-partial --require-zero`。校验器只承认该次基线之后、最后水位之前的连续事件，重复内容只计一次，缺失或冲突拒绝；检查动态盾量减少、来袭伤害、部分破盾和零吸收，并对账有完整原生快照的累计。它不能替代观察器回调完整性和 MAA 实际部署的实机审查。
 
 失败采集默认拒绝。仅诊断已封存的可靠前缀时可加 `--allow-incomplete-prefix`；报告保留采集错误并明确 `complete=false`，即使数值对账成功也不能算完整实机验收。

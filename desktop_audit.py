@@ -243,10 +243,12 @@ KEY_EVENTS = {
     'performance_timing': None,
     'native_performance_timing': None,
     'native_capture_pressure': None,
-    'worker_started': ('platform', 'event_observation'),
+    'worker_started': ('platform', 'event_observation', 'connection_outcomes'),
     'worker_stopped': ('pending_history_count', 'cleanup_ok'),
-    'connection_attempt': ('revision', 'platform', 'event_observation'),
+    'connection_attempt': ('revision', 'platform', 'event_observation', 'connection_outcomes'),
     'connection_failed': ('revision', 'platform', 'code', 'error_type', 'win32_error'),
+    'capture_connected': (),
+    'first_sample': (),
     'connected': ('pid',),
     'environment': None,  # LogContext owns and allowlists these fields.
     'native_pc_bootstrap': ('status', 'code', 'ready_generation'),
@@ -275,6 +277,7 @@ KEY_EVENTS = {
                                    'publication_failure'),
     'lifecycle_state': ('previous', 'state'),
     'capture_health': None,  # Sanitized before the journal mode is applied.
+    'mumu_incident': None,
     'event_gap': ('error_type', 'code'),
     'capture_retry': ('error_type', 'code', 'before_first_sample', 'pair_mismatch', 'window_failure', 'native_window'),
     'capture_error': ('error_type', 'code', 'cursor_failure', 'window_failure', 'stream_gap_failure'),
@@ -497,6 +500,8 @@ def _event_fields(data, fields):
         if name not in data:
             continue
         value = data[name]
+        if name == 'connection_outcomes' and value is not True:
+            continue
         if name == 'queue_reset':
             if native_queue_reset_receipt(value):
                 result[name] = dict(value)
@@ -731,6 +736,15 @@ class DesktopCaptureJournal:
                 data = _performance_fields(kind, data)
                 if data is None:
                     return
+            elif kind == 'mumu_incident':
+                from mumu_diagnostics import clean_details
+                safe = clean_details(data.get('details'))
+                if not safe:
+                    return
+                stamp = datetime.fromisoformat(data['utc'])
+                if stamp.tzinfo is None:
+                    return
+                data = dict(utc=stamp.astimezone(timezone.utc).isoformat(), details=safe)
             elif kind == 'capture_health':
                 data = _capture_health_fields(data)
                 if data is None:
@@ -800,7 +814,7 @@ class DesktopCaptureJournal:
                         dict(data) if fields is None else _event_fields(data, fields))
                 if kind == 'stopped':
                     data['cleanup_ok'] = cleanup_ok
-                if kind == 'connected':
+                if kind == 'connected' or (kind == 'connection_attempt' and data.get('connection_outcomes')):
                     self._last_key_events.pop('connection_failed', None)
                 if kind in ('connected', 'event_capture_segment', 'observer_ready'):
                     self._last_key_events.pop('capture_error', None)
@@ -827,7 +841,7 @@ class DesktopCaptureJournal:
                     if self._last_key_events.get(kind) == data:
                         return
                     self._last_key_events[kind] = data.copy()
-                if (not native_startup and kind != 'capture_health'
+                if (not native_startup and kind not in ('capture_health', 'mumu_incident')
                         and not (kind == 'native_source_diagnostics' and 'utc' in data)):
                     data['utc'] = datetime.now(timezone.utc).isoformat()
             if self.size >= self.segment_bytes:

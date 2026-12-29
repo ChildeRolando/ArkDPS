@@ -403,7 +403,7 @@ def test_lifecycle_waits_for_game_signal_then_attaches_once_before_battle(monkey
         assert calls == ['transport', 'check', 'lifecycle', 'check', 'check', 'check', 'prepare', 'attach']
         assert [kind for kind, _ in records if kind.startswith('observer_')
                 and kind != 'observer_game_init_probe'] == [
-            'observer_waiting_game_init', 'observer_game_init_ready', 'observer_ready']
+            'observer_waiting_game_init', 'observer_game_init_ready', 'observer_starting', 'observer_ready']
         monkeypatch.setattr(collector, 'read_lifecycle', lifecycle)
         assert current.read()['event_status'] == 'recording'
         assert calls.count('attach') == 1

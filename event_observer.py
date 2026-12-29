@@ -140,6 +140,7 @@ class FridaEventObserver:
 
     def _detached(self, reason, *_args):
         if self.status != ObserverStatus.STOPPED:
+            self.target_detached = reason != 'application-requested'
             self.error = f'observer detached: {reason}'
             self.status = ObserverStatus.FAILED
             self.ready.set()
@@ -156,6 +157,7 @@ class FridaEventObserver:
             self.status = ObserverStatus.INCOMPATIBLE
             raise RuntimeError('a build-checked collector connection is required')
         self.status = ObserverStatus.ATTACHING
+        self.target_detached = False
         self.error = None
         self.ready.clear()
         self.probe_modes = {}
@@ -290,6 +292,14 @@ class FridaEventObserver:
         except Exception:
             return None
         return script, session, self._cursor_lifetime, identity
+
+    def owns_android_target(self, adb, serial):
+        """Check liveness without changing a queue cursor or sampling events."""
+        if (self.collector.adb_path != adb or self.collector.serial != serial
+                or self._accepted_ack_state() is None):
+            return False
+        self.collector._check_process_identity()
+        return self._accepted_ack_state() is not None
 
     def accepted_ack_receipt(self, sequence):
         """Issue one capability only for a committed-but-unconfirmed ACK.

@@ -30,6 +30,7 @@ from battle_lifecycle import (BattleRuntime, MappingRetry, NATIVE_PC_AUTOCHESS_S
                               autochess_scene)
 from battle_share import (AUTOCHESS_SNAPSHOT_NOTE, json_bytes, record_display, record_statistics,
                          write_export)
+from collection_failures import can_contain_feature_failure
 from collection_session import (CollectionSession, DEFAULT_FRIDA_REMOTE, WAITING_GAME_INIT,
                                 HISTORY_NOTICE_FAILED)
 from collector import BattleChanged, NativeClockBusy, ProcessChanged, SampleUnavailable, SnapshotGap, ROOT
@@ -2465,15 +2466,34 @@ class CollectionWorker:
         """A same-source rescan retries reads; it does not re-admit old events."""
         from native_pc.native_hook_source import NativeHookEventProbe
         session = self.session
-        if (source_options is None or type(config) is not ConnectionConfig
-                or enabled is not True or config.platform != 'native_pc'
-                or config.native_pc_event_backend != 'native' or config.native_pc_event_feed
+        if (source_options is None or type(config) is not ConnectionConfig or enabled is not True
                 or self.native_pc_observer_factory is not None or self.arkframework_root is not None
                 or source_options != (config.to_dict(), enabled, self.endpoint,
                                       self.native_pc_observer_factory, self.arkframework_root)
                 or session is None or getattr(session, 'closed', True)):
             return False
         observer = getattr(session, 'observer', None)
+        if config.platform == 'mumu':
+            # Rescanning a healthy live source must not detach and reload the
+            # observer in the same process. Resolve the selection again: auto
+            # detection can legitimately pick a different Android instance.
+            from event_observer import FridaEventObserver
+            if (type(observer) is not FridaEventObserver
+                    or observer.collector is not getattr(session, 'collector', None)
+                    or observer.status != ObserverStatus.READY):
+                return False
+            try:
+                target = resolve_configured(config)
+                return observer.owns_android_target(target.adb_path, target.serial)
+            except ProcessChanged:
+                return False  # A new process needs its own connection and observer.
+            except Exception as exc:
+                if not can_contain_feature_failure(exc):
+                    raise
+                return False
+        if (config.platform != 'native_pc' or config.native_pc_event_backend != 'native'
+                or config.native_pc_event_feed):
+            return False
         return (isinstance(observer, NativeHookEventProbe)
                 and observer.collector is getattr(session, 'collector', None)
                 and observer.status == ObserverStatus.READY
@@ -2596,9 +2616,11 @@ class CollectionWorker:
     def run(self):
         try:
             from capture_cli import json_value
+            from mumu_diagnostics import IncidentMonitor
 
             runtime = BattleRuntime()
             capture_dir = self.directory / 'captures'
+            incidents = IncidentMonitor(capture_dir)
             context = LogContext(self.directory)
             saved_connection_path = self.directory / 'connection.json'
             observed_config, observed_signature, observed_environment = None, None, None
@@ -2609,6 +2631,7 @@ class CollectionWorker:
                                                 else (current_config, current_enabled))
                 result = context.header(source, debug_mode=debug_mode)
                 data = result['data']
+                data['connection_outcomes'] = True
                 data['settings'].update(platform=latest_config.platform,
                     auto_detect=latest_config.auto_detect, event_observation=latest_events,
                     adb_configured=bool(latest_config.adb_path), manual_target_configured=bool(latest_config.serial),
@@ -2668,6 +2691,13 @@ class CollectionWorker:
                 def audit(kind, value):
                     nonlocal sampling_observation, last_lifecycle, pending_performance_dropped, per_hit_written
                     nonlocal contact_generation, retry_timing
+                    if current_config is not None and current_config.platform == 'mumu':
+                        if kind == 'connection_attempt':
+                            incidents.reset(current_enabled)
+                        elif kind in ('observer_starting', 'observer_ready', 'observer_error'):
+                            incidents.observe(kind, self.session)
+                            if kind == 'observer_error' and incidents.attach and not self.stop.is_set():
+                                incidents.lost(self.session, last_lifecycle, connecting=True, detached=True)
                     if (kind == 'native_hook_request_timing' and retry_timing is not None
                             and value.get('op') == 'mark' and value.get('sampling') == 'fresh'):
                         # The next opening already carries its own counter. Include the
@@ -2745,6 +2775,17 @@ class CollectionWorker:
                     pending_performance.clear()
 
                 capture_health = _CaptureHealth(enqueue_capture_health)
+
+                def publish_connection(config):
+                    diag = self.session.collector.diagnostics
+                    diag_dict = diag.as_dict()
+                    observe_environment(diag_dict, config)
+                    self.events.put(('diagnostic', diag_dict))
+                    text = (diag.message or '已连接PC · 累计快照'
+                            if config.platform == 'native_pc' else
+                            f'已连接 {diag.selected_serial} · 游戏 {diag.version_actual}')
+                    self.events.put(('connection', text))
+
                 self._bootstrap_audit = audit
                 regeneration = None
                 try:
@@ -2752,6 +2793,8 @@ class CollectionWorker:
                     retry_allowed = True
                     current_target = None
                     current_revision = None
+                    pending_attempt = None
+                    first_sample_pending = False
                     source_options = None
                     explicit_retry_pending = False
                     session_bootstrap_generation = None
@@ -2768,7 +2811,8 @@ class CollectionWorker:
                     opening_retry = None
                     bundled_observer = self.endpoint == DEFAULT_FRIDA_REMOTE and BUNDLED_SERVER_ARCHIVE.is_file()
                     initial_config, initial_events = self.effective
-                    audit('worker_started', {'platform': initial_config.platform, 'event_observation': initial_events})
+                    audit('worker_started', {'platform': initial_config.platform, 'event_observation': initial_events,
+                                             'connection_outcomes': True})
 
                     def recovered_read_error(runtime, feed, sessions, revision, kind, sequence):
                         nonlocal preserved_read_error
@@ -2829,6 +2873,8 @@ class CollectionWorker:
 
                     retry_plan = None
                     while not self.stop.is_set():
+                        if incidents.jobs:
+                            incidents.drain(journal.write)
                         held, opening_retry = opening_retry, None
                         scheduled, retry_plan, retry_timing = retry_plan, None, None
                         next_live_read = None
@@ -2839,6 +2885,7 @@ class CollectionWorker:
                         except queue.Empty:
                             config = None
                         if (config is not None and revision != current_revision
+                                and (config.platform != 'mumu' or usable)
                                 and self._can_retry_owned_input(config, enabled, source_options)):
                             # Accept the user's request revision without destroying
                             # its healthy one-shot transport or pending prefix.
@@ -2848,7 +2895,12 @@ class CollectionWorker:
                             clock_burst = None
                             self.events.put(('connection_source', {
                                 'revision': revision, 'platform': config.platform}))
-                            self.events.put(('connection', '正在重试采集'))
+                            if config.platform == 'mumu':
+                                # The new request cleared the desktop's old diagnostics.
+                                # Republish the verified source without counting a new attempt.
+                                publish_connection(config)
+                            else:
+                                self.events.put(('connection', '正在重试采集'))
                             self.events.put(('scanning', False))
                             self._publish_event_control(source_revision=revision)
                             config = None
@@ -2860,8 +2912,6 @@ class CollectionWorker:
                                 explicit_retry_pending = True
                                 last_lifecycle = None
                                 last_transient_transition.clear()
-                                audit('connection_attempt', {'revision': revision, 'platform': config.platform,
-                                                             'event_observation': enabled})
                             current_target = None
                             usable = False
                             retry_allowed = True
@@ -2882,6 +2932,12 @@ class CollectionWorker:
                             self.events.put(('sampling_rejection', None))
                             self.events.put(('scanning', True))
                             if self.release():
+                                # Polling a pending PC bootstrap continues the same attempt.
+                                # A completed attempt may retry under the same request revision.
+                                if pending_attempt != revision:
+                                    pending_attempt = revision
+                                    audit('connection_attempt', {'revision': revision, 'platform': config.platform,
+                                                                 'event_observation': enabled, 'connection_outcomes': True})
                                 try:
                                     session_kwargs = {'autochess_enabled': self.autochess_enabled,
                                                       'debug_mode': lambda: self.debug_mode,
@@ -2930,24 +2986,24 @@ class CollectionWorker:
                                                       self.native_pc_observer_factory, self.arkframework_root)
                                     if self.stop.is_set():
                                         continue
-                                    diag = self.session.collector.diagnostics
-                                    diag_dict = diag.as_dict()
-                                    observe_environment(diag_dict, config)
-                                    self.events.put(('diagnostic', diag_dict))
-                                    text = (diag.message or '已连接PC · 累计快照'
-                                            if config.platform == 'native_pc' else
-                                            f'已连接 {diag.selected_serial} · 游戏 {diag.version_actual}')
-                                    self.events.put(('connection', text))
+                                    publish_connection(config)
                                     usable = True
+                                    pending_attempt = None
+                                    first_sample_pending = True
+                                    audit('capture_connected', {})
                                 except Exception as exc:
+                                    pending_attempt = None
                                     diag = getattr(exc, 'diagnostics', None)
                                     if diag is None and self.session is not None:
                                         diag = getattr(self.session.collector, 'diagnostics', None)
                                     diag_dict = diag.as_dict() if diag is not None else {}
-                                    audit('connection_failed', {'revision': revision, 'platform': config.platform,
-                                          'code': diag_dict.get('code'), 'error_type': type(exc).__name__,
-                                          'win32_error': (diag_dict.get('details') or {}).get('win32_error',
-                                                                                             getattr(exc, 'winerror', None))})
+                                    if not (self.stop.is_set() and isinstance(exc, InterruptedError)):
+                                        audit('connection_failed', {'revision': revision, 'platform': config.platform,
+                                              'code': diag_dict.get('code'), 'error_type': type(exc).__name__,
+                                              'win32_error': (diag_dict.get('details') or {}).get(
+                                                  'win32_error', getattr(exc, 'winerror', None))})
+                                        if config.platform == 'mumu':
+                                            incidents.lost(self.session, last_lifecycle, exc, connecting=True)
                                     if diag:
                                         observe_environment(diag_dict, config)
                                         self.events.put(('diagnostic', diag_dict))
@@ -3000,6 +3056,9 @@ class CollectionWorker:
                                 else:
                                     observer_state = ('failed', self.session.event_error)
                             if observer_state != last_observer_state:
+                                if (current_config.platform == 'mumu'
+                                        and getattr(getattr(self.session, 'observer', None), 'target_detached', False)):
+                                    incidents.lost(self.session, runtime.sessions.state, detached=True)
                                 last_observer_state = observer_state
                                 self.events.put(('observer', observer_state))
                             runtime = self.session.runtime
@@ -3042,6 +3101,7 @@ class CollectionWorker:
                                 clock_burst = None
                             started = time.monotonic()
                             sampling_observation = None
+                            acquisition_state = sessions.state
                             clock_point = (_ordinary_clock_point(getattr(sessions, 'latest_sample', None))
                                            if clock_retry and native_clock_owner is not None else None)
                             try:
@@ -3072,6 +3132,9 @@ class CollectionWorker:
                                     error=recovered_read_error(runtime, feed, sessions, current_revision,
                                         observed_kind, observed_sequence) if current_preparation else None)
                                 if sample:
+                                    if first_sample_pending:
+                                        first_sample_pending = False
+                                        audit('first_sample', {})
                                     preserved_read_error = None
                                     if sample.get('state') == 2 and sample.get('frame') is not None:
                                         frame = (sample.get('battle_id'), sample['frame'])
@@ -3188,6 +3251,8 @@ class CollectionWorker:
                                         retries = 0
                                         last_retry_audit = now
                             except BattleChanged as exc:
+                                if current_config.platform == 'mumu':
+                                    incidents.lost(self.session, acquisition_state, exc)
                                 preserved_read_error = None
                                 capture_health.reset()
                                 publish_collection_presentation(runtime, 'error', error=str(exc),
@@ -3198,6 +3263,8 @@ class CollectionWorker:
                                 self._retry_connection(current_revision)
                             except Exception as exc:
                                 capture_health.reset()
+                                if current_config.platform == 'mumu':
+                                    incidents.lost(self.session, acquisition_state, exc)
                                 preserve = getattr(self.session, 'preserve_host_stream_gap', None)
                                 try:
                                     preserve_source = callable(preserve) and preserve(exc) is True
@@ -3283,6 +3350,7 @@ class CollectionWorker:
                     # Session shutdown writes final audit records; keep its sink open.
                     # A transient cleanup failure gets one retry before the sink closes.
                     flush_capture_health()
+                    incidents.drain(journal.write, closing=True)
                     if not self.release():
                         self.release()
                     if not self._close_pc_runtime():

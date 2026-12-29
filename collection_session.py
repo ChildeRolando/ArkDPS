@@ -318,6 +318,8 @@ class CollectionSession:
             configure_performance = getattr(self.observer, 'set_performance_diagnostics', None)
             if callable(configure_performance):
                 configure_performance(self.audit, enabled=self.performance_diagnostics)
+            if not self._is_native_pc():
+                self._audit_diagnostic('observer_starting', {})
             self.observer.start()
             self.event_status = 'ready'
             self._audit_diagnostic('observer_ready', {

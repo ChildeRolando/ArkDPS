@@ -35,6 +35,10 @@
      <StackPanel>
       <TextBlock x:Name="PreviewTitle" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
       <TextBlock x:Name="Summary" Style="{StaticResource FeedbackDetail}" Margin="0,5,0,0"/>
+      <CheckBox x:Name="UseIncident" Visibility="Collapsed" Foreground="{DynamicResource Ink}"
+                VerticalContentAlignment="Center" Margin="0,8,0,2">
+       <TextBlock x:Name="IncidentChoice" TextWrapping="Wrap"/>
+      </CheckBox>
       <Expander x:Name="PreviewTrace" Style="{StaticResource DiagnosticExpander}" Foreground="{DynamicResource Ink}"
                 Visibility="Collapsed" Margin="0,5,0,0">
        <TextBlock x:Name="TraceLines" Style="{StaticResource FeedbackDetail}" Margin="0,5,0,0"/>

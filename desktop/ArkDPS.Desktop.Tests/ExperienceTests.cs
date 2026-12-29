@@ -59,8 +59,10 @@ internal static class ExperienceTests
             string root = tmp.FullName;
             BuildFixture(root);
             Reducer(root);
+            CaptureOutcomes(root);
             DiagnosticSlice(root);
             DiagnosticContext(root);
+            MuMuDiagnostics(root);
             Consent(root);
             Task.Run(() => Delivery(root)).GetAwaiter().GetResult();
             Task.Run(() => DelayedAcknowledgement(root)).GetAwaiter().GetResult();
@@ -147,6 +149,8 @@ internal static class ExperienceTests
         Check(all.Valid(ExperienceContract.Groups) && all.Outcome == "complete", "valid envelope");
         Check(all.Count("connection_attempt") == 1 && all.Labels["connect_time"] == "5_to_29s" &&
               all.Labels["first_result"] == "connected" && all.Labels["game"] == "2.8.01", "only this run, only observed version");
+        Check(all.Count("connected") == 1 && all.Count("sample_seen") == 1,
+            "legacy journals without explicit outcomes retain their original evidence");
         Check(all.Labels["cores"] == "9-16" && all.Labels["memory"] == "16-31", "no hardware model");
         Check(all.Count("stale") == 1 && all.Count("stale_busy") == 1 && all.Count("recovered_10s") == 1,
             "preparation excluded, repeated alerts across chunks are not incidents");
@@ -201,6 +205,108 @@ internal static class ExperienceTests
         cancelled.Cancel();
         try { new ExperienceReducer(all, root, RunId, Start, cancelled.Token).Collect(); Check(false, "cancel"); }
         catch (OperationCanceledException) { checks++; }
+    }
+
+    private static void CaptureOutcomes(string root)
+    {
+        string Worker(bool outcomes) => Row("worker_started", new { utc = Start, connection_outcomes = outcomes });
+        string Attempt(int seconds) => Row("connection_attempt", new
+            { utc = Start.AddSeconds(seconds), platform = "mumu", event_observation = true, connection_outcomes = true });
+        string At(string kind, int seconds) => Row(kind, new { utc = Start.AddSeconds(seconds) });
+        string Health(int seconds, string phase, int generation = 1) => Row("capture_health", new
+            { utc = Start.AddSeconds(seconds), phase, generation, code = "read_failed", lifecycle = "playing", gap_ms = 5000 });
+        string proposal = Row("lifecycle_state", new { utc = Start.AddSeconds(3), state = "sample" });
+        string failure = Row("connection_failed", new { utc = Start.AddSeconds(4),
+            error_type = "RuntimeFailure", code = "android_loaded_build_mismatch" });
+        var run = Path.Combine(root, "session-outcomes");
+        var captures = Path.Combine(run, "captures");
+        string[] selected = ["connection", "quality", "performance"];
+        string path = FileFor(captures, 'a');
+
+        File.WriteAllLines(path, [Header(), Worker(true), At("connection_attempt", 1), At("connected", 2), proposal, failure,
+            Attempt(5), At("connected", 6), At("capture_connected", 11), At("worker_stopped", 12)]);
+        var lateFailure = Collect(run, selected);
+        Check(lateFailure.Valid(selected) && lateFailure.Count("connection_attempt") == 2 &&
+            lateFailure.Count("connected") == 1 && lateFailure.Count("connection_failed") == 1 &&
+            lateFailure.Count("unsupported") == 1 && lateFailure.Labels["first_result"] == "failed" &&
+            !lateFailure.Labels.ContainsKey("connect_time") && lateFailure.Count("sample_seen") == 0,
+            "transport and proposed observations cannot establish usable connection or publication");
+
+        File.WriteAllLines(path, [Header(), Worker(false), Attempt(1), At("connected", 2), proposal,
+            At("observer_ready", 4), At("capture_connected", 6), At("first_sample", 8), Health(10, "stale")]);
+        File.WriteAllLines(FileFor(captures, 'a', 2), [Header(), Health(11, "still_stale"),
+            Row("mumu_incident", new { utc = Start.AddSeconds(12), reason = Private }),
+            Health(13, "recovered"), Attempt(14), At("connected", 15), At("capture_connected", 18),
+            At("first_sample", 19), Health(20, "stale"), Health(21, "recovered"), Health(22, "recovered"),
+            At("worker_stopped", 23)]);
+        var recovered = Collect(run, selected);
+        Check(recovered.Valid(selected) && recovered.Labels["first_result"] == "connected" &&
+            recovered.Labels["connect_time"] == "5_to_29s" && recovered.Count("connected") == 2 &&
+            recovered.Count("sample_seen") == 1 && recovered.Count("stale_read") == 2 &&
+            recovered.Count("recovered_10s") == 1 && recovered.Count("recovered") == 1,
+            "measure usable connection, count first publication once and isolate recovery after process loss");
+        Check(!JsonSerializer.Serialize(recovered).Contains(Private) &&
+            !recovered.Counts.ContainsKey("mumu_incident") && !recovered.Counts.ContainsKey("first_sample"),
+            "one-off incident evidence never enters automatic reports");
+        foreach (var group in selected)
+        {
+            var single = Collect(run, [group]);
+            Check(single.Valid([group]) && single.Counts.Count > 0 &&
+                single.Counts.All(p => recovered.Count(p.Key) == p.Value) &&
+                single.Labels.All(p => recovered.Labels[p.Key] == p.Value), "capture outcome scope " + group);
+        }
+
+        run = Path.Combine(root, "interrupted-outcomes");
+        path = FileFor(Path.Combine(run, "captures"), 'b');
+        File.WriteAllLines(path, [Header(), Worker(true), Attempt(1), At("connected", 2),
+            Health(3, "stale"), Attempt(5), At("capture_connected", 7), Health(8, "recovered"),
+            Health(9, "stale"), Health(10, "recovered", 2), Health(11, "recovered"), At("worker_stopped", 12)]);
+        var interrupted = Collect(run, selected);
+        Check(interrupted.Valid(selected) && interrupted.Labels["first_result"] == "unknown" &&
+            interrupted.Count("connected") == 1 && interrupted.Count("recovered") == 0,
+            "an interrupted attempt or mismatched generation cannot be completed by a later session");
+        File.WriteAllLines(path, [Header(), Worker(true), Attempt(1), At("connected", 2), At("worker_stopped", 3)]);
+        var incomplete = Collect(run, selected);
+        Check(incomplete.Valid(selected) && incomplete.Labels["first_result"] == "unknown" &&
+            incomplete.Count("connected") == 0 && incomplete.Count("connection_failed") == 0,
+            "no inferred outcome when shutdown interrupted setup");
+        File.WriteAllLines(path, [Header(), Worker(true), Attempt(1), At("connected", 2), At("debug_mode", 3)]);
+        File.WriteAllLines(FileFor(Path.Combine(run, "captures"), 'b', 2),
+            [Header(), At("capture_connected", 4), At("worker_stopped", 5)]);
+        var skipped = Collect(run, selected);
+        Check(skipped.Outcome == "partial" && skipped.Count("connected") == 0 &&
+            skipped.Labels["first_result"] == "unknown", "attempt cannot span skipped detailed records");
+
+        run = Path.Combine(root, "rotated-outcomes");
+        path = FileFor(Path.Combine(run, "captures"), 'a', 2);
+        string rotatedHeader = Row("log_header", new { schema = 1, desktop_run_id = RunId,
+            source = "desktop_capture", debug_mode = false, connection_outcomes = true });
+        File.WriteAllLines(path, [rotatedHeader, At("connected", 2), proposal, At("worker_stopped", 4)]);
+        var rotated = Collect(run, selected);
+        Check(rotated.Outcome == "partial" && rotated.Count("connected") == 0 && rotated.Count("sample_seen") == 0,
+            "rotated header prevents legacy inference when earlier segments are gone");
+
+        run = Path.Combine(root, "delayed-loss");
+        path = FileFor(Path.Combine(run, "captures"), 'a');
+        File.WriteAllLines(path, [Header(), Worker(true), Attempt(1), At("capture_connected", 2), Health(3, "stale"),
+            Attempt(5), At("capture_connected", 6), Health(7, "stale", 2), At("mumu_incident", 4),
+            Health(9, "recovered", 2), At("worker_stopped", 10)]);
+        var delayed = Collect(run, selected);
+        Check(delayed.Valid(selected) && delayed.Count("stale") == 2 && delayed.Count("recovered") == 1,
+            "asynchronous evidence of earlier loss cannot end a newer stall");
+
+        run = Path.Combine(root, "session-restarts");
+        path = FileFor(Path.Combine(run, "captures"), 'c');
+        File.WriteAllLines(path, [Header(), Worker(true), Attempt(1), At("connected", 2), At("capture_connected", 3),
+            At("capture_connected", 3), At("capture_error", 4), Health(5, "stale"), At("capture_error", 6),
+            Health(7, "recovered"), Health(8, "stale"), At("worker_stopped", 9),
+            Worker(true), Attempt(10), At("connection_failed", 11), Health(12, "recovered"),
+            At("worker_stopped", 13)]);
+        var restarted = Collect(run, selected);
+        Check(restarted.Valid(selected) && restarted.Count("connected") == 1 && restarted.Count("connection_failed") == 1 &&
+            restarted.Count("connection_attempt") == 2 && restarted.Count("stale") == 2 && restarted.Count("recovered") == 0 &&
+            restarted.Count("worker_unconfirmed") == 0 && restarted.Count("sample_seen") == 0,
+            "one outcome per attempt, no cross-error or cross-worker recovery, no inferred crash or sample");
     }
 
     private static void Consent(string root)
@@ -335,14 +441,15 @@ internal static class ExperienceTests
             "no pending label for a confirmed batch");
     }
 
-    private static void CheckJournalRequests(Transport transport, string secret, string feedbackKey)
+    private static void CheckJournalRequests(Transport transport, string secret, string feedbackKey, string incidentKey)
     {
         var sent = transport.Sent;
-        Check(sent.Select(r => r.Path).SequenceEqual(["/v1/feedback", "/v1/reports", "/v1/forget", "/v1/forget"]),
-            "one feedback, one report and separate deletion requests");
-        Check(!sent[0].Body.Contains("utc") && sent.Take(2).All(r => !r.Body.Contains("private-player") &&
+        Check(sent.Select(r => r.Path).SequenceEqual(["/v1/feedback", "/v1/feedback", "/v1/reports",
+            "/v1/forget", "/v1/forget", "/v1/forget"]), "two tickets, one report and separate deletion requests");
+        Check(!sent[0].Body.Contains("utc") && sent.Take(3).All(r => !r.Body.Contains("private-player") &&
               !r.Body.Contains("_utc") && !r.Body.Contains("\"utc\"") &&
-              !r.Body.Contains(RunId) && !r.Body.Contains(secret) && !r.Body.Contains(feedbackKey)),
+              !r.Body.Contains(RunId) && !r.Body.Contains(secret) && !r.Body.Contains(feedbackKey) &&
+              !r.Body.Contains(incidentKey)),
             "no raw journal data or deletion secrets in reports");
         using var feedback = JsonDocument.Parse(sent[0].Body);
         var ticket = feedback.RootElement;
@@ -350,7 +457,13 @@ internal static class ExperienceTests
             ticket.GetProperty("note").GetString() == "打开侧栏时帧率下降" &&
             ticket.GetProperty("trace").EnumerateArray().Any(x => x.GetProperty("event").GetString() == "stale"),
             "selected feedback and redacted diagnostics");
-        using var summary = JsonDocument.Parse(sent[1].Body);
+        using var incident = JsonDocument.Parse(sent[1].Body);
+        var crash = incident.RootElement;
+        Check(crash.Text("ticket") == ExperienceContract.Identifier(incidentKey) &&
+            crash.Text("issue") == "disconnect" && crash.Text("platform") == "mumu" &&
+            crash.Get("trace").Items().Any(x => x.Text("event") == "mumu_exit" && x.Text("detail") == "native_crash") &&
+            !sent[2].Body.Contains("mumu_exit"), "MuMu incident is part of the independent feedback only");
+        using var summary = JsonDocument.Parse(sent[2].Body);
         Check(summary.RootElement.GetProperty("experience_id").GetString() == ExperienceContract.Identifier(secret) &&
             feedbackKey != secret, "independent identifiers");
         var counts = summary.RootElement.GetProperty("reports").EnumerateArray().Single().GetProperty("counts");
@@ -359,8 +472,8 @@ internal static class ExperienceTests
             counts.GetProperty("stale").GetInt32() == 1 && counts.GetProperty("recovered").GetInt32() == 1 &&
             counts.GetProperty("pc_fps_high").GetInt32() == 3240 && counts.GetProperty("pc_fps_low").GetInt32() == 360,
             "existing journal counts in the encoded report");
-        var expected = new HashSet<string> { feedbackKey, secret };
-        foreach (var request in sent.Skip(2))
+        var expected = new HashSet<string> { feedbackKey, incidentKey, secret };
+        foreach (var request in sent.Skip(3))
         {
             using var deletion = JsonDocument.Parse(request.Body);
             var item = deletion.RootElement;
@@ -406,19 +519,27 @@ internal static class ExperienceTests
         var ticket = FeedbackReceipt.Create(FeedbackSample() with { Day = store.Today }, "lag") with
             { Note = "打开侧栏时帧率下降", Trace = trace };
         store.AddFeedback(ticket);
+        var latest = FeedbackDiagnostics.ReadPreview(root, RunId, DateTimeOffset.UtcNow, default, "mumu", true);
+        var incident = FeedbackReceipt.Create(FeedbackSample() with
+            { Platform = "mumu", Day = store.Today, Status = "disconnected", Fps = "unknown" }, "disconnect") with
+            { Note = "游戏闪退", Trace = latest.Last };
+        Check(latest.Last.Any(x => x.Event == "mumu_signal" && x.Detail == "segv") && incident.Valid(),
+            "Python summary can be included as a standalone feedback attachment");
+        store.AddFeedback(incident);
         using var capture = port == null ? new Transport() : null;
         var delivery = new ExperienceDelivery(store, port == null ? Sink : new Uri($"http://127.0.0.1:{port}/"), capture);
         await delivery.Flush(default);
         Check(store.Read().Sent == store.Today && store.Read().Pending.Count == 0, "report acknowledged");
-        Check(store.Read().Feedback.Single() is { Sent: true, Trace.Length: 0, Note.Length: 0 },
+        Check(store.Read().Feedback.Count == 2 &&
+            store.Read().Feedback.All(x => x is { Sent: true, Trace.Length: 0, Note.Length: 0 }),
             "confirmed content is purged locally");
-        store.ClearFeedback([ticket.Key]);
+        store.ClearFeedback([ticket.Key, incident.Key]);
         store.Configure(state.Revision, []);
         await delivery.Flush(default);
         Check(store.Read().Erasures.Count == 0, "deletions acknowledged");
         if (capture != null)
         {
-            CheckJournalRequests(capture, state.Secret!, ticket.Key);
+            CheckJournalRequests(capture, state.Secret!, ticket.Key, incident.Key);
             Console.WriteLine("PASS_EXPERIENCE_OFFLINE synthetic journals, feedback and separate deletions");
         }
     }
@@ -523,6 +644,127 @@ internal static class ExperienceTests
             new DiagnosticEvent(20, "stale", "read_failed"), new DiagnosticEvent(0, "stale", "native_clock_busy")]),
             "one observation per continuing stall, isolated across recoveries, generations, connections and segments");
         Check(health.All(x => !x.Describe().Contains('_')), "localized reasons in the preview");
+    }
+
+    private static Dictionary<string, string> Incident() => new()
+    {
+        ["mumu_exit"] = "native_crash", ["mumu_stage"] = "playing", ["mumu_observer"] = "ready",
+        ["mumu_evidence"] = "both", ["mumu_android"] = "12", ["mumu_module"] = "unity",
+        ["mumu_since_ready"] = "5_to_30s", ["mumu_signal"] = "segv"
+    };
+
+    private static void MuMuDiagnostics(string root)
+    {
+        var at = Start.AddDays(2);
+        var folder = Path.Combine(root, "incident");
+        var file = FileFor(Path.Combine(folder, "captures"), 'a');
+        var side = Path.Combine(folder, "captures", "mumu-last-incident.json");
+        FeedbackPreview Read(bool debug = false, string platform = "mumu") =>
+            FeedbackDiagnostics.ReadPreview(folder, RunId, at, default, platform, debug);
+        void Save(int seconds, string run, object details) => File.WriteAllText(side, JsonSerializer.Serialize(
+            new { schema = 1, desktop_run_id = run, utc = at.AddSeconds(-seconds), details }));
+        var suspect = Incident();
+        suspect.Add("source", Private);
+        File.WriteAllLines(file, [Header(),
+            Row("mumu_incident", new { utc = at.AddSeconds(-90), details = new
+                { mumu_exit = "unknown", mumu_stage = "idle", mumu_observer = "disabled",
+                  mumu_android = "15", mumu_evidence = "conflict" } }),
+            Row("mumu_incident", new { utc = at.AddSeconds(-86), details = Incident(), raw = Private }),
+            Row("mumu_incident", new { utc = at.AddSeconds(-80), details = suspect }),
+            .. Enumerable.Range(0, 40).Select(i => Row("connection_failed", new
+                { utc = at.AddSeconds(-79 + i), code = Private }))]);
+        var preview = Read();
+        var selected = FeedbackDiagnostics.Relevant(preview.Current, "disconnect", "mumu");
+        Check(selected.Length == 24 && selected.Take(8).SequenceEqual(preview.Last) &&
+            selected.Take(8).All(x => x.Ago == 85 && x.Describe().Contains("85 秒") &&
+                !x.Describe().Contains('_')) &&
+            selected.Skip(8).All(x => x.Event == "connection_failed") &&
+            FeedbackDiagnostics.ValidTrace("disconnect", selected, "mumu"),
+            "retain one complete newest valid incident across a reconnect storm");
+        Check(FeedbackDiagnostics.Relevant(preview.Current, "lag", "mumu").Length == 0 &&
+            FeedbackDiagnostics.Relevant(preview.Current, "other", "native_pc").All(x => !MuMuIncident.IsField(x)) &&
+            Read(platform:"native_pc").Last.Length == 0 && Read(true).Current.Length == 0 && Read(true).Last.Length == 0,
+            "bounded to supported issues and MuMu, no debug journal reads");
+        var sample = FeedbackSample() with { Platform = "mumu" };
+        var ticket = FeedbackReceipt.Create(sample, "other") with { Trace = selected };
+        string body = Encoding.UTF8.GetString(ticket.Encode());
+        Check(body.Contains("mumu_exit") && !body.Contains(Private) && !body.Contains(RunId) &&
+            !body.Contains("utc") && !body.Contains("desktop_run_id"), "only typed fields reach the ticket");
+        var values = preview.Last;
+        Check(!(ticket with { Observation = FeedbackSample() }).Valid() &&
+            !(ticket with { Issue = "lag" }).Valid() &&
+            !(ticket with { Trace = [.. values, values[0]] }).Valid() &&
+            !(ticket with { Trace = values.Skip(1).ToArray() }).Valid() &&
+            !(ticket with { Trace = [values[0] with { Ago = 90 }, .. values.Skip(1)] }).Valid() &&
+            !(ticket with { Trace = [.. values, new(85, "mumu_recency", "under_1h")] }).Valid(),
+            "invalid platform, issue, duplicate, partial, split or misdated incident groups are rejected");
+        var extra = Incident();
+        extra["mumu_thread"] = "observer";
+        extra["mumu_attach"] = "repeat_in_worker";
+        Save(5, RunId, extra);
+        Check(Read(true).Last.Length == 10 && Read(true).Last.Any(x => x.Describe().Contains("再次")) &&
+            Read(true).Last.Any(x => x.Event == "mumu_thread" && x.Describe().Contains("观察器")),
+            "allow only the categories of the crashing thread and same-process attach attempt");
+        extra.Remove("mumu_module");
+        extra["mumu_evidence"] = "exit_info";
+        Save(5, RunId, extra);
+        Check(Read(true).Last.Length == 0, "an exit summary alone cannot identify a crashing thread");
+
+        File.WriteAllLines(file, [Header(),
+            Row("worker_started", new { utc = at.AddMinutes(-3), connection_outcomes = true }),
+            Row("connected", new { utc = at.AddSeconds(-70) }),
+            Row("lifecycle_state", new { utc = at.AddSeconds(-65), state = "sample" }),
+            Row("capture_connected", new { utc = at.AddSeconds(-60) }),
+            Row("first_sample", new { utc = at.AddSeconds(-55) })]);
+        Check(Read().Current.SequenceEqual([new DiagnosticEvent(60, "connected", "ok"),
+            new DiagnosticEvent(55, "sample", "seen")]), "new journals distinguish transport from confirmed acquisition");
+
+        foreach (var (field, value) in new[] { ("mumu_exit", "user_requested"), ("mumu_exit", "java_crash"),
+            ("mumu_signal", Private), ("mumu_observer", "disabled"), ("mumu_evidence", "exit_info"),
+            ("mumu_evidence", "conflict"), ("mumu_recency", "under_1h"), ("mumu_android", "11") })
+        {
+            var invalid = Incident();
+            invalid[field] = value;
+            Save(5, RunId, invalid);
+            Check(Read(true).Last.Length == 0, "reject contradictory or untrusted " + field);
+        }
+        foreach (var (exit, evidence) in new[] { ("unknown", "conflict"), ("still_running", "process_check"),
+            ("low_memory", "exit_info"), ("java_crash", "crash_log"), ("unverified", "unavailable") })
+        {
+            Save(5, RunId, new { mumu_exit = exit, mumu_evidence = evidence, mumu_observer = "unknown",
+                mumu_android = "unknown", mumu_stage = "connecting" });
+            var last = Read(true).Last;
+            Check(last.Length == 5 && last[0].Detail == exit,
+                "keep exit evidence distinct from native crashes and omit unsupported optional fields");
+        }
+        File.WriteAllLines(file, [Header(), Row("connected", new { utc = at })]);
+        Save(9, RunId, Incident());
+        Check(Read().Current.Count(MuMuIncident.IsField) == 8 && Read(true).Current.Length == 0 &&
+            Read(true).Last.Length == 8, "only normal same-run preview can include the recent summary automatically");
+        Save(9, new string('1', 32), Incident());
+        Check(Read().FromOtherRun && Read().Current.Length == 1 && Read().Last.All(x => x.Ago == 5),
+            "recent summary from another run remains a separate opt-in");
+        foreach (var seconds in new[] { -1, 86400, 86401 })
+        {
+            Save(seconds, RunId, Incident());
+            Check(Read().Last.Length == 0, "reject future or expired summaries");
+        }
+        foreach (var seconds in new[] { 120, 121, 3599, 3600, 86399 })
+        {
+            Save(seconds, RunId, Incident());
+            var last = Read().Last;
+            Check(last.All(x => x.Ago == 120) && FeedbackDiagnostics.ValidTrace("other", last, "mumu") &&
+                (seconds == 120 ? last.Length == 8 && Read().Current.Length == 9 :
+                last.Length == 9 && Read().Current.Length == 1 &&
+                last[^1].Detail == (seconds < 3600 ? "under_1h" : "1_to_24h") &&
+                !FeedbackDiagnostics.ValidTrace("other", [.. last, new(0,"connected","ok")], "mumu")),
+                "hour buckets are separate from the ordinary two-minute preview");
+        }
+        foreach (string malformed in new[] { "{", new string('a', 8200), "{\"schema\":1,\"details\":{}}" })
+        {
+            File.WriteAllText(side, malformed);
+            Check(Read().Last.Length == 0 && Read().Current.Length == 1, "invalid summary cannot block normal feedback");
+        }
     }
 
     private static async Task Feedback(string root)
@@ -632,7 +874,7 @@ internal static class ExperienceTests
             (string)local.SavePlan.Content == "开启本机预览", "local preview is separate from network consent");
         DiagnosticEvent[] events = [new(25, "fps", "low"), new(15, "stale", "callback_busy"),
             new(10, "recovered", "5_to_10s"), new(5, "history", "error")];
-        var once = new FeedbackWindow(cancelled, deploy, FeedbackSample(), preview: events);
+        var once = new FeedbackWindow(cancelled, deploy, FeedbackSample(), preview: new(events, []));
         Check(PublicCopy(once.Disclosure.Text + once.NoteHint.Text) && once.Disclosure.Text.Contains(deploy.Contact) &&
             once.Disclosure.Text.Contains("「仅发问题」不附带日志") && once.Disclosure.Text.Contains("脱敏记录") &&
             once.NoteHint.Text.Contains("描述会随反馈发送") && once.NoteHint.Text.Contains("个人信息"),
@@ -661,13 +903,51 @@ internal static class ExperienceTests
         once.Forget.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(cancelled.Read().Feedback.Count == 0 && cancelled.Read().Erasures.Count == 1,
             "withdraw an unsent feedback receipt");
-        var explicitLog = new FeedbackWindow(cancelled, deploy, FeedbackSample(), preview: events);
+        var explicitLog = new FeedbackWindow(cancelled, deploy, FeedbackSample(), preview: new(events, []));
         ((RadioButton)explicitLog.Options.Children[0]).IsChecked = true;
         ((RadioButton)explicitLog.Options.Children[3]).IsChecked = true;
         explicitLog.WithTrace.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var saved = cancelled.Read().Feedback.Single();
         Check(saved.Issue == "history" && saved.Trace.SequenceEqual(events.Skip(1)) &&
             !cancelled.Read().Enabled, "attached exactly the new issue preview without joining");
+
+        var incidentStore = new ExperienceStore(Path.Combine(root, "ui-incidents"), false, new Clock());
+        var previous = Incident().Select(x => new DiagnosticEvent(120, x.Key, x.Value))
+            .Append(new DiagnosticEvent(120, "mumu_recency", "under_1h")).ToArray();
+        var recent = new DiagnosticEvent(10, "connection_failed", "timeout");
+        var incident = new FeedbackWindow(incidentStore, deploy, FeedbackSample() with { Platform = "mumu" },
+            preview: new([recent], previous, true));
+        ((RadioButton)incident.Options.Children[4]).IsChecked = true;
+        Check(incident.UseIncident.Visibility == Visibility.Visible &&
+            incident.UseIncident.IsChecked != true && incident.TraceLines.Text == recent.Describe() &&
+            incidentStore.Read().Feedback.Count == 0, "past incident is not attached by category selection");
+        incident.UseIncident.IsChecked = true;
+        Check(incident.TraceLines.Text.Contains("原生崩溃") && incident.TraceLines.Text.Contains("SIGSEGV") &&
+            incident.TraceLines.Text.Contains("1 小时") && !incident.TraceLines.Text.Contains("120 秒") &&
+            !incident.TraceLines.Text.Contains("连接失败"), "preview one hour-bucketed incident without unrelated context");
+        incident.PreviewTrace.IsExpanded = true;
+        RenderFeedback(incident, "mumu-summary-narrow", 340, 508);
+        ((RadioButton)incident.Options.Children[2]).IsChecked = true;
+        Check(incident.UseIncident.Visibility == Visibility.Collapsed && !incident.WithTrace.IsEnabled,
+            "changing issues clears prior incident selection");
+        ((RadioButton)incident.Options.Children[5]).IsChecked = true;
+        Check(incident.UseIncident.IsChecked != true && incident.TraceLines.Text == recent.Describe(),
+            "the older summary is a separate choice each time");
+        incident.UseIncident.IsChecked = true;
+        incident.WithTrace.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(incidentStore.Read().Feedback.Single().Trace.SequenceEqual(previous) &&
+            !incidentStore.Read().Enabled, "explicit attachment contains just the selected incident");
+        var summaryOnly = new FeedbackWindow(incidentStore, deploy, FeedbackSample() with { Platform = "mumu" },
+            preview: new([], previous, true));
+        ((RadioButton)summaryOnly.Options.Children[4]).IsChecked = true;
+        Check(summaryOnly.UseIncident.Visibility == Visibility.Visible && !summaryOnly.WithTrace.IsEnabled &&
+            summaryOnly.TraceLines.Text == "", "debug or previous-run summaries need explicit preview selection");
+        summaryOnly.UseIncident.IsChecked = true;
+        Check(summaryOnly.WithTrace.IsEnabled && summaryOnly.TraceLines.Text.Contains("SIGSEGV"),
+            "a summary can be selected even when ordinary logs are unavailable");
+        summaryOnly.SendOnce.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(incidentStore.Read().Feedback.Last().Trace.Length == 0,
+            "previewing a saved summary never implies consent to attach it");
     }
 
     private static void RenderFeedback(FeedbackWindow dialog, string label, int w, int h)

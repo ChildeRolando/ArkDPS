@@ -1,5 +1,6 @@
 """Verify C# experience requests using synthetic journals and an in-memory test transport."""
 from pathlib import Path
+from datetime import datetime, timezone
 import json
 import sys
 import subprocess
@@ -17,6 +18,7 @@ def fixture(folder):
     from battle_history import BattleHistory, BattleRecord
     from desktop_audit import DesktopCaptureJournal
     from game_fps import _sample
+    from mumu_diagnostics import save_incident
 
     def fail(reason):
         raise RuntimeError(reason)
@@ -47,6 +49,10 @@ def fixture(folder):
         target = SimpleNamespace(pid=42917, birth=1, serial='private-player', source='dxgi_present')
         for i in range(3600):
             fps.write('game_fps', _sample(i, target, 'ok', fps=20 if i % 10 == 0 else 60, duration_ms=1000))
+    save_incident(folder / 'captures', 'f' * 32, datetime.now(timezone.utc).isoformat(), dict(
+        mumu_exit='native_crash', mumu_signal='segv', mumu_evidence='both', mumu_stage='playing',
+        mumu_observer='ready', mumu_android='12', mumu_module='unity', mumu_since_ready='5_to_30s',
+        mumu_thread='observer', mumu_attach='repeat_in_worker'))
     (folder / 'layout.json').write_text(json.dumps(dict(
         side_mode=True, multiplayer_enabled=False, huds=[], theme='people', number_units='western')))
 
