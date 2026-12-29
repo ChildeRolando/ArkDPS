@@ -265,7 +265,8 @@ def test_session_binds_only_native_supported_sink_before_start(platform, has_int
     assert session._attach_observer()
     assert order == (['sink', 'start'] if platform == 'native_pc' and has_interface else ['start'])
     assert session.observer is current and session.event_status == 'ready'
-    assert records == [('observer_ready', dict(remote=session.frida_remote))]
+    expected = [('observer_starting', {})] if platform == 'mumu' else []
+    assert records == [*expected, ('observer_ready', dict(remote=session.frida_remote))]
 
 
 def test_sink_can_be_disabled_after_use_without_reading_the_clock(monkeypatch):

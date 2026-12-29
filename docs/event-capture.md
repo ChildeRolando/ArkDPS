@@ -196,13 +196,15 @@ Android 2.7.91 的实机跟踪确认，维什戴尔、机械师及其召唤物�
 
 测试包开启调试模式后，在 `collector\runtime\captures\wpf-*.jsonl` 查找 `atomic_settlement_shadow` 批次。以 `event_sequence` 对照同局的旧结算；`hp_verified` 仅认证 HP，不能作为护盾结论。
 
-标准便携版的观察者启用后，采集 worker 会在连接并确认游戏初始化完成时准备选定实例的事件端点。端点已就绪时复用现有服务。端点不可用时核验设备端文件，必要时从包内准备 Frida 17.26.1 Android x86_64 服务并启动。初次准备失败时保留原始原因，并继续读取快照。
+标准便携版的观察者启用后，采集 worker 会在连接并确认游戏初始化完成时准备选定实例的事件端点。端点已就绪时复用现有服务。端点不可用时核验设备端文件，必要时从包内准备 Frida 17.26.1 Android x86_64 服务并启动。MuMu 端点暂不可用时等待并自动复查。已就绪会话掉线时按下文的同局恢复流程处理。
 
 采集 worker 每 5 秒检查本机事件端点，必要时恢复 `27043 → 27864` 转发和服务。模拟器重启导致采集连接丢失时，worker 会重新解析实例并重连。启动在设备端串行化，每次新启动使用独立的 Frida 临时目录。健康检查同时确认设备端监听和主机转发可达。
 
 `app.py` 的窗口、`start.cmd` 和 `--capture-seconds` 共用 `CollectionSession`。默认事件端点为 `127.0.0.1:27043`，`--frida-remote host:port` 可覆盖端点，`--no-events` 或 API 的 `frida_remote=None` 可以关闭事件。源码和命令行采集沿用开发者准备的端点。采集结束时卸载此次会话的脚本。
 
-连接先校验进程身份与游戏版本，再通过只读内存通道确认已登录大厅或已就绪战局。快速检查未通过时，已定位的战局可继续发布伤害和治疗快照。观察者可以复用战局定位使用的只读读取器确认场景，沿用同一就绪条件。启动页、转场和暂时读不到场景时仍等待，游戏进程变化后重新验证。日志中的 `observer_game_init_probe` 记录快速检查和备用检查的结果。
+Android 15（API 35）的 MuMu 游戏进程内有每 4 秒检查线程名的既有线程，看到 Frida 自建线程名后会直接让进程以退出码零结束（见下文 2026-12-29 记录）。当前候选在 MuMu `FridaEventObserver.start()` 建立 emulated 会话前，仅在 Android 主版本 ≥ 15 时尽力启动一个 native realm 的线程名保护会话：先等扫描线程完成一次周期，再把进程中匹配 Frida 名称的线程通过 `/proc/self/task/<tid>/comm` 改成本地普通名称，并在用户脚本加载前后及之后每 50ms 复查。保护会话与事件观察者同寿命，停止时随观察者一起卸载；设备信息不可用、Android 较低版本或辅助会话失败时保持原有接入路径。实现见 [mumu_thread_guard.py](../mumu_thread_guard.py)，单元测试见 [tests/test_mumu_thread_guard.py](../tests/test_mumu_thread_guard.py)。
+
+MuMu 连接先校验进程身份与游戏版本，通过只读通道确认已登录大厅或战局已就绪。即使快速检查成功，也要先定位持续采样所需的生命周期读取器，核实运行中的构建，才能启动事件观察者。定位暂不可用时沿用初始化阶段的重试间隔。端点准备完成后，再通过已绑定的读取器核对场景与进程身份。若已进入转场，继续等待，已定位的战局仍可发布有效的伤害和治疗快照。快速检查未通过时也可用这个读取器证明场景已就绪。进程替换或版本失效会中止本次连接，关闭已创建的观察者。日志中的 `observer_game_init_probe` 记录快速检查和备用检查的结果。
 
 快照与编队暂时跨帧、`SampleUnavailable` 或 `RosterUnavailable` 会重试，保留观察器队列，不制造事件缺口。基线要求前后标记同帧同时间、序号及回调入口计数一致，并且没有在途回调。战斗中首次接入时，以首个稳定配对为事件覆盖起点，基础快照保留此前已采集的累计。后续同样取得稳定配对，再提交有序事件和水位。真实换局/时钟回退拒绝串局；观察器丢失、来源冲突或序列缺口封存事件覆盖，正常采集入口仍可继续原生累计。未知护盾机制关闭覆盖。自然结束只有最终水位已到结束时间时才保持覆盖完整，接敌尾部按结束时间截断。
 
@@ -215,6 +217,28 @@ Android 2.7.91 的实机跟踪确认，维什戴尔、机械师及其召唤物�
 - 用户最初反馈事件不可用。旧便携包带有 Windows Frida 客户端，采集日志显示 MuMu 内的 Frida 服务端找不到或无法执行。rc.11 将设备端服务纳入便携包，由 ArkDPS 准备和启动。
 - 用户在 MuMu 6.8.8 的 Android 15 实例上使用 rc.11，报告唤醒时游戏闪退。送回的采集日志记录了观察者接入断管，以及随后基础快照通道未收到 `memsrv v5` 握手。现有证据缺少 Android 崩溃堆栈，闪退的具体故障点仍未确认。
 - 用户改用 Android 12 实例后反馈恢复正常。该结果来自单个用户的复测。为这次反馈提出的 MuMu 版本门槛方案随 rc.12 和衍生的 rc.13 候选一并撤回。
+
+### 2026-12-29 实机复核 MuMu 6.8.8.0 的 Android 15 首次挂载
+
+官服 2.8.01，Android 15（API 35，x86_64，ARM64 游戏）。基线为发布包 rc.67（`fba2acd`），诊断实验基于 `26c0733` 工作树。MAA 6.24.0-beta.1 用于唤醒和恢复到大厅，实验没有进入关卡。每轮核对进程出生标识及挂载前的代理映射。独立进程共十个，均在首次建立会话后退出，其中六个没有调用统计脚本的加载操作。只启用原有累计通道的同进程对照在大厅完成 139 次轮询。未挂载就结束的等待初始化轮次另计。
+
+两次对照在只跟踪目标进程及其线程的独立内核跟踪实例中捕获到整组退出。正常加载路径和停在脚本创建前的路径中，调用 `exit_group` 的都是挂载前已有的 `pool-3-thread-1`。Android 各次均报告 `EXIT_SELF`，退出码为零。只建立原生会话、不加载 ARM 代理也出现相同退出。另一次用官方 17.32.3 客户端及服务端对照仍然退出。线程名称和最后到达的采集步骤均不足以确定调用方所属组件或退出原因。尚无证据表明调整脚本、切换版本或重复挂载能恢复逐次统计。此现象与 Android 12 重复挂载时的原生信号退出分开记录。
+
+本机验收目录 `mumu-android15-20261229/` 中的 `exit-replay.json` 保存了逐轮核验结果，`first-i/steps.jsonl` 和 `first-j/steps.jsonl` 保存了两次内核归类。内核跟踪只用于专项实验。本次诊断补丁按进程身份和时间窗核对 Android 退出记录，缺证时在原有超时预算内补查一次。反馈中的 `mumu_attach_step` 表示宿主最后到达的步骤。仅有明确的自行退出码时才区分零和非零。诊断不改变统计模式、首次接入条件或重连策略。
+
+### 2026-12-29 根因定位与线程名兼容保护
+
+同一环境（MuMu 6.8.8.0、Android 15 API 35、官服 2.8.01、Frida 17.26.1）的后续只读实验取得根因证据：Android 15 的游戏进程内存在一个每约 4 秒运行一次的既有线程 `pool-3-thread-1`，它逐个打开 `/proc/self/task/<tid>/status`，每字节读取一次直到读到 `Name:` 行。关键时刻的独立内核跟踪显示，它读到 Frida 线程 `gmain` 的 `status` 后没有继续读完该文件，紧接着调用 `sys_exit_group(error_code: 0)`（绕过 libc 退出函数），随后全部线程 `sched_process_exit`。同名等待线程有 2 秒与 4 秒两种周期，只有 4 秒的在 `/proc/self/task` 上触发退出。Android 12 实例没有这个 `pool-3-thread-1` 扫描线程，因此原有挂载在 Android 12 上存活。游戏安全库 `libtersafe2.so` 静态字符串包含 `/proc/%d/task/%d/status`、`TracerPid` 和 `safe_ptrace` 等路径；没有取得动态调用栈，不能确认该线程属于哪一个保护组件。
+
+复现与对照覆盖了只建立会话、只加载 native 代理、官方 Frida 17.32.3、不同脚本内容等路径，均在下一扫描周期退出；在进程外用 `adb shell` 写 `/proc/<tid>/comm` 被拒绝，而在本进程 Frida 内用 `File.writeAllText('/proc/self/task/<tid>/comm', ...)` 可将本进程其他线程改名并回读确认。基于此新增 `mumu_thread_guard.py`：`FridaEventObserver` 对 Android ≥ 15 先通过 `schedstat` 等扫描线程完成一次周期，再建立 native realm 辅助会话；辅助脚本用 libc `opendir`/`readdir` 枚举 `/proc/self/task`，将 `gmain`、`gdbus`、`gum-js-loop`、`pool-spawner`、`pool-0`/`pool-N`、`frida-agent-emu` 等 Frida 线程名重命名为普通短名，并在 50ms 周期内复查新线程。它不调用 `Process.enumerateThreads()`（在 emulated realm 会触发 ARM 代理 SIGABRT，见上文 Android 12 记录），仅修改本进程内的线程显示名。辅助会话失败、非 Android 15 或设备命令不可用时自动跳过，保持原接入路径。
+
+2026-12-29 实机验证：真实 `CollectionSession`、观察者租约和完整事件探针在该 Android 15 实例的大厅 9.30 秒内到达 `ready`（`mumu_attach_step=ready`），8 秒观察窗口内游戏进程存活并跨越约两轮 4 秒扫描，11 个 Frida 线程已改名；映射仍只有一组 ARM 代理（inode 3932279）和一份 native memfd（inode 20043），租约归属校验通过。关闭采集器后游戏继续存活。同一进程再次连接时租约复核为 `reuse`，观察者再次 `ready` 且存活，关闭后仍存活。验证不包括战斗内事件对账、长时间运行、Android 16+ 或其他游戏的保护变化；本段验证时游戏在大厅，未进入关卡。证据归档在 [runtime/mumu-android15-thread-guard-20261229/](../runtime/mumu-android15-thread-guard-20261229/)（含内核跟踪片段、两次实机探针日志、设备属性和脚本）；前序诊断报告见本机 `.codex/visualizations/2026/12/28/01a2bd2f-7d69-7cd3-bc57-7dc4a4437703/mumu-android15-20261229/Android15首次挂载实机诊断.md`。代码候选提交为 `dad9178`（基于 `dcbfdeb` 的 `codex/fix-issue-113` 分支）。
+
+### 2026-12-29 战斗内完整事件对账与连续作战实机验证
+
+同一 Android 15 实例（MuMu 6.8.8.0、官服 2.8.01、Frida 17.26.1、MaaCore v6.24.0-beta.1）上，在代码候选 `dad9178`（文档工作树 `47992b3`）的干净工作树上用真实 `app.py --platform mumu --require-events --require-progress --stage OF-8` 与完整事件探针验证一局不中断战斗。大厅连接时观察者为首次挂载（`observer_starting.agent=first`），`observer_ready` 后由 MAA 导航至 OF-8 详情并进入战斗；本次使用该账号当前编队（德克萨斯、新能天使、风笛、夕、年等，6 名干员中 5 名实际入场，沿用原 OF-8 位置与方向，不暂停）。战斗从 frame 25（game_time 0.83s）连续记录到 frame 7103（236.77s），水位 sequence 0 → 495：58 个发布样本为 `recording`、514 个为 `finished`，累计 572 个发布样本、采集墙钟 480.26 秒（首条发布至 `finished` 约 260 秒连续运行，跨越约 65 个 4 秒扫描周期）；整个采集期间无 `failure`、`cleanup_error`、`observer_error`、`observer_waiting` 或 `observer_snapshot_fallback`，1,112 次 `retry` 都是跨帧/生命周期对齐的可重试读取。采集结束时同一游戏进程 PID 21851 存活，9 个 Frida 线程保持 `wq...` 名称，映射只有一份 ARM 代理（目录 `arkdps-frida-40e76b106a354e3e9083cf1e5cae77b8`，inode 3932279）和一份 native memfd（inode 22245）。
+
+离线完整事件对账用 `verify_segments.verify_segment` 的 Android 专用路径：495 条事件（`damage_settlement` 134、`damage` 204、`skill_start` 20、`skill_end` 31、`enemy_enter` 59、`enemy_finish` 42、`character_born` 5），134 次正伤害总计 156,115.3471571533，15,970 次原生分列单精度精确核对、8,007 次归属/累计核对、58 个生产者屏障全部通过；5 名干员分别 20/55/31/27/1 击，基线前与末水位后事件均为 0。本局最终以 Mission Failed 结束（未以通关为验收目标，结算画面与日志保留）；旧通用校验器 `verify_live_events.verify` 因不处理 Android `character_born` 事件而返回错误，Android 专用路径已通过，`verify_segment` 将两者分开记录。证据归档在 [runtime/mumu-android15-battle-20261229/](../runtime/mumu-android15-battle-20261229/)（含 `battle-1/capture.jsonl`、`summary.json`、`battle-1-proof.json`、MAA 回调、截图和驱动脚本）；首次失败尝试为旧编队 `of8-job.json` 的干员不在当前编队，立即被发现并归档在证据目录的 `attempt-2-zero-deployment/`，未计入通过证据。未覆盖：过关胜利、长时间循环多局、战斗内断线重连、Android 16+ 或其他关卡/游戏。
 
 ## 宿主机实机操作
 
@@ -236,7 +260,23 @@ Android 2.7.91 的实机跟踪确认，维什戴尔、机械师及其召唤物�
 
 宿主机已在精确候选 `e58153c5165b6fbeed02794cb50c8893325bbf3a` 跑通 OF-8 导航、暂停基线和部署，报告采到 42 条伤害、8 条治疗和 7 条护盾事件，之后 mark RPC 恰好跨逻辑帧而被当作断流。该轮不是完整验收通过。原始产物位于本机 Review Loop `state/review-queue/evidence/ark-5-live-work/host-acceptance/of8-e58153c-01/product/`。窄修复已纳入作者工作树：RPC 跨帧返回 retry 标记，Python 保留队列重试；回调内读时钟失败、非法时钟及真实 error/stopped 仍关闭覆盖。宿主机报告窄修复的 207 项测试和 JS 语法检查通过，正在独立候选 `aef605125f6f02e9fe09ed3404e3f46249769f1c` 上复跑；正式作者候选的最新修改和最终两组验收仍待完成。
 
-宿主机报告旧 PID 2798 第一次挂载与卸载有成功记录，紧接着第二次挂载于 05:46:17.300 发生 SIGSEGV / SEGV_MAPERR，fault addr `0x10`，线程 `frida-agent-emu`（tid 27666）断连并崩溃；日志为同目录下 `of8-4e97b6c-02/android-crash-buffer.txt`。新 PID 27959 和 32573 各自首次挂载均能就绪。尚未确认根因或证明重复挂载安全。后续每轮实机验收由宿主机准备新的游戏进程；用 `READY.json`、`summary.json` 的 PID 与进程实例核对，保留此生命周期限制。采集器本身不重启游戏。
+宿主机报告旧 PID 2798 第一次挂载与卸载有成功记录，紧接着第二次挂载于 05:46:17.300 发生 SIGSEGV / SEGV_MAPERR，fault addr `0x10`，线程 `frida-agent-emu`（tid 27666）断连并崩溃；日志为同目录下 `of8-4e97b6c-02/android-crash-buffer.txt`。新 PID 27959 和 32573 各自首次挂载均能就绪。尚未确认根因或证明重复挂载安全。当时的后续验收按每轮新游戏进程隔离。采集器本身不重启游戏。
+
+2026-12-29 在 MuMu Android 12、官服 2.8.01、Frida 17.26.1 复核。OF-8 详情页和战斗暂停页各复现一次新宿主启动时游戏进程崩溃。两次均为 `frida-agent-emu` 线程的 SIGABRT，主缓冲区 CRASH 标签记录的栈顶均为 `frida-agent-arm64.so+0xff41b8`。系统退出记录只显示信号 6。旧验收记录的信号不同，不能断言三次都在同一函数出错。实测旧会话、宿主和临时服务都已退出，游戏仍能保留已删除文件的映射。每次成功的独立服务再次接入均留下更多映射。
+
+桌面同源重扫先核实设备、进程出生标识、观察器和脚本。健康且没有待决请求或 ACK 错误时，保留采集会话和事件游标。短暂无法核实身份时丢弃本次采样，沿现有轮询恢复。连续无法核实达一个重连间隔后，下一次失败交给普通重连路径。确认进程变化仍立即失效。
+
+[Frida 17.26.1 的模拟执行实现](https://github.com/frida/frida-core/blob/17.26.1/lib/agent/agent.vala#L1431-L1519)在 NativeBridge 没有卸载接口时保留底层代理。ArkDPS 正常退出仍逐个移除回调、卸载脚本、断开会话。旧映射既不等于活动脚本，也不能作为任意服务再次接入的许可。
+
+桌面端和命令行共用 `Collector.observer_lease`。从准备端点之前到旧脚本和会话释放完毕，对同一游戏 PID 互斥。连接原服务须核实游戏代际、唯一一组代理映射、ADB 转发目标、实际监听进程、服务的独立目录及对应 ARM 文件的 inode，启动前后核对归属。原生 memfd 通常标为已删除，不能据此认定服务已丢失。正常采样不轮询模块。服务不匹配、占用或证据不完整时进入 `waiting_observer`，自动重新核验，期间不发布新样本。设备端服务被外部终止后，新的服务无法认领原代理。
+
+不同采集进程建立独立会话和事件水位。首个已验证的累计值是本段基线，重连后用新增原始事件和同一时段的原生分列增量对账。验收重复连接须同时比对 `process_instance`、PID 和 `native_session`，并单列断连窗口。诊断的 `mumu_agent` 记录首次、同服务复用、归属冲突或等待，`mumu_attach` 仍只统计本次 worker 内的启动次序。
+
+复验时用 MAA 控制同一局，以独立目录运行多次 `--require-events --require-progress`。分别覆盖暂停交接和战斗继续推进的交接。逐段运行 `acceptance/verify_live_events.py`。有类型证据及基线后正向更新的 MuMu 记录，按游戏单精度分列逐次相加，逐个发布水位核对，回执标为 `android_binary32_ordered_exact`。逐击名义量与原生累计分开对账。干员此前有累计、本段尚未命中时，必须由完整空账本和原始事件共同证实，不能把缺值一律当成零。
+
+系统退出记录和崩溃缓冲区以外，失联后还核对主缓冲区目标进程的 CRASH 行。要求记录来源、故障线程、游戏主进程、时间窗匹配，合并同一故障的两份记录，冲突则保留未知。模块偏移只用于本机复核，不加入反馈。
+
+排查断连时，先查看 [MuMu 异常摘要](experience-plan.md#主动反馈具体问题)。同一条 `observer_ready` 后跟 `connection_failed` 的时间线也能由主动关闭游戏产生。只在主进程退出记录或与之匹配的崩溃记录明确时归类为崩溃。脱离、收到信号、子进程退出和游戏无响应要分开看，崩溃线程类别无法单独确定具体故障代码。
 
 新采集结束后，`python acceptance/verify_live_events.py <产物目录> --source-owner char_147_shining=char_147_shining --require-partial` 可独立核对闪灵的观察事件前缀、实际吸收证明与发布结果。凯瑟琳组使用 `--source-owner token_10041_cathy_catsld=char_4162_cathy --require-partial --require-zero`。校验器只承认该次基线之后、最后水位之前的连续事件，重复内容只计一次，缺失或冲突拒绝；检查动态盾量减少、来袭伤害、部分破盾和零吸收，并对账有完整原生快照的累计。它不能替代观察器回调完整性和 MAA 实际部署的实机审查。
 
@@ -246,9 +286,17 @@ Android MAA 作业按原始 `summary.json` 核对发布数与末次发布。截�
 
 遇到未知事件状态或会话切换时，前缀诊断只读取截至上一次可靠发布的原始事件。之后的 `drain` 和 `lifecycle_observation` 不能补齐此前缺失的序号。暂停作业的完整窗口只证明该段可对账。MuMu 胜利验收还会拒绝原始事件序号超过末次发布水位的记录。
 
-## ARK-13：下一局重新尝试事件观察
+## MuMu 战斗内自动复联
 
-`CollectionSession` 仍是临时观察器的生命周期所有者。连接时尝试一次，首次观察到的战局沿用该结果；本局失败后继续累计快照，直到 `BattleFeed` 通过可靠配对确认新的战局代次，才允许再尝试一次。显式关闭事件时不尝试；健康观察器继续跨局复用。启动失败、运行缺口，以及第一次在新局配对中发现观察器已失效，均遵守同一边界。重复轮询和跨帧重试不增加挂载次数。
+采集进程、累计通道、设备端服务、Frida 会话各自有独立寿命。曾就绪的 MuMu 会话收到可恢复的断开回调并确认已脱离后，采集线程在下一次读取时接管恢复。持有原游戏进程的独占锁，清理旧会话并撤销它的回调、未确认水位和暂停尾部。复查进程和服务归属，通过后在原服务上创建新会话。无法核实归属时等待并自动重试，不并行加载第二套代理。进程替换、主动关闭、脚本错误、普通采样忙和 ACK 拒绝都不能单独触发热挂载。
+
+同一战斗的旧片段以 `mumu_observer_reconnected` 封存。新片段独立取得同帧的事件水位和累计基线，序号可以回到零，也可能已经有新事件。水位及之前的事件不计入新增逐击。累计值保留断开期间游戏已结算的伤害，全局逐击覆盖仍标为不完整。重挂时已结束的战斗不会把覆盖缺口带到新战斗。用户已暂停逐次采集时，先向新会话重发暂停请求，忙时用同一会话重试确认。
+
+普通桌面日志按 `iteration` 关联 `observer_disconnected`、`observer_ready` 和 `observer_recovered`。前两项分别表示确认掉线和新会话就绪，最后一项附上首次有效的战斗帧和事件序号。大厅或主动暂停没有新的战斗水位。依据 `observer_waiting.code` 排查归属或端点等待，首个水位无效时查 `observer_recovery_failed`。
+
+## ARK-13 的跨局重试
+
+对于未进入上述重连或等待流程的临时观察器，`CollectionSession` 连接时尝试一次，首次观察到的战局沿用该结果。本局失败后继续累计快照，直到 `BattleFeed` 通过可靠配对确认新的战局代次，才允许再尝试一次。显式关闭事件时不尝试，健康观察器继续跨局复用。重复轮询和跨帧重试不增加挂载次数。
 
 `BattleRuntime.poll()` 在代次确认后让现有会话准备观察器；重试期间先接纳已确认的新局原生快照、交接旧局归档，再取得新观察器的同帧屏障。新事件水位只从该屏障开始；即使屏障暂时繁忙，也保留首次原生累计和一次归档，不重新挂载、不回填旧事件。重试失败仍保留快照，下一代次才再试。日志中的 `observer_retry` 记录代次、前状态和新状态；重放仍只从原始生命周期观察重建统计。
 

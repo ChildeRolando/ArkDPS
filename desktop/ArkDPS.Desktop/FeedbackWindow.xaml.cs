@@ -14,21 +14,21 @@ internal partial class FeedbackWindow : Window
     {
         ["lag"] = "游戏卡顿", ["stalled"] = "统计停止更新",
         ["numbers"] = "统计数字异常", ["history"] = "战绩没有保存",
-        ["disconnect"] = "连接断开", ["other"] = "其他问题"
+        ["disconnect"] = "连接断开或游戏闪退", ["other"] = "其他问题"
     };
 
     private readonly ExperienceStore store;
     private readonly FeedbackObservation snapshot;
-    private readonly Func<CancellationToken, DiagnosticEvent[]>? read;
+    private readonly Func<CancellationToken, FeedbackPreview>? read;
     private readonly CancellationTokenSource lifetime = new();
-    private DiagnosticEvent[]? available;
+    private FeedbackPreview? available;
     private DiagnosticEvent[] trace = [];
     private string? selected;
     private string[] shown = [];
     private bool loading, completed;
 
     internal FeedbackWindow(ExperienceStore store, ExperienceDeployment deployment, FeedbackObservation snapshot,
-        Func<CancellationToken, DiagnosticEvent[]>? read = null, DiagnosticEvent[]? preview = null)
+        Func<CancellationToken, FeedbackPreview>? read = null, FeedbackPreview? preview = null)
     {
         InitializeComponent();
         MaxHeight = Math.Max(MinHeight, SystemParameters.WorkArea.Height);
@@ -36,6 +36,8 @@ internal partial class FeedbackWindow : Window
         this.snapshot = snapshot;
         this.read = read;
         available = preview;
+        UseIncident.Checked += (_, _) => UpdateChoices();
+        UseIncident.Unchecked += (_, _) => UpdateChoices();
         Closed += (_, _) => { lifetime.Cancel(); lifetime.Dispose(); };
         PreviewTitle.Text = "本次将提供的信息";
         Summary.Text = snapshot.Summary();
@@ -51,6 +53,7 @@ internal partial class FeedbackWindow : Window
             choice.Checked += (_, _) =>
             {
                 selected = code;
+                UseIncident.IsChecked = false;
                 PreviewTitle.Text = $"{title} · 点击反馈时的状态";
                 ReadOnce();
                 UpdateChoices();
@@ -76,7 +79,7 @@ internal partial class FeedbackWindow : Window
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
         budget.CancelAfter(TimeSpan.FromMilliseconds(200));
         try { available = await Task.Run(() => read(budget.Token), budget.Token); }
-        catch (Exception) { available = []; }
+        catch (Exception) { available = new([], []); }
         loading = false;
         if (!lifetimeToken.IsCancellationRequested && !completed) UpdateChoices();
     }
@@ -94,15 +97,26 @@ internal partial class FeedbackWindow : Window
               $"请勿填写姓名、账号或联系方式等个人信息。{Description.Text.Length} / {Description.MaxLength}"
             : "请删去联系方式、长串数字、链接、路径或特殊符号。";
         if (completed) return;
-        trace = selected != null && available != null ? FeedbackDiagnostics.Relevant(available, selected) : [];
+        bool canChoose = snapshot.Platform == "mumu" && selected is ("disconnect" or "other") &&
+            available is { Last.Length: > 0 };
+        UseIncident.Visibility = canChoose ? Visibility.Visible : Visibility.Collapsed;
+        bool lastOnly = canChoose && UseIncident.IsChecked == true;
+        bool earlierRun = available?.FromOtherRun == true;
+        IncidentChoice.Text = "只选最近一次 MuMu 异常摘要" + (earlierRun ? "（其他运行）" : "（本次运行）");
+        trace = selected != null && available != null ?
+            FeedbackDiagnostics.Relevant(lastOnly ? available.Last : available.Current, selected, snapshot.Platform) : [];
         SendOnce.IsEnabled = selected != null && valid && Options.IsEnabled;
         WithTrace.IsEnabled = SendOnce.IsEnabled && trace.Length != 0;
         WithTrace.Visibility = selected != null && !loading && trace.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         PreviewTrace.Visibility = trace.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         PreviewTrace.Header = $"预览脱敏诊断 · {trace.Length} 条";
-        TraceLines.Text = string.Join("\n", trace.Select(x => x.Describe()));
+        bool old = trace.Any(x => x.Event == "mumu_recency");
+        TraceLines.Text = string.Join("\n", trace.Select(x => x.Describe(!old)));
         TraceHint.Text = selected == null ? "选择问题后可预览最近两分钟的相关诊断。" :
             loading ? "正在查找相关记录，您也可以选择不附带诊断。" :
+            lastOnly ? "选择附诊断时只附上方摘要。顶部状态取自点击反馈时，可能与异常发生时不同。" :
+            canChoose ? (trace.Length == 0 ? "当前没有相关诊断。" : "当前预览为本次运行最近两分钟的记录。") +
+                "勾选后改用本机 24 小时内的最近一次摘要，可能来自重启前或调试期间。不会附加原始日志。" :
             trace.Length == 0 ? "未找到可用的相关记录，仍可反馈问题。" :
             "仅含本次运行中点击前两分钟的相关事件。时间按 5 秒分档，帧率按 15 秒分段。";
     }
@@ -140,6 +154,7 @@ internal partial class FeedbackWindow : Window
             Notice.Text = store.LocalOnly ? "已保存本机预览。" :
                 $"已保存 · {ticket.Reference}。正常退出时尝试发送，可在记录中申请删除。";
             Options.IsEnabled = Description.IsEnabled = SendOnce.IsEnabled = WithTrace.IsEnabled = false;
+            UseIncident.IsEnabled = false;
             SendOnce.Visibility = WithTrace.Visibility = Visibility.Collapsed;
             if (!attach) PreviewTrace.Visibility = Visibility.Collapsed;
             TraceHint.Text = attach ? $"已附 {ticket.Trace.Length} 条脱敏诊断。" : "未附日志。";

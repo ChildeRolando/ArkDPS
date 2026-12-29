@@ -2,10 +2,11 @@
 const assert=require('node:assert/strict');
 const {performance}=require('node:perf_hooks');
 const {world}=require('./native_pc_autochess_context_fixture.js');
+const {harness}=require('./event_probe_atomic_ledger_fixture.js');
 
 const budgets={};
 function sampled({phase=5,count=2,enemies=0,fault=null,platform='mumu',profile=null,wire=false}={}){
- const f=world({platform,sameCid:true});
+ const f=platform==='native_pc'?harness({main:true,hitEvidence:true}).f:world({platform,sameCid:true});
  f.players.forEach(([,player],index)=>f.write(player.add(0x18),f.text(String(100+index))));
  f.write(f.machine.add(0x5c),phase);
  f.clock(30,4294967296n);

@@ -19,7 +19,8 @@ internal sealed class ExperienceReducer(
     private static readonly Regex Archive = new(@"\A[0-9a-f]{64}\.json\z");
     private readonly List<DateTimeOffset> saved = [];
     private DateTimeOffset? attempt;
-    private string? generation;
+    private (int Generation, DateTimeOffset Started)? stall;
+    private bool connectionOutcomes;
     private bool firstDone;
     private bool overlappingCapture;
     private bool sawWorkerStart;
@@ -30,7 +31,10 @@ internal sealed class ExperienceReducer(
     {
         report.Outcome = "complete";
         if (report.Has("connection") || report.Has("performance") || report.Has("quality"))
+        {
             TryRead(() => ReadSegments(Path.Combine(directory, "captures"), false));
+            CloseAttempt();
+        }
         if (report.Has("quality") && saved.Count != 0)
         {
             if (overlappingCapture || report.Outcome == "partial") Partial();
@@ -99,18 +103,19 @@ internal sealed class ExperienceReducer(
             string name = file.Name[..^12];
             if (name != previous)
             {
-                if (!fps) { generation = null; attempt = null; }
+                if (!fps) { CloseAttempt(); connectionOutcomes = false; }
                 previous = name;
                 part = 0;
             }
             if (int.Parse(file.Name.AsSpan(file.Name.Length - 12, 6)) != ++part)
             {
                 Partial();
-                if (!fps) { generation = null; attempt = null; }
+                if (!fps) CloseAttempt();
             }
             if (!fps)
             {
-                if (data.Get("debug_mode").ValueKind != JsonValueKind.False) { Partial(); continue; }
+                if (data.Get("debug_mode").ValueKind != JsonValueKind.False) { Partial(); CloseAttempt(); continue; }
+                connectionOutcomes |= data.Bool("connection_outcomes");
                 ReadMachine(data.Get("system"));
             }
 
@@ -140,7 +145,12 @@ internal sealed class ExperienceReducer(
                 var kind = record.RootElement.Get("kind");
                 var row = record.RootElement.Get("data");
                 // Detailed journals can contain full per-hit records. Stop at the switch.
-                if (kind.ValueKind != JsonValueKind.String || kind.ValueEquals("debug_mode")) { Partial(); break; }
+                if (kind.ValueKind != JsonValueKind.String || kind.ValueEquals("debug_mode"))
+                {
+                    Partial();
+                    if (!fps) CloseAttempt();
+                    break;
+                }
                 if (fps)
                 {
                     if (kind.ValueEquals("game_fps")) Fps(row);
@@ -167,11 +177,24 @@ internal sealed class ExperienceReducer(
                 memory < 32768 ? "16-31" : "32+");
     }
 
+    private void CloseAttempt()
+    {
+        if (attempt != null && !firstDone)
+        {
+            firstDone = true;
+            report.Label("first_result", "unknown");
+        }
+        attempt = null;
+        stall = null;
+    }
+
     private void Capture(string kind, JsonElement row, DateTimeOffset stamp, JsonElement settings)
     {
         switch (kind)
         {
             case "worker_started":
+                CloseAttempt();
+                connectionOutcomes = row.Bool("connection_outcomes");
                 sawWorkerStart = true;
                 report.Add(kind);
                 break;
@@ -183,6 +206,8 @@ internal sealed class ExperienceReducer(
                 report.Add(kind);
                 break;
             case "connection_attempt":
+                CloseAttempt();
+                connectionOutcomes |= row.Bool("connection_outcomes");
                 report.Add(kind);
                 var platform = row.Text("platform");
                 report.Merge("platform", platform);
@@ -190,22 +215,25 @@ internal sealed class ExperienceReducer(
                 else if (platform == "mumu") report.Merge("backend", "mumu");
                 else if (platform == settings.Text("platform"))
                     report.Merge("backend", settings.Text("native_pc_event_backend"));
-                if (attempt != null && !firstDone)
-                {
-                    firstDone = true;
-                    report.Label("first_result", "unknown");
-                }
                 attempt = stamp;
                 break;
-            case "connected":
+            // Older workers only reported the transport. New workers report
+            // one outcome per attempt, after the session can actually run.
+            case "connected" when !connectionOutcomes:
+            case "capture_connected" when connectionOutcomes:
             case "connection_failed":
-                report.Add(kind);
-                if (row.Text("error_type") == "UnsupportedVersion") report.Add("unsupported");
-                if (!firstDone && attempt is { } begin && stamp >= begin)
+                stall = null;
+                if (connectionOutcomes && attempt == null) break;
+                bool connected = kind != "connection_failed";
+                report.Add(connected ? "connected" : "connection_failed");
+                if (!connected && (row.Text("error_type") == "UnsupportedVersion" ||
+                    row.Text("code") is "native_unsupported_build" or "android_build_unsupported" or "android_loaded_build_mismatch"))
+                    report.Add("unsupported");
+                if (!firstDone && attempt is { } begin)
                 {
                     firstDone = true;
-                    report.Label("first_result", kind == "connected" ? "connected" : "failed");
-                    if (kind == "connected")
+                    report.Label("first_result", connected ? "connected" : "failed");
+                    if (connected && stamp >= begin)
                     {
                         double seconds = (stamp - begin).TotalSeconds;
                         report.Label("connect_time", seconds < 5 ? "under_5s" : seconds < 30 ? "5_to_29s" : "30s_plus");
@@ -219,8 +247,16 @@ internal sealed class ExperienceReducer(
                 break;
             case "observer_snapshot_fallback": report.Add("snapshot_fallback"); break;
             case "native_hook_transport_recovery": report.Add("transport_recovery"); break;
-            case "lifecycle_state" when row.Text("state") == "sample" && report.Count("sample_seen") == 0:
-                report.Add("sample_seen");
+            // Android evidence can arrive after a later session has already stalled.
+            case "mumu_incident" when stall is { } active && stamp >= active.Started:
+            case "capture_error":
+            case "lifecycle_state" when row.Text("state") != "sample":
+                // Only a boundary. Never read incident details into the automatic report.
+                stall = null;
+                break;
+            case "lifecycle_state" when !connectionOutcomes:
+            case "first_sample":
+                if (report.Count("sample_seen") == 0) report.Add("sample_seen");
                 break;
             case "event_capture_segment" when row.Text("reason") == "event_capture_paused":
                 report.Add("user_pause");
@@ -230,36 +266,39 @@ internal sealed class ExperienceReducer(
                 report.Add(kind);
                 if (row.Get("pending_history_count") is { ValueKind: JsonValueKind.Number } pending &&
                     pending.TryGetInt32(out int count)) report.Add("pending_history", count);
-                generation = null;
+                CloseAttempt();
                 break;
             case "history_saved" when row.Bool("written") && report.Has("quality"):
                 report.Add("history_saved");
                 if (saved.Count < 100) saved.Add(stamp); else Partial();
                 break;
             case "capture_health" when report.Has("performance"):
-                Health(row);
+                Health(row, stamp);
                 break;
         }
     }
 
-    private void Health(JsonElement row)
+    private void Health(JsonElement row, DateTimeOffset stamp)
     {
+        int? generation = row.Get("generation") is { ValueKind: JsonValueKind.Number } id &&
+            id.TryGetInt32(out int value) && value >= 0 ? value : null;
+        if (generation != stall?.Generation) stall = null;
         if (row.Text("phase") == "stale")
         {
-            generation = null;
+            stall = null;
             if (row.Text("lifecycle") != "playing") return;
             report.Add("stale");
-            generation = row.Text("generation");
+            if (generation is int known) stall = (known, stamp);
             if (row.Text("code") is "callback_busy" or "native_clock_busy" or "event_barrier_busy")
                 report.Add("stale_busy");
             else if (row.Text("code") == "read_failed") report.Add("stale_read");
         }
-        else if (row.Text("phase") == "recovered" && generation is { Length: > 0 } &&
-            generation == row.Text("generation"))
+        else if (row.Text("phase") == "recovered" && stall != null)
         {
+            stall = null;
+            if (row.Text("lifecycle") is not ("" or "playing")) return;
             report.Add("recovered");
             if (row.Number("gap_ms", -1) is >= 0 and <= 10000) report.Add("recovered_10s");
-            generation = null;
         }
     }
 

@@ -290,6 +290,55 @@ def test_observed_absence_allows_a_new_battle_with_all_addresses_and_clock_reuse
     assert len(r.sessions.pop_archives()) == 1
 
 
+@pytest.mark.parametrize('boundary, reason', [
+    (dict(battle=None, state=None, ready=False), 'battle_absent'),
+    (dict(state=1, ready=False), 'battle_initializing'),
+])
+@pytest.mark.parametrize('different_frames', [False, True])
+def test_snapshot_only_closing_boundary_prevents_reuse_of_old_battle(boundary, reason, different_frames):
+    collector, runtime, baseline = begin()
+    collector.advance(damage=900.)
+    collector.after = dict(collector.lifecycle, **boundary)
+    if different_frames:
+        collector.roster = replace(collector.roster, frame=12)
+    end = runtime.poll(collector)
+    assert end.kind == 'end' and end.reason == reason and end.sample is None
+    previous, = runtime.sessions.pop_archives()
+    assert previous['battle_id'] == baseline.sample['session']
+    assert previous['statistics']['rows']['a']['damage'] == 100.
+    assert previous['last_sample']['frame'] == 10
+
+    # The new battle reuses all addresses and has already passed the old clock.
+    collector.after = None
+    collector.advance(time=12., frame=12, damage=145.)
+    current = runtime.poll(collector)
+    assert current.generation == baseline.generation + 1
+    assert current.sample['session'] != baseline.sample['session']
+    assert total(runtime) == 145.
+    assert not runtime.sessions.pop_archives()
+
+
+def test_missing_closing_read_is_not_a_confirmed_battle_boundary(monkeypatch):
+    from tools.stage_global_state.memory import ReadFailure
+
+    collector, runtime, baseline = begin()
+    collector.advance()
+    opening = collector.read_lifecycle
+
+    def read_lifecycle():
+        if collector.reads % 2:
+            raise ReadFailure('binding_changed')
+        return opening()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(collector, 'read_lifecycle', read_lifecycle)
+        with pytest.raises(CaptureRetry, match='binding_changed'):
+            runtime.poll(collector)
+    assert runtime.sessions.latest_sample == baseline.sample
+    assert runtime.poll(collector).generation == baseline.generation
+    assert not runtime.sessions.pop_archives()
+
+
 def test_waiting_signal_keeps_stage_through_settlement_and_clears_it_in_lobby():
     collector, runtime, _ = begin()
     collector.lifecycle.update(source='home', target='battle_loader')
@@ -344,6 +393,40 @@ def test_transport_gap_freezes_without_archiving_or_inventing_zero():
     assert r.poll(c).generation == first.generation
     assert r.sessions.connection == 'connected'
     assert total(r) == 150.
+
+
+@pytest.mark.parametrize('lifecycle, frames, reason', [
+    (True, False, 'lifecycle_changed'),
+    (False, True, 'counter_roster_frame'),
+    (True, True, 'both'),
+])
+def test_snapshot_only_pair_mismatch_rejects_entire_read_then_recovers(lifecycle, frames, reason):
+    collector, runtime, baseline = begin()
+    collector.advance(damage=900.)
+    collector.sample['captured_monotonic'] = 2.
+    if lifecycle:
+        collector.after = dict(collector.lifecycle, target='private_target')
+    if frames:
+        collector.roster = replace(collector.roster, frame=12)
+    with pytest.raises(CaptureRetry) as retry:
+        runtime.poll(collector)
+    error = retry.value.__cause__
+    assert isinstance(error, FrameMismatch)
+    assert error.reason == reason
+    assert 'private_target' not in str(retry.value)
+    assert runtime.feed.sequence == baseline.sequence
+    assert runtime.sessions.latest_sample == baseline.sample
+    assert total(runtime) == 100.
+    assert not runtime.sessions.pop_archives()
+
+    collector.after = None
+    collector.advance(time=12., frame=12, damage=125.)
+    collector.sample['captured_monotonic'] = 3.
+    recovered = runtime.poll(collector)
+    assert recovered.generation == baseline.generation
+    assert recovered.sequence == baseline.sequence + 1
+    assert runtime.display_sample()['captured_monotonic'] == 3.
+    assert total(runtime) == 125.
 
 
 @pytest.mark.parametrize('fault', ['lifecycle', 'roster', 'ownership'])
@@ -502,6 +585,22 @@ def test_initialization_boundary_detects_complete_address_clock_and_frame_reuse(
     second = r.poll(c)
     assert second.generation == first.generation + 1
     assert len(r.sessions.pop_archives()) == 1
+
+
+@pytest.mark.parametrize('boundary', [dict(battle=None, state=None), dict(state=1)])
+def test_rejected_terminal_pair_keeps_confirmed_departure_before_address_reuse(boundary):
+    c, runtime, first = begin()
+    c.lifecycle.update(state=3, ready=False)
+    c.after = dict(c.lifecycle, **boundary)
+    c.advance(time=11., frame=11, damage=900.)
+    assert runtime.poll(c).kind == 'end'
+    archived, = runtime.sessions.pop_archives()
+    assert archived['statistics']['rows']['a']['damage'] == 100.
+    c.lifecycle.update(state=2, ready=True)
+    c.after = None
+    c.advance(time=12., frame=12, damage=125.)
+    assert runtime.poll(c).generation == first.generation + 1
+    assert total(runtime) == 125.
 
 
 def test_unreadable_final_snapshot_still_archives_last_reliable_data_once():

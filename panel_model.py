@@ -86,6 +86,12 @@ def _error_summary(error: str | None, limit: int = 120) -> str:
     return text if len(text) <= limit else text[:limit - 1] + '…'
 
 
+def observer_wait_hint(reason: str | None) -> str:
+    """Only waiting_observer supplies a user-facing reason, never a raw exception."""
+    reason = _error_summary(reason).rstrip('。')
+    return (reason or '请稍等') + '。ArkDPS 会自动重试。'
+
+
 def rate_notice(event: EventAvailability | None) -> tuple[bool, str, str, str, str]:
     """Return ``(available, reason, hint, action, action_label)``.
 
@@ -100,7 +106,11 @@ def rate_notice(event: EventAvailability | None) -> tuple[bool, str, str, str, s
     error = _error_summary(event.error)
     detail = f'（{error}）' if error else ''
     if event.live:
-        if event.status == 'ready':
+        if event.status == 'waiting_observer':
+            reason = '等待恢复详细统计，接敌速率暂不可用'
+            hint = observer_wait_hint(event.error)
+            action, label = '', ''
+        elif event.status == 'ready':
             reason = '接敌数据尚未可用：观察者已就绪，等待战斗事件'
             hint = '进入战斗并取得有效事件样本后显示接敌数据。'
             action, label = '', ''

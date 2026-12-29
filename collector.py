@@ -28,11 +28,14 @@ from character_catalog import load_character_names
 from enemy_telemetry import EnemyTelemetry
 from connection import (ConnectionDiagnostics, DetectionStatus, VersionStatus,
                         ForwardRegistry, parse_game_version)
-from roster import RosterReader, RosterSnapshot, RosterUnavailable
+from roster import RosterReader, RosterSnapshot, RosterUnavailable, parse_results as parse_roster
 
 DEFAULT_ADB = r'C:\Program Files\Netease\MuMu Player 12\nx_main\adb.exe'
 DEFAULT_SERIAL = '127.0.0.1:16384'
 PORT = 27381
+# Allow the existing poll loop one reconnect interval to recover an uncertain
+# Android identity. Never publish a sample or extend last_pid_check on failure.
+IDENTITY_RETRY_SECONDS = 5.0
 # Unity native object's managed back-reference, verified against the current
 # Android runtime. connect() verifies the build before using this layout.
 NATIVE_MANAGED_REFERENCE = 0x28
@@ -69,6 +72,10 @@ class BattleChanged(SampleUnavailable):
     pass
 
 
+class BattleBindingChanged(BattleChanged):
+    """A battle root lost ownership, with no evidence of process loss."""
+
+
 class ProcessChanged(BattleChanged):
     """A successful lookup confirmed process absence or a different identity."""
 
@@ -92,9 +99,26 @@ def collector_process(collector):
     return process if process is not None else collector.core.mc
 
 
+def read_counter_roster(collector, *, defer_split_roster=False):
+    """Prefer one guarded transaction whenever both snapshots are required.
+
+    Legacy readers can defer their second request until the opening event
+    barrier accepts the counters. A rejected joint read never falls back to
+    separate reads.
+    """
+    paired = getattr(collector, 'read_snapshot_pair', None)
+    if callable(paired):
+        sample, roster = paired()
+        if roster is None:
+            raise RosterUnavailable('同帧读取缺少编队快照')
+        return sample, roster
+    sample = collector.read()
+    return sample, None if defer_split_roster else collector.read_roster()
+
+
 def check_battle_ownership(bc, native, managed_reference, logger_owner):
     if not native or managed_reference != bc or logger_owner != bc:
-        raise BattleChanged('战局归属已变化；保留最后有效记录并重新定位')
+        raise BattleBindingChanged('战局归属已变化；保留最后有效记录并重新定位')
 
 
 def u64(data, offset=0):
@@ -131,6 +155,10 @@ def decode_character(key, summary, type_head, types, names):
 
 
 class Collector:
+    # A boot probe only checks the scene. The persistent reader also verifies
+    # the loaded build and must be usable before starting an event source.
+    observer_requires_lifecycle = True
+
     def __init__(self, adb=DEFAULT_ADB, serial=DEFAULT_SERIAL, log=print, *, state_dir=None):
         self.log = log
         runtime = Path(state_dir) if state_dir is not None else ROOT / 'runtime'
@@ -143,6 +171,7 @@ class Collector:
         # Dedicated port: do not share the upstream app's stream.
         self.names = load_character_names()
         self.last_pid_check = 0.0
+        self._identity_failure_since = None
         self.cache_path = runtime / 'address_hint.json'
         self._roster_reader = None
         self._lifecycle_reader = None
@@ -186,6 +215,7 @@ class Collector:
     def connect(self, force=False, *, locate=True, lifecycle=False):
         self.log('正在连接 MuMu…')
         self._lifecycle_reader = None
+        self._identity_failure_since = None
         self.observer_boot_reason = None
         self.android_build = None
         self.core.bc_addr = 0
@@ -310,21 +340,37 @@ class Collector:
             ('deref', 2, S.CHAR_ADVANCED_STATS, 0, 0x20),
         ]
 
-    @timed('snapshot_read')
     def read(self):
+        sample, _ = self._read_snapshot(with_roster=False)
+        return sample
+
+    def read_snapshot_pair(self):
+        """Read counters and roster under one device-side fixed-frame guard."""
+        return self._read_snapshot(with_roster=True)
+
+    @timed('snapshot_read')
+    def _read_snapshot(self, *, with_roster):
+        try:
+            return self._read_bound_snapshot(with_roster=with_roster)
+        except BattleBindingChanged:
+            # Even if the next singleton reuses the address, resolve its clock
+            # and rebuild the battle-local readers before using it again.
+            self.core.bc_addr = 0
+            self._roster_reader = None
+            raise
+
+    def _read_bound_snapshot(self, *, with_roster):
         started = time.perf_counter()
         captured_monotonic = time.monotonic()
-        if time.monotonic() - self.last_pid_check > 2:
-            _package, pid = self.core.mc._pid_for_known_package()
-            if pid != self.core.mc.pid:
-                raise ProcessChanged('游戏进程已变化，正在重新定位')
-            self.last_pid_check = time.monotonic()
+        if (getattr(self, '_identity_failure_since', None) is not None
+                or time.monotonic() - self.last_pid_check > 2):
+            self._check_process_identity()
         channel = self.core._chan
         headers = channel.transaction_read(self._base_ops())
+        if headers[0] is not None and not u64(headers[0], gs.BattleControllerFields.UNITY_CACHED_PTR):
+            raise BattleBindingChanged('上一局已离场，正在重新定位')
         if any(x is None for x in headers):
             raise SampleUnavailable('本局地址已失效，请重新定位')
-        if not u64(headers[0],gs.BattleControllerFields.UNITY_CACHED_PTR):
-            raise BattleChanged('上一局已离场，正在重新定位')
         count = i32(headers[3], gs.ListInternal.SIZE)
         if not 0 <= count <= 128:
             raise SampleUnavailable('干员统计容器异常')
@@ -355,17 +401,29 @@ class Collector:
                 ops.append(op)
             else:
                 ops.append((op[0], op[1] + tail, *op[2:]))
+        # Size discovery above is only a hint. Both copies of the ownership
+        # chain, the checked count and all roster slots share this one guard.
+        counter_count = len(ops)
+        if with_roster:
+            ops, layout = self._get_roster_reader().operations(prefix=ops)
         values, guard = channel.guarded_transaction_read(ops,
             self.core._bc_static_fields + F.FIXED_FRAME_COUNT)
-        if not guard['complete'] or any(x is None for x in values):
+        if (with_roster and not guard['complete'] and guard['start'] is not None
+                and guard['end'] is not None and guard['start'] != guard['end']):
+            from snapshot_adapter import PairMismatch
+            raise PairMismatch('guard_changed')
+        # Unused roster slots can be null. Only the roster parser can decide
+        # whether a missing slot was required for attribution.
+        if (not guard['complete'] or len(values) != len(ops)
+                or any(values[i] is None for i in range(counter_count))):
             raise SampleUnavailable('采样跨帧或读取不完整，正在重试')
         B, L, S = gs.BattleControllerFields, gs.BattleLoggerFields, gs.BattleStatsFields
         if not u64(values[0], B.UNITY_CACHED_PTR) or not u64(values[tail], B.UNITY_CACHED_PTR):
-            raise BattleChanged('战斗已离场；当前显示为最后有效记录')
+            raise BattleBindingChanged('战斗已离场；当前显示为最后有效记录')
         check_battle_ownership(self.core.bc_addr,u64(values[0],B.UNITY_CACHED_PTR),
                                u64(values[native_check]),u64(values[1],LOGGER_CONTROLLER))
         if u64(values[tail+1],LOGGER_CONTROLLER)!=self.core.bc_addr:
-            raise BattleChanged('统计记录的战局归属已变化')
+            raise BattleBindingChanged('统计记录的战局归属已变化')
         for index, off in ((0, B.UNITY_CACHED_PTR), (0, B.M_LOGGER), (0, B.LEVEL_DATA), (1, L.STATS), (2, S.CHAR_ADVANCED_STATS), (3, gs.ListInternal.ITEMS)):
             if u64(values[index], off) != u64(values[tail + index], off):
                 raise SampleUnavailable('战局对象已切换，正在重试')
@@ -381,9 +439,20 @@ class Collector:
         state = i32(values[0], B.M_STATE)
         if state not in (0, 1, 2, 3):
             raise SampleUnavailable('战斗状态无效')
+        roster = None
+        if with_roster:
+            # A frame number can be reused across battles. Verify the roster's
+            # own controller block before accepting any attribution from it.
+            controller = values[layout['controller']]
+            if (not controller or len(controller) < B.M_STATE + 4
+                    or any(u64(controller, offset) != u64(values[0], offset)
+                           for offset in (B.UNITY_CACHED_PTR, B.M_LOGGER, B.LEVEL_DATA))
+                    or i32(controller, B.M_STATE) != state or i32(values[tail], B.M_STATE) != state):
+                raise SampleUnavailable('编队与累计的战局归属或状态不一致')
+            roster = parse_roster(values, layout, int(guard['start']))
         session = ':'.join(map(str, (*self.core.mc.process_instance, self.core.mc.pid,
             self.core.bc_addr, u64(values[1], L.STATS), u64(values[0], B.LEVEL_DATA))))
-        return dict(session=session, frame=frame, game_time=game_time,
+        sample = dict(session=session, frame=frame, game_time=game_time,
             battle_identity=(self.core.bc_addr, u64(values[0], B.UNITY_CACHED_PTR)),
             observer_logger=u64(values[0], B.M_LOGGER),
             damage_basis='client character counters; includes overkill; excludes healing',
@@ -391,6 +460,7 @@ class Collector:
             global_total=abs(global_total), sum_damage=sum(r['damage'] for r in rows),
             read_ms=round((time.perf_counter() - started) * 1000, 2),
             observed_at=time.time(), captured_monotonic=captured_monotonic, guard=guard)
+        return sample, roster
 
     def read_enemies(self, *, game_time, our_damage, enemy_entry=None, enemy_phases=None,
                      enemy_state=None, enemy_damage=None, frame=None):
@@ -462,21 +532,39 @@ class Collector:
         self._check_process_identity()
         return True
 
+    def observer_lease(self, remote):
+        from mumu_observer import ObserverLease
+        if int(self.core.mc.pid) <= 0:
+            raise ProcessChanged('游戏进程已变化')
+        return ObserverLease(self, remote)
+
     def _check_process_identity(self):
         # This check brackets every paired acquisition, including menu polls.
         # Cached metadata must never be reused across PID/birth reuse.
-        _package, pid = self.core.mc._pid_for_known_package()
-        if pid != self.core.mc.pid:
-            raise ProcessChanged('游戏进程已变化')
-        raw = self.core.mc.shell(
-            f'cat /proc/sys/kernel/random/boot_id /proc/{int(pid)}/stat', timeout=5)
+        mc = self.core.mc
         try:
+            _package, pid = mc._pid_for_known_package()
+            if pid != mc.pid:
+                raise ProcessChanged('游戏进程已变化')
+            raw = mc.shell(f'cat /proc/sys/kernel/random/boot_id /proc/{int(pid)}/stat', timeout=5)
             boot, stat = raw.strip().split('\n', 1)
+            if not boot.strip() or not stat.startswith(f'{pid} ('):
+                raise ValueError('invalid Android process record')
             identity = (boot.strip(), int(stat.rsplit(')', 1)[1].split()[19]))
-        except (ValueError, IndexError) as exc:
-            raise SampleUnavailable('无法核对游戏进程出生标识') from exc
-        if identity != self.core.mc.process_instance:
+        except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError, IndexError) as exc:
+            from collection_failures import can_contain_feature_failure
+            if not can_contain_feature_failure(exc):
+                raise
+            now = time.monotonic()
+            if getattr(self, '_identity_failure_since', None) is None:
+                self._identity_failure_since = now
+            if now - self._identity_failure_since >= IDENTITY_RETRY_SECONDS:
+                # Let the worker reconnect, without manufacturing a process exit.
+                raise RuntimeError('持续无法核对游戏进程身份，正在重新连接') from exc
+            raise SampleUnavailable('暂时无法核对游戏进程身份') from exc
+        if identity != mc.process_instance:
             raise ProcessChanged('游戏进程出生标识已变化')
+        self._identity_failure_since = None
         self.last_pid_check = time.monotonic()
 
     def bind_battle(self, address):
@@ -498,14 +586,17 @@ class Collector:
         controller; callers must treat RosterUnavailable as a gap, never as an
         empty roster.
         """
-        if getattr(self, '_roster_reader', None) is None or                 self._roster_reader.bc_addr != self.core.bc_addr:
+        return self._get_roster_reader().read(max_attempts=max_attempts)
+
+    def _get_roster_reader(self) -> RosterReader:
+        if getattr(self, '_roster_reader', None) is None or self._roster_reader.bc_addr != self.core.bc_addr:
             static_fields = getattr(self.core, '_bc_static_fields', 0)
             if not self.core.bc_addr or not static_fields:
                 raise RosterUnavailable('战局或逻辑时钟尚未定位')
             self._roster_reader = RosterReader(
                 self.core.mc, self.core.bc_addr, static_fields, self.log,
                 character_data_offset=self.android_build.character_data_offset)
-        return self._roster_reader.read(max_attempts=max_attempts)
+        return self._roster_reader
 
     def close(self):
         try:

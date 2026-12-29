@@ -105,6 +105,28 @@ def test_capture_health_always_keeps_only_bounded_operational_fields(tmp_path, d
     assert record['data']['utc'].endswith('+00:00')
 
 
+@pytest.mark.parametrize('debug_mode', [False, True])
+def test_pair_diagnostics_only_keep_known_reasons_and_possible_counts(tmp_path, debug_mode):
+    with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
+                               header=_test_header, debug_mode=debug_mode) as journal:
+        retry = dict(error_type='CaptureRetry', code='read_failed')
+        health = dict(phase='stale', code='read_failed', retry_count=2)
+        journal.write('capture_retry', dict(retry, pair_mismatch='both', reason='private payload'))
+        for value in ('private_id', {'address': 'private'}, ['private']):
+            journal.write('capture_retry', dict(retry, pair_mismatch=value))
+        for counts in (dict(both=1, counter_roster_frame=1, private=1), dict(both=True),
+                       dict(both=2, lifecycle_changed=1), dict(both=-1), dict(both='private'),
+                       ['private']):
+            journal.write('capture_health', dict(health, pair_mismatches=counts))
+    log, = tmp_path.glob('wpf-*.jsonl')
+    rows = _records(log)
+    assert 'private' not in str(rows)
+    retries = [r['data'] for r in rows if r['kind'] == 'capture_retry']
+    assert [r.get('pair_mismatch') for r in retries] == ['both'] + [None] * (3 if debug_mode else 1)
+    reports = [r['data'] for r in rows if r['kind'] == 'capture_health']
+    assert [r.get('pair_mismatches') for r in reports] == [dict(both=1, counter_roster_frame=1)] + [None] * 5
+
+
 def test_desktop_enemy_state_delta_restores_prefix_across_records_and_resets():
     records = []
     writer = DesktopAuditWriter(records.append)
@@ -380,3 +402,24 @@ def test_numeric_sampling_context_journal_has_bounded_schema(tmp_path, debug, fa
     else:
         assert 'code' not in row and 'replay_ticket' not in row and 'replay_reason_codes' not in row
     assert 'PRIVATE' not in repr(row)
+
+
+def test_mumu_observer_recovery_in_normal_logs_is_traceable_without_device_details(tmp_path):
+    events = [
+        ('observer_disconnected', dict(iteration=1, generation=3, code='connection-terminated')),
+        ('observer_waiting', dict(code='inspection_failed')),
+        ('observer_starting', dict(agent='reuse')),
+        ('observer_ready', dict(iteration=1)),
+        ('observer_recovered', dict(iteration=1, frame=228, sequence=5)),
+        ('observer_disconnected', dict(iteration=2, generation=1, code='device-lost')),
+        ('observer_recovery_failed', dict(iteration=2, code='invalid_baseline')),
+    ]
+    with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
+                               header=_test_header) as journal:
+        for kind, value in events:
+            journal.write(kind, dict(value, remote='private', message='private'))
+    log, = tmp_path.glob('wpf-*.jsonl')
+    rows = _records(log)[1:]
+    for row in rows:
+        assert row['data'].pop('utc')
+    assert [(r['kind'], r['data']) for r in rows] == events

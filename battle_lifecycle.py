@@ -20,8 +20,10 @@ import uuid
 from autochess_context import (NATIVE_AUTOCHESS_CHARACTER_COUNTERS, native_autochess_scope_id,
                                native_autochess_event_identity)
 from boss_catalog import capture_rank_catalog, valid_rank_catalog
-from snapshot_adapter import BattleStatisticsAdapter, FrameMismatch, AdapterError, MappingUnavailable
+from snapshot_adapter import BattleStatisticsAdapter, FrameMismatch, PairMismatch, AdapterError, MappingUnavailable
 from terminal_counters import terminal_counter_resolution
+from collector import (BattleBindingChanged, BattleChanged, ProcessChanged, SampleUnavailable,
+                       SnapshotGap, UnsupportedVersion, read_counter_roster)
 from event_capture import (LiveEventCapture, CaptureRetry, read_event_batch,
                            acknowledge_event_batch, read_terminal_mark, source_attribution_batch,
                            read_pending_scope_prefix, read_partial_scope_prefix, confirm_sampling_mark)
@@ -44,12 +46,14 @@ from event_probe import (CallbackBusyMark, PublicationPending, MuMuAutoChessProb
                          fresh_terminal_counter_tail)
 from event_stream import StreamGap, BarrierBusy, baseline_barrier
 from panel_model import team_status
-from roster import RosterSnapshot
+from roster import RosterSnapshot, RosterUnavailable
+from tools.stage_global_state.memory import ReadFailure
 
 
 NATIVE_PC_AUTOCHESS_SCOPE_UNVERIFIED = 'native_pc_autochess_scope_unverified'
 ANDROID_PRESENCE_INTERVAL = 1.
 ANDROID_PRESENCE_UNIT_LIMIT = 128
+_PAIR_REJECTIONS = (SampleUnavailable, RosterUnavailable, FrameMismatch, ReadFailure)
 
 
 @dataclass(frozen=True)
@@ -755,6 +759,7 @@ class BattleFeed:
         self.retired_session = None
         self.native_session = None
         self.terminal = False
+        self._finishing_generation = None
         self._terminal_retry_started = None
         self._terminal_retry_attempts = 0
         self.current_lifecycle = None
@@ -819,6 +824,52 @@ class BattleFeed:
         if detail is not None and isinstance(diagnostic, dict) and diagnostic:
             detail['diagnostic'] = deepcopy(diagnostic)
         return self._emit('gap', reason=reason, read_error=detail)
+
+    @staticmethod
+    def _leaving_level(scene):
+        return (scene.get('transiting') and scene.get('source', '').startswith('level_')
+                and scene.get('target') == 'battle_finish')
+
+    def _closing_boundary(self, before, error, *, same_battle, observer, capture):
+        """Keep independent lifecycle evidence even when the counters were rejected."""
+        after = self.current_lifecycle
+        if not after or after is before or 'battle' not in after or self._pending_scope is not None:
+            return None
+        if after['battle'] is None:
+            return self._end_before_reuse('battle_absent', observer=observer, capture=capture)
+        if after.get('state') in (0, 1) and after.get('ready') is False:
+            return self._end_before_reuse('battle_initializing')
+        if not same_battle:
+            return None
+        if after['battle'] != before['battle']:
+            # A changed address alone can be an unstable bracket. Independent
+            # ownership loss plus a ready successor confirms displacement.
+            if isinstance(error, BattleBindingChanged) and after.get('ready') is True:
+                return self._end_before_reuse('replaced')
+            return None
+        metadata = after.get('metadata') or {}
+        if metadata.get('evidence') and metadata.get('stage_id', self.stage) != self.stage:
+            return None
+        if metadata.get('outcome') == 'abandoned' and metadata.get('evidence'):
+            return self._end('finished', observer=observer, capture=capture)
+        if after.get('state') == 3:
+            return self._finish_without_sample()
+        if self._leaving_level(after):
+            return self._end('finished', observer=observer, capture=capture)
+        return None
+
+    def _finish_without_sample(self):
+        # Freeze ordinary publication but keep the first reliable terminal
+        # counter/observer window eligible for settlement.
+        self._finishing_generation = self.generation
+        return self._emit('terminal', reason='finished_snapshot_unavailable')
+
+    def _end_before_reuse(self, reason, *, observer=None, capture=None):
+        # An observed absence or initialization permits full address/clock
+        # reuse even if the next sample has already passed the previous clock.
+        observation = self._end(reason, observer=observer, capture=capture)
+        self.retired = self.retired_clock = self.retired_session = None
+        return observation
 
     def _end(self, reason, sample=None, roster=None, *, observer=None, capture=None):
         if self._pending_scope is not None:
@@ -902,7 +953,8 @@ class BattleFeed:
                       autochess_snapshot_anchor=anchor)
         return sequence
 
-    def _read_marked_snapshot(self, collector, observer, *, metadata=None, capture=None):
+    def _read_marked_snapshot(self, collector, observer, *, before, capture=None):
+        metadata = before.get('metadata') or {}
         events = None
         mark = None
         if observer is not None:
@@ -912,12 +964,21 @@ class BattleFeed:
                 raise CaptureRetry(str(exc)) from exc
             except Exception as exc:
                 events = {'error': str(exc)}
-        sample = collector.read()
+        # A producer offering scoped membership needs an independent counter
+        # anchor only. The offer selects the read shape, never the admission
+        # contract: its roots and both marks still have to be proved below.
+        scope = mark.get('native_autochess_context') if isinstance(mark, dict) else None
+        scoped_window = (before.get('state') == 2 and metadata.get('platform') == 'android'
+                         and 'AUTOCHESS' in str(metadata.get('stage_id', '')).upper()
+                         and isinstance(scope, dict) and scope.get('status') in ('available', 'partial'))
+        if scoped_window:
+            sample, roster = collector.read(), None
+        else:
+            sample, roster = read_counter_roster(collector, defer_split_roster=True)
         if metadata:
             sample['battle_metadata'] = deepcopy(metadata)
         opening_context = (android_autochess_mark_context(sample, mark)
-            if sample.get('state') == 2 and (metadata or {}).get('platform') == 'android'
-            and 'AUTOCHESS' in str(metadata.get('stage_id', '')).upper() else None)
+                           if scoped_window and sample.get('state') == 2 else None)
         if opening_context is not None:
             # A separately guarded counter read binds roots; the exact closing
             # producer clock and its event-only prefix supply published time.
@@ -939,14 +1000,14 @@ class BattleFeed:
                     dict(before=mark, after=end_mark, sequence=sequence))
         if mark is not None and events is None:
             try:
-                # Skip the roster transaction when the guarded counters already
-                # crossed the opening mark. The closing mark is still required.
+                # Reject before closing the window or issuing a deferred read.
                 baseline_barrier(mark, sample, mark, contract=contract_for(observer, sample))
             except BarrierBusy:
                 raise
             except StreamGap as exc:
                 events = {'error': str(exc)}
-        roster = collector.read_roster()
+        if roster is None:
+            roster = collector.read_roster()
         if mark is not None and events is None:
             try:
                 end_mark = observer.mark()
@@ -1098,8 +1159,17 @@ class BattleFeed:
             for attempt in range(3):
                 try:
                     sample, roster, events = self._read_marked_snapshot(
-                        collector, observer, metadata=before.get('metadata'), capture=capture)
+                        collector, observer, before=before, capture=capture)
                     break
+                except _PAIR_REJECTIONS as exc:
+                    if (isinstance(exc, (BattleChanged, UnsupportedVersion))
+                            and not isinstance(exc, BattleBindingChanged)):
+                        raise
+                    # The device can reject a pair before returning either half.
+                    # Close the bracket even then: only the lifecycle reader can
+                    # confirm a departure or a process replacement.
+                    self.current_lifecycle = collector.read_lifecycle()
+                    raise
                 except BarrierBusy as exc:
                     if attempt == 2 or time.monotonic() >= deadline:
                         raise CaptureRetry(str(exc)) from exc
@@ -1107,8 +1177,12 @@ class BattleFeed:
         if hasattr(collector, 'event_capability'):
             sample['event_capability'] = deepcopy(collector.event_capability)
         self.current_lifecycle = after
-        if before != after or sample['frame'] != roster.frame:
-            raise FrameMismatch('生命周期或累计/编队帧在读取期间变化')
+        lifecycle_changed = before != after
+        frames_differ = sample['frame'] != roster.frame
+        if lifecycle_changed:
+            raise PairMismatch('both' if frames_differ else 'lifecycle_changed')
+        if frames_differ:
+            raise PairMismatch('counter_roster_frame')
         if tuple(sample['battle_identity']) != tuple(before['battle']):
             raise FrameMismatch('快照不属于当前单例战局')
         if sample.get('state') != before.get('state'):
@@ -1404,15 +1478,11 @@ class BattleFeed:
         self.autochess_exited = (isinstance(stage, str) and bool(stage) and 'AUTOCHESS' not in stage.upper()
                                  or battle is None and getattr(collector, 'autochess_absence_is_exit', False))
         if battle is None:
-            observation = self._end('battle_absent', observer=observer, capture=published_capture)
-            self.retired = self.retired_clock = None
-            self.retired_session = None
-            return observation
+            return self._end_before_reuse('battle_absent', observer=observer, capture=published_capture)
         from collector import collector_process
         process = collector_process(collector)
         identity = (*process.process_instance, process.pid, *battle)
-        exiting = (before['transiting'] and before['source'].startswith('level_')
-                   and before['target'] == 'battle_finish')
+        exiting = self._leaving_level(before)
         if before.get('state') == 3 or exiting:
             if self.generation == preparing_generation:
                 return self._end('finished')
@@ -1421,23 +1491,24 @@ class BattleFeed:
                 exiting and metadata.get('platform') == 'native_pc'
                 and metadata.get('outcome') == 'abandoned')
             if self.identity == identity and not stage_changed and final_pair:
-                from collector import SampleUnavailable, ProcessChanged
-                from roster import RosterUnavailable
-                from tools.stage_global_state.memory import ReadFailure
                 try:
                     if continuing:
                         # Preserve the observed finish but leave the final
                         # prefix open for its own terminal proof.
                         collector.discard_guarded_pair(before)
-                        return self._emit('terminal', reason='finished_snapshot_unavailable')
+                        return self._finish_without_sample()
                     sample, roster, events = self._read_pair(
                         collector, before, observer if not self.terminal else None, opening)
                     check_limit(events)
-                except ProcessChanged:
+                except (ProcessChanged, UnsupportedVersion):
                     raise
-                except (SampleUnavailable, RosterUnavailable, AdapterError, ReadFailure):
+                except (SampleUnavailable, RosterUnavailable, AdapterError, ReadFailure) as exc:
+                    boundary = self._closing_boundary(before, exc, same_battle=True,
+                                                      observer=observer, capture=published_capture)
+                    if boundary is not None:
+                        return boundary
                     self.current_lifecycle = before
-                    return self._emit('terminal', reason='finished_snapshot_unavailable')
+                    return self._finish_without_sample()
                 if sample['session'] == self.native_session and sample['game_time'] >= self.clock:
                     if _native_pc_autochess_scope_unavailable(metadata, stage or self.stage, sample, observer):
                         if self.terminal and self.autochess_identity is not None:
@@ -1460,10 +1531,7 @@ class BattleFeed:
             return self._end('replaced')
         if not before['ready'] or before['transiting']:
             if before.get('state') in (0, 1):
-                observation = self._end('battle_initializing')
-                self.retired = self.retired_clock = None
-                self.retired_session = None
-                return observation
+                return self._end_before_reuse('battle_initializing')
             return self.gap('scene_transition')
         if continuing and (identity != self.identity or stage_changed or before.get('state') != 2
                            or not _native_pc_autochess(metadata, stage)
@@ -1492,17 +1560,17 @@ class BattleFeed:
             if isinstance(exc.__cause__, BarrierBusy) and self.identity == identity and not stage_changed:
                 self._note_ordinary_clock(exc.__cause__, ordinary_mark)
             raise
-        except FrameMismatch:
-            after = self.current_lifecycle
-            exit_metadata = (after.get('metadata') or {}) if after else {}
-            if (self.identity == identity and after and after.get('battle') == battle
-                    and exit_metadata.get('outcome') == 'abandoned'
-                    and exit_metadata.get('evidence')
-                    and exit_metadata.get('stage_id', self.stage) == self.stage):
-                return self._end('finished', observer=observer, capture=published_capture)
+        except _PAIR_REJECTIONS as exc:
+            boundary = self._closing_boundary(before, exc, same_battle=self.identity == identity and not stage_changed,
+                                              observer=observer, capture=published_capture)
+            if boundary is not None:
+                return boundary
+            if isinstance(exc, BattleBindingChanged):
+                raise FrameMismatch(str(exc)) from exc
             raise
         now = sample['game_time']
-        if (self.terminal and not stage_changed and identity == self.identity and
+        if ((self.terminal or self._finishing_generation == self.generation)
+                and not stage_changed and identity == self.identity and
                 sample['session'] == self.native_session and now >= self.clock):
             return self._emit('waiting', reason='terminal_battle')
         if (self.identity is None and identity == self.retired
@@ -1759,6 +1827,7 @@ class BattleSessions:
         self.multiplayer = None
         self.multiplayer_error = None
         self.capture_segment_reason = None
+        self.capture_segment_native_session = None
         self.capture_segment_queue_floor = None
         self.capture_segment_opening_queue_gap = None
         self._previous_event_watermark = None
@@ -2227,7 +2296,8 @@ class BattleSessions:
 
     def next_capture_segment(self, reason, feed_id, *, queue_reset=None, queue_gap=None):
         """Shared live/replay boundary for a partial observation."""
-        if (reason not in ('event_capture_paused', 'event_capture_resumed', 'native_event_queue_reset')
+        if (reason not in ('event_capture_paused', 'event_capture_resumed', 'native_event_queue_reset',
+                           'mumu_observer_reconnected')
                 or not isinstance(feed_id, str) or not feed_id or feed_id == self.feed_id):
             raise ValueError('invalid capture segment boundary')
         self._close_event_gap(reason)
@@ -2239,6 +2309,11 @@ class BattleSessions:
         successor = BattleSessions(feed_id)
         successor._archives.extend(self.pop_archives())
         successor.capture_segment_reason = reason
+        if reason == 'mumu_observer_reconnected':
+            # A new Frida session owns a new queue. Its cursor need not
+            # reach the previous session's last accepted event.
+            successor.capture_segment_native_session = self.latest_sample['native_session']
+            return successor
         stream = self.adapter.event_stream if self.adapter is not None else None
         successor._previous_event_watermark = stream.sequence if stream is not None else self._previous_event_watermark
         if queue_reset is not None:
@@ -2752,6 +2827,11 @@ class BattleSessions:
             event_observation = observation
             if observation.generation > self.generation:
                 segment_reason = self.capture_segment_reason
+                if (self.capture_segment_native_session is not None
+                        and self.capture_segment_native_session != observation.sample.get('native_session')):
+                    # The battle changed while the replacement was starting.
+                    segment_reason = self.capture_segment_reason = None
+                self.capture_segment_native_session = None
                 previous_stream = self.adapter.event_stream if self.adapter is not None else None
                 rejected_pending = getattr(self.capture, 'rejected_pending_prefix', None)
                 pending_bootstrap = (None if segment_reason else verified_pending_scope_start(
@@ -3182,6 +3262,12 @@ class BattleRuntime:
                 raise CaptureRetry('被拒绝的旧事件前缀尚未处理，不能切换采集片段')
         return self._switch_capture_segment(reason)
 
+    def begin_observer_recovery_segment(self):
+        """Seal a lost producer's partial coverage after retiring all its rights."""
+        if self._pending_event_ack is not None or self._accepted_event_observer is not None:
+            raise RuntimeError('旧观察器仍持有逐次事件')
+        return self._switch_capture_segment('mumu_observer_reconnected')
+
     def begin_queue_recovery_segment(self, observer, previous_cursor, receipt):
         """Close an overflowed cursor after its producer confirmed a new queue."""
         cursor = probe_cursor_lifetime(observer)
@@ -3462,9 +3548,6 @@ class BattleRuntime:
 
     def poll(self, collector, observer=None, *, prepare_observer=None):
         """Prepare event recovery only after the feed confirms a new battle."""
-        from collector import SampleUnavailable, BattleChanged, ProcessChanged, SnapshotGap
-        from roster import RosterUnavailable
-        from tools.stage_global_state.memory import ReadFailure
         stage = 'acknowledge'
         try:
             retried = self._retry_accepted_event_ack(observer)
@@ -3509,6 +3592,8 @@ class BattleRuntime:
             raise
         except ObserverReadRetry as error:
             raise CaptureRetry(str(error)) from error
+        except UnsupportedVersion:
+            raise
         except (SampleUnavailable, RosterUnavailable, FrameMismatch, ReadFailure) as exc:
             if isinstance(exc, ProcessChanged):
                 self.process_changed()

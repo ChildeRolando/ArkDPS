@@ -526,6 +526,137 @@ def test_same_map_clock_and_address_reuse_discards_old_event_queue_and_history_s
         session.close()
 
 
+@pytest.mark.parametrize('boundary', [dict(battle=None, state=None), dict(state=1)])
+def test_observed_closing_boundary_seals_old_counters_and_discards_queued_prefix(monkeypatch, boundary):
+    session, collector, _, records = connected()
+    try:
+        first = session.read()
+        advance(session, collector)
+        opening = collector.read_lifecycle()
+        bracket = iter((opening, dict(opening, **boundary, ready=False)))
+        with monkeypatch.context() as patch:
+            patch.setattr(collector, 'read_lifecycle', lambda: next(bracket))
+            with pytest.raises(CaptureRetry, match='lifecycle: end'):
+                session.read()
+        archive, = [data for kind, data in records if kind == 'archive_ready']
+        assert archive['statistics']['rows']['char_a']['damage'] == 100
+        assert session.observer.events == [event(1)]
+        collector.frame, collector.game_time, collector.damage = 3, 2, 145
+        second = session.read()
+        assert second['battle_id'] != first['battle_id']
+        assert second['statistics']['rows']['char_a']['observed_damage'] == 0
+        assert second['statistics']['rows']['char_a']['damage'] == 145
+        assert not session.observer.events
+        collector.frame, collector.game_time, collector.damage = 4, 3, 155
+        session.observer.sequence = session.observer.epoch = 2
+        session.observer.events = [event(2, frame=4, game_time=3, amount=10)]
+        current = session.read()
+        assert current['battle_id'] == second['battle_id']
+        assert current['statistics']['rows']['char_a']['observed_damage'] == 10
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize('closing', ['same', 'unknown', 'replaced'])
+def test_lost_battle_binding_does_not_imply_process_loss(monkeypatch, closing):
+    from collector import check_battle_ownership, ProcessChanged, SampleUnavailable
+
+    session, collector, calls, records = connected()
+    try:
+        first = session.read()
+        advance(session, collector)
+        source = session.observer
+        opening = collector.read_lifecycle()
+        probes = []
+
+        def lifecycle():
+            probes.append(1)
+            if len(probes) == 2:
+                if closing == 'replaced':
+                    raise ProcessChanged('new process')
+                if closing == 'unknown':
+                    raise SampleUnavailable('unconfirmed')
+            return opening
+
+        with monkeypatch.context() as patch:
+            patch.setattr(collector, 'read_lifecycle', lifecycle)
+            patch.setattr(collector, 'read', lambda: check_battle_ownership(100, 200, 100, 101))
+            with pytest.raises(ProcessChanged if closing == 'replaced' else CaptureRetry):
+                session.read()
+        assert probes == [1, 1]
+        assert source.events == [event(1)]
+        assert 'detach' not in calls
+        archives = [data for kind, data in records if kind == 'archive_ready']
+        if closing == 'replaced':
+            assert [a['battle_id'] for a in archives] == [first['battle_id']]
+            assert session.runtime.sessions.connection == 'disconnected'
+            return
+        assert not archives
+        assert session.runtime.display_sample()['sum_damage'] == first['sum_damage']
+        recovered = session.read()
+        assert recovered['battle_id'] == first['battle_id']
+        assert recovered['statistics']['rows']['char_a']['observed_damage'] == 20
+        assert not source.events and session.observer is source
+        assert calls.count('attach') == 1
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize('closing', ['replacement', 'finish_flow', 'finished'])
+def test_rejected_read_preserves_replacement_and_finish_evidence(monkeypatch, closing):
+    from collector import check_battle_ownership
+
+    session, collector, calls, records = connected()
+    try:
+        first = session.read()
+        advance(session, collector)
+        opening = collector.read_lifecycle()
+        after = dict(opening)
+        if closing == 'replacement':
+            after.update(battle=(300, 400))
+        elif closing == 'finish_flow':
+            after.update(transiting=True, target='battle_finish')
+        else:
+            after.update(state=3, ready=False)
+        bracket = iter((opening, after))
+        with monkeypatch.context() as patch:
+            patch.setattr(collector, 'read_lifecycle', lambda: next(bracket))
+            patch.setattr(collector, 'read', lambda: check_battle_ownership(100, 200, 100, 101))
+            with pytest.raises(CaptureRetry, match='lifecycle: '):
+                session.read()
+        assert session.observer.events == [event(1)]
+        if closing == 'finished':
+            assert session.runtime.sessions.state == 'finalizing'
+            assert not any(kind == 'archive_ready' for kind, _ in records)
+            # A PLAYING echo cannot reopen the finished battle or drain its
+            # prefix. A later valid FINISHED reading can still settle it.
+            with pytest.raises(CaptureRetry, match='terminal_battle'):
+                session.read()
+            assert session.observer.events == [event(1)]
+            collector.state = 3
+            final = session.read()
+            assert final['battle_id'] == first['battle_id']
+            assert final['statistics']['rows']['char_a']['damage'] == 120
+            collector.state = 1
+            with pytest.raises(CaptureRetry):
+                session.read()
+            collector.state = 2
+        elif closing == 'finish_flow':
+            with pytest.raises(CaptureRetry, match='retired_battle'):
+                session.read()
+            assert session.observer.events == [event(1)]
+            collector.session = 'new_stats'
+        archive, = [data for kind, data in records if kind == 'archive_ready']
+        assert archive['battle_id'] == first['battle_id']
+        assert archive['statistics']['rows']['char_a']['damage'] == (120 if closing == 'finished' else 100)
+        second = session.read()
+        assert second['battle_id'] != first['battle_id']
+        assert second['statistics']['rows']['char_a']['observed_damage'] == 0
+        assert calls.count('attach') == 1
+    finally:
+        session.close()
+
+
 def test_transient_frame_failure_preserves_events_until_a_reliable_pair(monkeypatch):
     session, collector, _, _ = connected()
     try:

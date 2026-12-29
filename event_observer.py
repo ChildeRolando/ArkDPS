@@ -30,6 +30,12 @@ def _while_live(operation, released):
             raise
 
 
+def _android_session_closed(observer):
+    session = observer.session
+    return (getattr(observer, 'contract', None) is MUMU_CONTRACT
+            and session is not None and session.is_detached is True)
+
+
 @dataclass(frozen=True)
 class _FridaAcceptedAck:
     observer: object
@@ -64,6 +70,10 @@ class FridaEventObserver:
         self._request_lock = Lock()
         self._request_id = 0
         self._pending_request = None
+        self._reconnect_session = None
+        self.detach_reason = None
+        self.mumu_attach_step = None
+        self._thread_guard = None
         self._accepted_ack_receipt = None
         self._verified_terminal_read = None
         reset_probe_cursor(self)
@@ -97,6 +107,38 @@ class FridaEventObserver:
                 '请重启设备端 Frida 服务后重连观察者。'
             ) from exc
 
+    def _start_thread_guard(self, frida):
+        """Keep Android 15's thread-name watcher from seeing Frida's own threads.
+
+        Best effort: leave ``_thread_guard`` as None whenever the device cannot
+        be queried or the watcher does not exist (Android 12 and tests).
+        """
+        self._thread_guard = None
+        collector = self.collector
+        core = getattr(collector, 'core', None)
+        mc = getattr(core, 'mc', None)
+        pid = getattr(mc, 'pid', None)
+        if not callable(getattr(mc, 'shell', None)) or type(pid) is not int or pid <= 0:
+            return
+        try:
+            import mumu_thread_guard
+            if (mumu_thread_guard.android_major(mc) or 0) < mumu_thread_guard.MIN_ANDROID_MAJOR:
+                return
+            scanner = mumu_thread_guard.find_scan_thread(mc, pid)
+            if scanner is not None:
+                mumu_thread_guard.wait_for_scan_pass(mc, pid, scanner)
+            guard = mumu_thread_guard.ThreadNameGuard(frida, self.remote, pid)
+            guard.attach()
+            self._thread_guard = guard
+            guard.scan()
+        except Exception:
+            self._thread_guard = None
+
+    def _scan_thread_guard(self):
+        guard = getattr(self, '_thread_guard', None)
+        if guard is not None:
+            guard.scan()
+
     def _probe_source(self):
         from collector import android_event_layout
 
@@ -114,6 +156,7 @@ class FridaEventObserver:
     def _message(self, message, _data):
         payload = message.get('payload')
         if message.get('type') == 'error':
+            self._reconnect_session = None
             self.error = message.get('description', 'observer script error')
             self.status = ObserverStatus.FAILED
             self.ready.set()
@@ -130,16 +173,46 @@ class FridaEventObserver:
                 self.probe_modes["probe_source"] = dict(self._probe_source_manifest)
             self.ready.set()
 
-    def _detached(self, reason, *_args):
-        if self.status != ObserverStatus.STOPPED:
+    def _detached(self, reason, crash=None, *_args):
+        with self._request_lock:
+            if self.status == ObserverStatus.STOPPED:
+                return
+            # An explicit session.detach() by another owner also reports
+            # application-requested. Our own stop marks STOPPED before RPC.
+            if (self.contract is MUMU_CONTRACT and self.status == ObserverStatus.READY
+                    and crash is None and self._ack_error is None
+                    and reason in ('application-requested', 'connection-terminated', 'device-lost')):
+                self._reconnect_session = self.session
+                self.detach_reason = reason
+            else:
+                self._reconnect_session = None
+            self.target_detached = reason != 'application-requested'
             self.error = f'observer detached: {reason}'
             self.status = ObserverStatus.FAILED
             self.ready.set()
-            self._wake_request()
+            if self._pending_request is not None:
+                self._pending_request.done.set()
+
+    def should_reconnect_android(self):
+        """Only a lost, previously ready transport. Admission rechecks the game and service."""
+        return (self.status == ObserverStatus.FAILED and self._reconnect_session is self.session
+                and self._reconnect_session is not None and _android_session_closed(self))
+
+    def _session_callback(self, callback):
+        if self.contract is not MUMU_CONTRACT:
+            return callback
+        lifetime = self._cursor_lifetime
+
+        def current(value, detail=None):
+            if self._cursor_lifetime is lifetime and self.status != ObserverStatus.STOPPED:
+                callback(value, detail)
+
+        return current
 
     def start(self):
         if self.status != ObserverStatus.STOPPED or self.session is not None:
             raise RuntimeError('observer is already started')
+        self.mumu_attach_step = None
         from native_pc.legacy_profiles import atomic_support_batch
         if atomic_support_batch(Path(__file__).resolve().parent) is not None:
             raise RuntimeError('分批观测包仅支持 PC ArkPie 原生实时采集，不支持 Frida 或模拟器。')
@@ -147,20 +220,31 @@ class FridaEventObserver:
         if not diagnostics.connection_ok or diagnostics.version_status != VersionStatus.COMPATIBLE:
             self.status = ObserverStatus.INCOMPATIBLE
             raise RuntimeError('a build-checked collector connection is required')
+        reset_probe_cursor(self)
         self.status = ObserverStatus.ATTACHING
+        self._reconnect_session = None
+        self.target_detached = False
         self.error = None
         self.ready.clear()
         self.probe_modes = {}
         self.capture_paused = False
         self._capture_control_revision = self._capture_control_generation = 0
         self._probe_source_manifest = {}
-        reset_probe_cursor(self)
         try:
             import frida
             if frida.__version__ != '17.26.1':
                 raise RuntimeError('Frida 17.26.1 is required')
+            # Last operation reached by the host, not a claim about the
+            # point of process death. Detach notifications can arrive late.
+            android = self.contract is MUMU_CONTRACT
+            if android:
+                self._start_thread_guard(frida)
+                self.mumu_attach_step = 'session'
             self.session = self._attach_session(frida)
-            self.session.on('detached', self._detached)
+            self._scan_thread_guard()
+            self.session.on('detached', self._session_callback(self._detached))
+            if android:
+                self.mumu_attach_step = 'prepare_script'
             source = self._probe_source()
             if os.environ.get('ARKDPS_TRACE_HP_CONTEXT') == '1':
                 source = 'globalThis.arkdpsTraceHpContext = true;\n' + source
@@ -179,12 +263,25 @@ class FridaEventObserver:
                 source = 'globalThis.arkdpsAtomicLedgerWire = true;\n' + source
             self._probe_source_manifest['submitted_sha256'] = sha256(source.encode('utf-8')).hexdigest()
             self.probe_modes['probe_source'] = dict(self._probe_source_manifest)
+            if android:
+                self.mumu_attach_step = 'create_script'
             self.script = self.session.create_script(source)
-            self.script.on('message', self._message)
+            self.script.on('message', self._session_callback(self._message))
+            self._scan_thread_guard()
+            if android:
+                self.mumu_attach_step = 'load_script'
             self.script.load()
-            if not self.ready.wait(20) or self.error:
-                raise RuntimeError(self.error or 'observer did not become ready')
-            self.status = ObserverStatus.READY
+            self._scan_thread_guard()
+            if android:
+                self.mumu_attach_step = 'wait_ready'
+            notified = self.ready.wait(20)
+            with self._request_lock:
+                if (not notified or self.error or self.status != ObserverStatus.ATTACHING
+                        or _android_session_closed(self)):
+                    raise RuntimeError(self.error or 'observer did not become ready')
+                self.status = ObserverStatus.READY
+                if android:
+                    self.mumu_attach_step = 'ready'
         except Exception as exc:
             self.error = str(exc)
             try:
@@ -196,7 +293,11 @@ class FridaEventObserver:
     def _request(self, operation, *, timeout=None, **arguments):
         script = self.script
         if self.status != ObserverStatus.READY or script is None:
+            if self.should_reconnect_android():
+                raise ObserverReadRetry('observer detached before request')
             raise RuntimeError(self.error or f'observer is {self.status.value}')
+        if _android_session_closed(self):
+            raise ObserverReadRetry('waiting for observer detach notification')
         # Frida's synchronous export wrapper has no response deadline. A
         # request ID lets a late answer expire without changing the cursor.
         with self._request_lock:
@@ -210,11 +311,18 @@ class FridaEventObserver:
                 script.post(dict(type='arkdps-event-request', id=pending.id,
                                  operation=operation, **arguments))
             except Exception as exc:
+                if self.should_reconnect_android() or (
+                        self.status == ObserverStatus.READY and _android_session_closed(self)):
+                    # The callback may lag the local transport state. An ACK
+                    # interrupted here is unknown, not a protocol rejection.
+                    raise ObserverReadRetry('observer detached during request') from exc
                 if self.status != ObserverStatus.READY or script.is_destroyed:
                     raise RuntimeError(self.error or str(exc)) from exc
                 raise ObserverReadRetry(f'observer {operation} request failed: {exc}') from exc
             received = pending.done.wait(self.request_timeout if timeout is None else timeout)
-            if self.status != ObserverStatus.READY or script.is_destroyed:
+            if _android_session_closed(self):
+                raise ObserverReadRetry('observer detached during request')
+            if self.status != ObserverStatus.READY or script is not self.script or script.is_destroyed:
                 raise RuntimeError(self.error or 'observer no longer available')
             if not received:
                 raise ObserverReadRetry(f'observer {operation} response timed out')
@@ -282,6 +390,14 @@ class FridaEventObserver:
         except Exception:
             return None
         return script, session, self._cursor_lifetime, identity
+
+    def owns_android_target(self, adb, serial):
+        """Check liveness without changing a queue cursor or sampling events."""
+        if (self.collector.adb_path != adb or self.collector.serial != serial
+                or self._accepted_ack_state() is None):
+            return False
+        self.collector._check_process_identity()
+        return self._accepted_ack_state() is not None
 
     def accepted_ack_receipt(self, sequence):
         """Issue one capability only for a committed-but-unconfirmed ACK.
@@ -361,6 +477,8 @@ class FridaEventObserver:
             mismatch='observer acknowledgement did not match the committed watermark')
 
     def _release(self):
+        self._reconnect_session = None
+        self.detach_reason = None
         self._verified_terminal_read = None
         self._accepted_ack_receipt = None
         # Both releases must be attempted. Keep failed handles available for a
@@ -373,14 +491,26 @@ class FridaEventObserver:
             if resource is None:
                 continue
             try:
-                _while_live(getattr(resource, method),
-                            lambda: getattr(resource, released))
+                # Frida can report session loss before invalidating its local
+                # script wrapper. There is no script RPC left on that session.
+                _while_live(getattr(resource, method), lambda: getattr(resource, released)
+                            or (name == 'script' and _android_session_closed(self)))
             except BaseException as exc:
                 errors[name] = str(exc)
                 if not isinstance(exc, Exception):
                     interrupted = exc
             else:
                 setattr(self, name, None)
+        guard = getattr(self, '_thread_guard', None)
+        if guard is not None:
+            try:
+                guard.release()
+            except BaseException as exc:
+                errors['thread_guard'] = str(exc)
+                if not isinstance(exc, Exception):
+                    interrupted = exc
+            else:
+                self._thread_guard = None
         self.cleanup_errors = errors
         if interrupted is not None:
             raise interrupted
@@ -388,11 +518,13 @@ class FridaEventObserver:
             raise RuntimeError('; '.join(f'{name}: {error}' for name, error in errors.items()))
 
     def stop(self):
+        was_ready = self.status == ObserverStatus.READY
+        self.status = ObserverStatus.STOPPED
         try:
-            if self.script is not None and self.status == ObserverStatus.READY:
-                _while_live(lambda: self.script.exports_sync.stop(), lambda: self.script.is_destroyed)
+            if self.script is not None and was_ready:
+                _while_live(lambda: self.script.exports_sync.stop(),
+                            lambda: self.script.is_destroyed or _android_session_closed(self))
         finally:
-            self.status = ObserverStatus.STOPPED
             self._release()
 
 

@@ -105,6 +105,8 @@ def test_frida_submits_the_same_total_flag_without_bypassing_game_version(monkey
             self.callback({'type': 'send', 'payload': {'ready': True}}, None)
 
     class Session:
+        is_detached = False
+
         def on(self, *args):
             pass
 

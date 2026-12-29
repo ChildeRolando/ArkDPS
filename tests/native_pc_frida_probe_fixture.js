@@ -9,6 +9,13 @@ const path = require('node:path');
 const LEGACY_ANDROID_FIXTURE_LAYOUT=Object.freeze({native:0x10,nativeOwner:0x28,logger:0xd8,
   loggerOwner:0x18,stats:0x30,level:0x158,state:0x220,levelId:0x18,characterData:0x538,enemyTile:0x360});
 function loadProbeSource(sourcePath,researchHp=false,ledgerOnly=false) {
+  // Historical callbacks must use the same writer as their HP patch table.
+  // Keep explicit temporary input files (including integrity tests) intact.
+  const archive = process.env.ARKDPS_PROBE_FIXTURE_ROOT;
+  if (archive && path.dirname(path.resolve(sourcePath)) === path.resolve(__dirname, '..') &&
+      ['event_probe_native_pc.js', 'event_probe_android2791.js'].includes(path.basename(sourcePath))) {
+    sourcePath = path.join(archive, path.basename(sourcePath));
+  }
   const adapter = fs.readFileSync(sourcePath, 'utf8').replace(/\r\n?/g, '\n');
   if (!adapter.startsWith('// ArkDPS event probe adapter v1;')) return adapter;
   let runtime = fs.readFileSync(path.join(path.dirname(sourcePath), 'event_probe_runtime.js'), 'utf8')

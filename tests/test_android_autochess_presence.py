@@ -1,6 +1,7 @@
 """Optional Android live-instance readings preserve the core mark and event prefix."""
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -8,16 +9,25 @@ import pytest
 
 from event_capture import CaptureRetry
 from event_observer import ObserverReadRetry
+from event_probe import assemble_probe_source
 from test_android_autochess_cross_frame_admission import CrossingAndroidBattle
 from test_multiplayer_native_context import member, player, stamp
 from test_multiplayer_native_skill_baseline import activation
 
 
 @pytest.fixture(scope='module')
-def source():
+def source(tmp_path_factory):
+    # Exercise the exact program selected by each host. The old fixture's
+    # shared runtime and experimental HP patches predate the two writers.
+    root = tmp_path_factory.mktemp('platform-inputs')
+    for platform in ('mumu', 'native_pc'):
+        program = assemble_probe_source(platform)
+        (root / program.adapter_file).write_bytes(program.source.encode('utf-8'))
     fixture = Path(__file__).with_name('event_probe_android_presence_fixture.js')
-    result = subprocess.run(['node', str(fixture)], check=True, capture_output=True,
+    result = subprocess.run(['node', str(fixture)], capture_output=True,
+                            env=dict(os.environ, ARKDPS_PROBE_FIXTURE_ROOT=str(root)),
                             encoding='utf-8', timeout=30)
+    assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
 
@@ -83,6 +93,7 @@ def test_android_presence_uses_closing_event_clock_and_no_additional_roster_read
         pytest.fail('Android event-only samples must not read the broad roster')
 
     battle.read_roster = unexpected_roster
+    battle.read_snapshot_pair = unexpected_roster
     battle.cross()
     observation = battle.poll()
     point = observation.sample['scoped_presence']

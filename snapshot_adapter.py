@@ -43,6 +43,21 @@ class FrameMismatch(AdapterError):
     """The independently guarded snapshots must be sampled again."""
 
 
+class PairMismatch(FrameMismatch):
+    """Only the failed predicates may leave the acquisition boundary."""
+
+    MESSAGES = {
+        'lifecycle_changed': '读取期间生命周期变化',
+        'counter_roster_frame': '累计与编队帧不一致',
+        'both': '读取期间生命周期变化且累计与编队帧不一致',
+        'guard_changed': '累计与编队共同读取期间逻辑帧变化',
+    }
+
+    def __init__(self, reason):
+        super().__init__(self.MESSAGES[reason])
+        self.reason = reason
+
+
 @dataclass
 class OwnerMap:
     owners: dict[str, str] = field(default_factory=dict)

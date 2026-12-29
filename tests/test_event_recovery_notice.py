@@ -1,4 +1,4 @@
-"""One-shot native recovery is explicit and never offers a destructive reconnect."""
+"""Desktop recovery follows the current observer's platform and lifetime."""
 import pytest
 
 from panel_model import EventAvailability, rate_notice
@@ -61,3 +61,39 @@ def test_desktop_live_projection_passes_explicit_recovery_and_drops_stale_marker
     view = state.snapshot()['panels'][0]
     assert view['rate_action'] == 'retry'
     assert 'Frida' in view['rate_hint']
+
+
+@pytest.mark.parametrize('phase', ['lobby', 'live', 'retained'])
+def test_mumu_wait_hides_previous_coverage_until_a_fresh_observation(tmp_path, phase):
+    state = DesktopState(tmp_path)
+    config = dict(state.layout.panels[0].to_dict(), rate_basis='engagement')
+    cmd(state, 'panel_update', config=config)
+    if phase != 'lobby':
+        state.accept('sample', dict(sample(), event_status='recording'))
+    if phase == 'retained':
+        state.accept('scanning', True)
+        state.accept('scanning', False)
+    state.accept('observer', ('waiting_observer', '另一个 ArkDPS 正在采集。'))
+    snapshot = state.snapshot()
+    assert snapshot['observer_status'] == 'waiting_observer'
+    assert snapshot['status'] == ('waiting' if phase == 'lobby' else 'frozen')
+    assert snapshot['event_status'] is None
+    assert snapshot['observer_wait_hint'] == '另一个 ArkDPS 正在采集。ArkDPS 会自动重试。'
+    assert snapshot['observer_wait_hint'] in snapshot['event_text']
+    assert '重启' not in snapshot['event_text'] and '总量' not in snapshot['event_text']
+    panel = snapshot['panels'][0]
+    assert not panel['rate_available'] and all(entry['rate'] is None for entry in panel['entries'])
+    assert panel['rate_action'] == panel['rate_action_label'] == ''
+    assert panel['rate_hint'] == snapshot['observer_wait_hint']
+    if phase != 'lobby':
+        assert panel['entries']
+    state.accept('observer', ('ready', None))
+    refreshed = state.snapshot()
+    assert refreshed['observer_status'] == 'ready'
+    assert refreshed['observer_wait_hint'] is None
+    assert '自动重试' not in refreshed['event_text'] + refreshed['panels'][0]['rate_hint']
+    assert not refreshed['panels'][0]['rate_available']
+    state.accept('sample', dict(sample(), event_status='recording'))
+    resumed = state.snapshot()
+    assert resumed['event_status'] == 'recording'
+    assert resumed['panels'][0]['rate_available']

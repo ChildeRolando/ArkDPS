@@ -555,7 +555,7 @@ def test_probe_recovers_targetless_damage_from_the_same_modifier_invocation():
     # Target-side HP evidence only describes our own outgoing damage. Enemy
     # attacks on operators are not stream events; emitting them closed the
     # whole authoritative stream before this guard existed.
-    hp_guard = js[js.index("if(!atomicHitEvidence&&(!enemyDamageReady||this.modifierScope?.settlementDomainEntry?.kind!=='potential')&&this.name==='Unit.OnTakeDamage'&&this.source&&own(this.source)"):]
+    hp_guard = js[js.index("if((!enemyDamageReady||this.modifierScope?.settlementDomainEntry?.kind!=='potential')&&this.name==='Unit.OnTakeDamage'&&this.source&&own(this.source)"):]
     assert hp_guard.index("record(this.source,'hp_damage'") < hp_guard.index('const hpAfter=targetHp(this.target)')
 
 

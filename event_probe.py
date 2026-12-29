@@ -1,4 +1,4 @@
-"""PC ledger assembly and event contracts shared with historical replay."""
+"""Platform-specific writer assembly and shared event contracts."""
 from enum import Enum
 from dataclasses import dataclass
 from copy import deepcopy
@@ -20,6 +20,14 @@ class ObserverStatus(str, Enum):
     FAILED = 'failed'
 
 
+class ObserverPending(RuntimeError):
+    """Endpoint ownership is still being verified. Keep the attempt retryable."""
+
+    def __init__(self, code, message='暂时无法核实事件服务的归属。'):
+        super().__init__(message)
+        self.code = code
+
+
 @dataclass(frozen=True)
 class AssembledProbeSource:
     """Host-owned source bytes and provenance, before transport."""
@@ -37,27 +45,37 @@ class AssembledProbeSource:
     store_file: str
     store_sha256: str
     store_source_sha256: str
+    assembly_version: int
 
     def audit(self):
-        return dict(assembly_version=5, adapter_file=self.adapter_file,
-                    runtime_file=self.runtime_file, adapter_sha256=self.adapter_sha256,
-                    runtime_sha256=self.runtime_sha256,
-                    adapter_source_sha256=self.adapter_source_sha256,
-                    runtime_source_sha256=self.runtime_source_sha256,
-                    assembled_sha256=self.assembled_sha256, context_file=self.context_file,
-                    context_sha256=self.context_sha256,
-                    context_source_sha256=self.context_source_sha256,
-                    store_file=self.store_file, store_sha256=self.store_sha256,
-                    store_source_sha256=self.store_source_sha256,
-                    settlement_writer='ledger')
+        result = dict(assembly_version=self.assembly_version, adapter_file=self.adapter_file,
+                      runtime_file=self.runtime_file, adapter_sha256=self.adapter_sha256,
+                      runtime_sha256=self.runtime_sha256,
+                      adapter_source_sha256=self.adapter_source_sha256,
+                      runtime_source_sha256=self.runtime_source_sha256,
+                      assembled_sha256=self.assembled_sha256, context_file=self.context_file,
+                      context_sha256=self.context_sha256,
+                      context_source_sha256=self.context_source_sha256,
+                      store_file=self.store_file, store_sha256=self.store_sha256,
+                      store_source_sha256=self.store_source_sha256)
+        if self.assembly_version == 5:
+            result['settlement_writer'] = 'ledger'
+        return result
 
 
 def assemble_probe_source(platform, *, directory=None, read_file=None):
-    """Join the four PC ledger modules from a single immutable source snapshot."""
-    if platform != 'native_pc':
-        raise ValueError('this ledger candidate supports native PC only')
+    """Pick the writer by platform before reading any module. Never try a second writer."""
     directory = Path(__file__).resolve().parent if directory is None else Path(directory)
-    adapter_name, runtime_name = 'event_probe_native_pc.js', 'event_probe_runtime.js'
+    if platform == 'native_pc':
+        version, adapter_name = 5, 'event_probe_native_pc.js'
+        store_name, runtime_name = 'event_probe_store.js', 'event_probe_runtime.js'
+    elif platform == 'mumu':
+        if not (directory / 'mumu').is_dir():
+            raise ValueError('missing isolated MuMu writer')
+        version, adapter_name = 3, 'event_probe_android2791.js'
+        store_name, runtime_name = 'mumu/event_probe_store.js', 'mumu/event_probe_runtime.js'
+    else:
+        raise ValueError('unsupported event probe source platform')
     adapter_path, runtime_path = directory / adapter_name, directory / runtime_name
     def read(path):
         raw = path.read_bytes() if read_file is None else read_file(path)
@@ -74,7 +92,6 @@ def assemble_probe_source(platform, *, directory=None, read_file=None):
     context_name = 'event_probe_autochess.js'
     context_bytes = read(directory / context_name)
     context = normalize(context_bytes)
-    store_name = 'event_probe_store.js'
     store_bytes = read(directory / store_name)
     store = normalize(store_bytes)
     source = '\n'.join((store, context, adapter, runtime))
@@ -83,7 +100,7 @@ def assemble_probe_source(platform, *, directory=None, read_file=None):
                                 sha256(adapter_bytes).hexdigest(), sha256(runtime_bytes).hexdigest(),
                                 digest(adapter), digest(runtime), digest(source),
                                 context_name, sha256(context_bytes).hexdigest(), digest(context),
-                                store_name, sha256(store_bytes).hexdigest(), digest(store))
+                                store_name, sha256(store_bytes).hexdigest(), digest(store), version)
 
 
 def native_pc_event_source(source, source_build):

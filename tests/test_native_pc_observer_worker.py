@@ -58,8 +58,9 @@ def run_worker(tmp_path, monkeypatch, *, factory=None, enabled=True, platform='n
             self.phase = 'ready'
             return {'status': 'ready'}
 
-    def startup(game_root, runtime_dir, *, startup_trace):
+    def startup(game_root, runtime_dir, *, startup_trace, collector_root):
         assert callable(startup_trace)
+        assert collector_root == tmp_path
         calls.append(('pc_startup_created', game_root, runtime_dir))
         return Startup()
 
@@ -67,7 +68,7 @@ def run_worker(tmp_path, monkeypatch, *, factory=None, enabled=True, platform='n
     # to an installed transport in either the legacy or ledger-only package.
     from native_pc import event_source
     if factory is None:
-        monkeypatch.setattr(event_source, '_native_pc_frida_runtime', startup)
+        monkeypatch.setattr(event_source, '_native_pc_hook_runtime', startup)
     else:
         def unexpected_start(*_args, **_kwargs):
             pytest.fail('injected provider must not start a second observer')
@@ -140,7 +141,8 @@ def run_worker(tmp_path, monkeypatch, *, factory=None, enabled=True, platform='n
     monkeypatch.setattr(desktop_bridge, 'resolve_configured', resolve)
     monkeypatch.setattr(desktop_bridge, 'ensure_frida_endpoint', endpoint)
     monkeypatch.setattr(desktop_bridge, 'keep_frida_endpoint', endpoint)
-    worker.request(ConnectionConfig(platform=platform, native_game_root='recorded-game-root'), enabled)
+    worker.request(ConnectionConfig(platform=platform, native_game_root='recorded-game-root',
+                                    native_pc_event_backend='native'), enabled)
     timed_out = threading.Event()
     def expire():
         timed_out.set()
@@ -187,7 +189,7 @@ def test_configured_pc_provider_ready_before_baseline_is_not_snapshot_only(tmp_p
     assert '缺少接敌速率' not in snapshot['panels'][0]['rate_reason']
 
 
-def test_default_pc_frida_starts_bootstrap_before_collector_and_preserves_transport(tmp_path, monkeypatch):
+def test_pc_ledger_starts_bootstrap_before_collector_and_preserves_transport(tmp_path, monkeypatch):
     state, calls, events = run_worker(tmp_path, monkeypatch)
     created = next(call for call in calls if call[0] == 'session')
     assert created[1:5] == (True, None, None, None) and callable(created[5])
@@ -222,9 +224,10 @@ def test_pc_startup_survives_same_source_retries_and_stops_on_mumu(tmp_path, mon
             pass
 
     startup = Startup()
-    monkeypatch.setattr(event_source, '_native_pc_frida_runtime', lambda *_args, **_kwargs: startup)
+    monkeypatch.setattr(event_source, '_native_pc_hook_runtime', lambda *_args, **_kwargs: startup)
     worker = CollectionWorker(DesktopState(tmp_path))
-    config = ConnectionConfig(platform='native_pc', native_game_root='recorded-game-root')
+    config = ConnectionConfig(platform='native_pc', native_game_root='recorded-game-root',
+                              native_pc_event_backend='native')
     first = worker._pc_provider(config, True)
     assert worker._pc_provider(config, True) == first
     assert calls == ['start']
@@ -251,9 +254,10 @@ def test_failed_pc_startup_cleanup_retains_owner_and_historical_failure(tmp_path
                 raise RuntimeError('owned loader call is pending')
 
     startup = Startup()
-    monkeypatch.setattr(event_source, '_native_pc_frida_runtime', lambda *_args, **_kwargs: startup)
+    monkeypatch.setattr(event_source, '_native_pc_hook_runtime', lambda *_args, **_kwargs: startup)
     worker = CollectionWorker(DesktopState(tmp_path))
-    worker._pc_provider(ConnectionConfig(platform='native_pc', native_game_root='game'), True)
+    worker._pc_provider(ConnectionConfig(platform='native_pc', native_game_root='game',
+                                         native_pc_event_backend='native'), True)
     with pytest.raises(RuntimeError, match='owned loader call is pending'):
         worker._pc_provider(ConnectionConfig(platform='mumu'), True)
     assert worker.pc_runtime is startup

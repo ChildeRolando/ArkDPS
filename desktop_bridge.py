@@ -32,30 +32,30 @@ from battle_lifecycle import (BattleRuntime, MappingRetry, NATIVE_PC_AUTOCHESS_S
                               autochess_scene)
 from battle_share import (AUTOCHESS_SNAPSHOT_NOTE, json_bytes, record_display, record_statistics,
                          write_export)
-from collection_session import (CollectionSession, DEFAULT_FRIDA_REMOTE, WAITING_GAME_INIT,
+from collection_failures import can_contain_feature_failure
+from collection_session import (CollectionSession, DEFAULT_FRIDA_REMOTE, WAITING_GAME_INIT, WAITING_OBSERVER,
                                 HISTORY_NOTICE_FAILED)
 from collector import BattleChanged, NativeClockBusy, ProcessChanged, SampleUnavailable, SnapshotGap, ROOT
 from connection import (PC_EVENT_BACKENDS, ConnectionConfig, ConnectionConfigStore, ConnectionDiagnostics,
                         DetectionStatus, detect_instances, native_event_feed_path, resolve_configured,
                         event_queue_memory_mib, event_queue_memory_argument)
-from desktop_audit import (DesktopCaptureJournal, NATIVE_HOOK_STARTUP_EVENTS,
+from desktop_audit import (CAPTURE_STALE_REPORT_PERIOD, DesktopCaptureJournal, NATIVE_HOOK_STARTUP_EVENTS,
                             NATIVE_HOOK_STARTUP_OVERFLOW, sanitize_native_hook_startup, sanitize_native_window)
 from event_capture import CaptureRetry
-from event_probe import ObserverReadRetry, ObserverStatus
-from event_probe import (BarrierBusy, CallbackBusyMark, NATIVE_PC_CONTRACT,
-                         atomic_hp_settlement_capability, barrier_failure_context)
-from frida_provision import BUNDLED_SERVER_ARCHIVE, ensure_frida_endpoint, keep_frida_endpoint
+from event_probe import (BarrierBusy, CallbackBusyMark, NATIVE_PC_CONTRACT, ObserverReadRetry, ObserverStatus,
+                         atomic_hp_settlement_capability, barrier_failure_context, probe_cursor_lifetime)
+from frida_provision import ensure_frida_endpoint, keep_frida_endpoint
 from layout_store import LayoutStore, GuiGeometry, HudPlacement, HudStyle
 from log_context import LogContext
 from metrics import observation_age, TimingWindow, timing_batch
 from native_pc.event_source import PcEventSource, PcEventSourceCleanupError
 from panel_model import (Category, EventAvailability, PanelConfig, Ranking, RateBasis, detail_rates,
                          live_damage_rates, observed_live_damage_rate, observed_live_damage_total,
-                         panel_statistics, player_resource_gap, render_panel,
+                         observer_wait_hint, panel_statistics, player_resource_gap, render_panel,
                          rows_from_statistics, settled_boss_damage_rates, team_status, format_compact)
 import stage_names
 from game_assets import current as game_assets, display_enemies, display_statistics
-from snapshot_adapter import FrameMismatch
+from snapshot_adapter import FrameMismatch, PairMismatch
 
 PROTOCOL_VERSION = 1
 MAX_MESSAGE = 32 * 1024 * 1024
@@ -72,7 +72,6 @@ BRIDGE_JOURNAL_EXIT_SECONDS = 3.
 COLLECTION_PERIOD = .2
 COLLECTION_MIN_REST = .05
 CAPTURE_STALE_SECONDS = 2.
-CAPTURE_STALE_REPORT_PERIOD = 30.
 NATIVE_BUSY_ATTEMPTS = 3
 NATIVE_BUSY_BUDGET = .04
 NATIVE_BUSY_REST = .005
@@ -100,6 +99,8 @@ def _write_diagnostic_event(category, event):
 
 
 def event_label(status, error=None):
+    if status == WAITING_OBSERVER:
+        return '等待恢复详细统计 · ' + observer_wait_hint(error)
     labels = {'recording': '事件观察中 · 护盾仅含观察区间',
               'ready': '观察者已就绪 · 等待战斗样本', 'attaching': '正在挂载事件观察',
               WAITING_GAME_INIT: '等待游戏初始化',
@@ -1466,6 +1467,12 @@ class DesktopState:
             self.event_status, self.event_error = value
         elif kind == 'observer':
             self.observer_status, self.observer_error = value
+            if self.observer_status == WAITING_OBSERVER:
+                # A retry can begin inside read(), without a new scan. Keep the
+                # last battle visible but never claim its stream is still live.
+                self._waiting_for_connection_sample = True
+                self.event_status = self.event_error = None
+                self.analysis_interrupted = True
         elif kind == 'native_pc_bootstrap':
             self.native_pc_bootstrap = value
         elif kind == 'sampling_rejection':
@@ -2078,7 +2085,7 @@ class DesktopState:
                                        recovery=sample.get('event_recovery') if not self._waiting_for_connection_sample else None)
         event_status, event_error = self.event_status, self.event_error
         if event_status is None or self.observer_status in (
-                WAITING_GAME_INIT, 'disabled', 'failed', 'incompatible', 'stopped', 'snapshot_only'):
+                WAITING_GAME_INIT, WAITING_OBSERVER, 'disabled', 'failed', 'incompatible', 'stopped', 'snapshot_only'):
             event_status, event_error = self.observer_status, self.observer_error
         return dict(protocol=PROTOCOL_VERSION, layout=self.layout.to_dict(),
                     native_hook_candidate=self.native_hook_profile,
@@ -2092,6 +2099,8 @@ class DesktopState:
                     connection_text=self.connection_text, diagnostic=self.diagnostic,
                     game_fps=self.game_fps_snapshot(),
                     observer_status=self.observer_status, event_status=self.event_status,
+                    observer_wait_hint=(observer_wait_hint(self.observer_error)
+                                        if self.observer_status == WAITING_OBSERVER else None),
                     native_pc_bootstrap=self.native_pc_bootstrap,
                     sampling_rejection=self.sampling_rejection,
                     event_text=event_label(event_status, event_error),
@@ -2272,6 +2281,15 @@ class DesktopState:
         return None
 
 
+def _capture_retry_cause(error):
+    # A busy wrapper can conceal a deeper read or transport failure.
+    for _ in range(16):
+        if error.__cause__ is None:
+            return error
+        error = error.__cause__
+    return None
+
+
 def _capture_retry_code(error, observation_kind, observation_reason):
     if observation_kind == 'scope_unavailable' and observation_reason == NATIVE_PC_AUTOCHESS_SCOPE_UNVERIFIED:
         return 'autochess_scope_unverified'
@@ -2279,13 +2297,7 @@ def _capture_retry_code(error, observation_kind, observation_reason):
         return 'mapping_unavailable'
     code = ('lifecycle_transition' if observation_kind in ('waiting', 'preparing', 'terminal', 'end', 'gap')
             else 'capture_retry')
-    # A busy wrapper can conceal a deeper read or transport failure.
-    for _ in range(16):
-        if error.__cause__ is None:
-            break
-        error = error.__cause__
-    else:
-        return code
+    error = _capture_retry_cause(error)
     if isinstance(error, CallbackBusyMark):
         return 'callback_busy'
     if isinstance(error, NativeClockBusy):
@@ -2317,8 +2329,10 @@ class _CaptureHealth:
         self.gap_since = self.last_notice = self.reason = None
         self.retries = 0
         self.native_window = {}
+        self.pair_mismatches = {}
 
-    def observe(self, *, now, started, generation, active, captured=None, code=None, native_window=None):
+    def observe(self, *, now, started, generation, active, captured=None, code=None, native_window=None,
+                pair_mismatch=None):
         if not active:
             self.reset()
             return
@@ -2328,6 +2342,8 @@ class _CaptureHealth:
         if code is not None and self.captured is not None:
             self.reason = code
             self.retries += 1
+            if code == 'read_failed' and type(pair_mismatch) is str and pair_mismatch in PairMismatch.MESSAGES:
+                self.pair_mismatches[pair_mismatch] = self.pair_mismatches.get(pair_mismatch, 0) + 1
             if native_window is not None:
                 for key, value in native_window.items():
                     self.native_window[key] = self.native_window.get(key, 0) + value
@@ -2363,10 +2379,21 @@ class _CaptureHealth:
             values['gap_ms'] = round((now - self.gap_since) * 1000)
         if self.native_window:
             values['native_window'] = self.native_window.copy()
+        if self.pair_mismatches:
+            values['pair_mismatches'] = self.pair_mismatches.copy()
         try:
             self.emit(values)
         except Exception:
             pass  # Health diagnostics cannot invalidate a sample or change retry behavior.
+
+
+def _android_recovering(session):
+    # A Frida detach callback can precede the read which transfers ownership
+    # to the session's recovery path. In either phase the game may still be live.
+    if getattr(session, 'android_recovering', False) is True:
+        return True
+    pending = getattr(getattr(session, 'observer', None), 'should_reconnect_android', None)
+    return callable(pending) and pending() is True
 
 
 class CollectionWorker:
@@ -2414,7 +2441,7 @@ class CollectionWorker:
         self._event_pause_revision = 0
         self._requested_events_paused = False
         self._applied_event_pause_revision = -1
-        self._event_control_session = None
+        self._event_control_owner = None
         self._event_control_source_revision = None
 
     def request_event_pause(self, paused):
@@ -2448,33 +2475,51 @@ class CollectionWorker:
             self._event_capture_control = updated
             self.events.put(('event_capture_control', dict(updated)))
 
-    def _advance_event_pause(self, source_revision=None):
+    def _advance_event_pause(self, source_revision=None, *, publish_only=False):
         """The collection thread alone changes the producer and statistics owner."""
         session = self.session
         if source_revision is None:
             source_revision = self._request_revision
-        if session is not self._event_control_session:
-            self._event_control_session = session
-            self._event_control_source_revision = source_revision
-            self._applied_event_pause_revision = -1
+        observer = getattr(session, 'observer', None)
+        owner = (session, observer, probe_cursor_lifetime(observer))
+        changed = (self._event_control_owner is None or any(
+            current is not old for current, old in zip(owner, self._event_control_owner)))
         with self._request_lock:
+            self._event_control_source_revision = source_revision
             revision, requested = self._event_pause_revision, self._requested_events_paused
-        supported = session is not None and getattr(session, 'event_pause_supported', False)
+        supported = not _android_recovering(session) and getattr(session, 'event_pause_supported', False)
         def actual_paused():
             actual = getattr(getattr(session, 'observer', None), 'capture_paused', None)
             return actual if type(actual) is bool else bool(getattr(session, 'events_paused', False))
         paused = actual_paused()
         if not supported:
+            self._event_control_owner = None
+            self._applied_event_pause_revision = -1
             self._publish_event_control(supported=False, requested_paused=requested, paused=paused,
                 state='unavailable', revision=revision, source_revision=source_revision,
                 error=None, reason='当前事件观察者尚未就绪或不支持暂停')
             return False
+        if changed:
+            self._event_control_owner = owner
+            self._applied_event_pause_revision = -1
         if self._applied_event_pause_revision == revision:
             return False
-        if revision == 0 and not requested and not paused:
+        # The new producer may already have restored a confirmed pause. Do
+        # not issue it again, and never inherit the old producer's receipt.
+        if ((revision == 0 and not requested and not paused)
+                or (changed and requested == paused == getattr(session, 'events_paused', False))):
             self._applied_event_pause_revision = revision
-            self._publish_event_control(supported=True, requested_paused=False, paused=False,
-                state='running', revision=revision, source_revision=source_revision, error=None, reason=None)
+            self._publish_event_control(supported=True, requested_paused=requested, paused=paused,
+                state='paused' if paused else 'running', revision=revision, source_revision=source_revision,
+                error=None, reason=None)
+            return False
+        if publish_only:
+            # Do not cross another segment boundary while publishing a read.
+            # The next collection turn applies any outstanding user request.
+            if changed:
+                self._publish_event_control(supported=True, requested_paused=requested, paused=paused,
+                    state='pausing' if requested else 'resuming', revision=revision,
+                    source_revision=source_revision, error=None, reason='等待采集线程确认')
             return False
         try:
             session.set_events_paused(requested, revision)
@@ -2599,15 +2644,34 @@ class CollectionWorker:
         """A same-source rescan retries reads; it does not re-admit old events."""
         from native_pc.native_hook_source import NativeHookEventProbe
         session = self.session
-        if (source_options is None or type(config) is not ConnectionConfig
-                or enabled is not True or config.platform != 'native_pc'
-                or config.native_pc_event_backend != 'native' or config.native_pc_event_feed
+        if (source_options is None or type(config) is not ConnectionConfig or enabled is not True
                 or self.native_pc_observer_factory is not None or self.arkframework_root is not None
                 or source_options != (config.to_dict(), enabled, self.endpoint,
                                       self.native_pc_observer_factory, self.arkframework_root)
                 or session is None or getattr(session, 'closed', True)):
             return False
         observer = getattr(session, 'observer', None)
+        if config.platform == 'mumu':
+            # Rescanning a healthy live source must not detach and reload the
+            # observer in the same process. Resolve the selection again: auto
+            # detection can legitimately pick a different Android instance.
+            from event_observer import FridaEventObserver
+            if (type(observer) is not FridaEventObserver
+                    or observer.collector is not getattr(session, 'collector', None)
+                    or observer.status != ObserverStatus.READY):
+                return False
+            try:
+                target = resolve_configured(config)
+                return observer.owns_android_target(target.adb_path, target.serial)
+            except ProcessChanged:
+                return False  # A new process needs its own connection and observer.
+            except Exception as exc:
+                if not can_contain_feature_failure(exc):
+                    raise
+                return False
+        if (config.platform != 'native_pc' or config.native_pc_event_backend != 'native'
+                or config.native_pc_event_feed):
+            return False
         return (isinstance(observer, NativeHookEventProbe)
                 and observer.collector is getattr(session, 'collector', None)
                 and observer.status == ObserverStatus.READY
@@ -2629,6 +2693,7 @@ class CollectionWorker:
             self.retired_errors.append(error)
             self.events.put(('warning', error))
         self.session = None
+        self._event_control_owner = None
         self.cleanup_error = ''
         self._publish_event_control(supported=False, paused=False, state='unavailable', error=None,
             reason='等待事件观察者就绪', revision=self._event_pause_revision, source_revision=self._request_revision)
@@ -2733,6 +2798,7 @@ class CollectionWorker:
 
             runtime = BattleRuntime()
             capture_dir = self.directory / 'captures'
+            incidents = None
             context = LogContext(self.directory)
             saved_connection_path = self.directory / 'connection.json'
             observed_config, observed_signature, observed_environment = None, None, None
@@ -2743,6 +2809,7 @@ class CollectionWorker:
                                                 else (current_config, current_enabled))
                 result = context.header(source, debug_mode=debug_mode)
                 data = result['data']
+                data['connection_outcomes'] = True
                 data['settings'].update(platform=latest_config.platform,
                     auto_detect=latest_config.auto_detect, event_observation=latest_events,
                     adb_configured=bool(latest_config.adb_path), manual_target_configured=bool(latest_config.serial),
@@ -2797,6 +2864,15 @@ class CollectionWorker:
                 def audit(kind, value):
                     nonlocal sampling_observation, last_lifecycle, pending_performance_dropped, per_hit_written
                     nonlocal contact_generation, retry_timing
+                    if current_config is not None and current_config.platform == 'mumu':
+                        if kind == 'connection_attempt':
+                            incidents.reset(current_enabled)
+                        elif kind in ('observer_starting', 'observer_waiting', 'observer_ready',
+                                      'observer_error', 'observer_snapshot_fallback'):
+                            incidents.observe(kind, self.session, value)
+                            if (kind == 'observer_error' and incidents.attach and not self.stop.is_set()
+                                    and not _android_recovering(self.session)):
+                                incidents.lost(self.session, last_lifecycle, connecting=True, detached=True)
                     if (kind == 'native_hook_request_timing' and retry_timing is not None
                             and value.get('op') == 'mark' and value.get('sampling') == 'fresh'):
                         # The next opening already carries its own counter. Include the
@@ -2905,6 +2981,17 @@ class CollectionWorker:
                         dropped_attempts = 0
 
                 capture_health = _CaptureHealth(enqueue_capture_health)
+
+                def publish_connection(config):
+                    diag = self.session.collector.diagnostics
+                    diag_dict = diag.as_dict()
+                    observe_environment(diag_dict, config)
+                    self.events.put(('diagnostic', diag_dict))
+                    text = (diag.message or '已连接PC · 累计快照'
+                            if config.platform == 'native_pc' else
+                            f'已连接 {diag.selected_serial} · 游戏 {diag.version_actual}')
+                    self.events.put(('connection', text))
+
                 self._bootstrap_audit = audit
                 regeneration = None
                 try:
@@ -2912,6 +2999,8 @@ class CollectionWorker:
                     retry_allowed = True
                     current_target = None
                     current_revision = None
+                    pending_attempt = None
+                    first_sample_pending = False
                     source_options = None
                     explicit_retry_pending = False
                     session_bootstrap_generation = None
@@ -2919,16 +3008,18 @@ class CollectionWorker:
                     last_observer_state = None
                     endpoint_bound = False
                     retries = 0
+                    retry_generation = None
                     last_retry_audit = float('-inf')
                     last_live_frame = prior_clock_point = None
                     ordinary_progress = deque(maxlen=32)
+                    feed, sessions = runtime.feed, runtime.sessions
                     last_sampling_rejection = None
                     last_autochess_scene = object()
                     clock_burst = None
                     opening_retry = None
-                    bundled_observer = self.endpoint == DEFAULT_FRIDA_REMOTE and BUNDLED_SERVER_ARCHIVE.is_file()
                     initial_config, initial_events = self.effective
-                    audit('worker_started', {'platform': initial_config.platform, 'event_observation': initial_events})
+                    audit('worker_started', {'platform': initial_config.platform, 'event_observation': initial_events,
+                                             'connection_outcomes': True})
 
                     def recovered_read_error(runtime, feed, sessions, revision, kind, sequence):
                         nonlocal preserved_read_error
@@ -2977,6 +3068,65 @@ class CollectionWorker:
                             sampling_rejection=rejection if rejection_changed else None,
                             sample=sample, error=error)))
 
+                    def publish_observer_state():
+                        nonlocal last_observer_state
+                        pc = current_config.platform == 'native_pc'
+                        if not current_enabled:
+                            state = ('snapshot_only' if pc else 'disabled', None)
+                        elif pc:
+                            state = (self.session.event_status, self.session.event_error)
+                            observer = self.session.observer
+                            provider_status = getattr(observer, 'status', ObserverStatus.READY)
+                            if provider_status in (
+                                    ObserverStatus.FAILED, ObserverStatus.INCOMPATIBLE, ObserverStatus.STOPPED):
+                                error = (self.session.event_error
+                                         if observer is not None and getattr(
+                                             self.session, '_snapshot_fallback_observer', None) is observer
+                                         else getattr(observer, 'error', None) or self.session.event_error)
+                                state = (provider_status, error)
+                        else:
+                            observer = self.session.observer
+                            status = getattr(self.session, 'event_status', None)
+                            if _android_recovering(self.session):
+                                detail = self.session.event_error if status == WAITING_OBSERVER else None
+                                state = (WAITING_OBSERVER, detail or '正在恢复本局的逐次记录。')
+                            elif status in (WAITING_GAME_INIT, WAITING_OBSERVER):
+                                state = (status, self.session.event_error)
+                            elif observer is not None:
+                                state = (observer.status, observer.error)
+                            else:
+                                state = ('failed', self.session.event_error)
+                        if state != last_observer_state:
+                            if (not pc and state[0] != WAITING_OBSERVER
+                                    and getattr(getattr(self.session, 'observer', None), 'target_detached', False)):
+                                incidents.lost(self.session, runtime.sessions.state, detached=True)
+                            last_observer_state = state
+                            self.events.put(('observer', state))
+                        return state
+
+                    def refresh_capture_scope():
+                        nonlocal runtime, feed, sessions, retries, retry_generation, last_live_frame, prior_clock_point
+                        runtime = self.session.runtime
+                        if feed is runtime.feed and sessions is runtime.sessions:
+                            return
+                        # Segment generations can start at the same number as
+                        # their predecessors. No retry or timestamp crosses feeds.
+                        feed, sessions = runtime.feed, runtime.sessions
+                        capture_health.reset()
+                        retries, retry_generation = 0, None
+                        last_live_frame = prior_clock_point = None
+
+                    def after_android_read():
+                        # Both successful and retried reads may have installed
+                        # a new producer and a new feed in this same session.
+                        refresh_capture_scope()
+                        state = publish_observer_state()
+                        if (state[0] == WAITING_OBSERVER or observer_state[0] == WAITING_OBSERVER
+                                or self.session.observer is not read_observer
+                                or probe_cursor_lifetime(self.session.observer) is not read_cursor):
+                            self._advance_event_pause(current_revision, publish_only=True)
+                        return state
+
                     def bind_observer_endpoint(target):
                         nonlocal endpoint_bound
                         ok, detail = ensure_frida_endpoint(target.adb_path, target.serial, remote=self.endpoint)
@@ -2990,6 +3140,8 @@ class CollectionWorker:
                     retry_plan = wait_trace = misses = None
                     while not self.stop.is_set():
                         prior_misses, misses = misses, None
+                        if incidents is not None and incidents.jobs:
+                            incidents.drain(journal.write)
                         held, opening_retry = opening_retry, None
                         scheduled, retry_plan, retry_timing = retry_plan, None, None
                         previous_wait, wait_trace, rejected_attempt = wait_trace, None, None
@@ -3001,6 +3153,7 @@ class CollectionWorker:
                         except queue.Empty:
                             config = None
                         if (config is not None and revision != current_revision
+                                and (config.platform != 'mumu' or usable)
                                 and self._can_retry_owned_input(config, enabled, source_options)):
                             # Accept the user's request revision without destroying
                             # its healthy one-shot transport or pending prefix.
@@ -3010,7 +3163,12 @@ class CollectionWorker:
                             clock_burst = None
                             self.events.put(('connection_source', {
                                 'revision': revision, 'platform': config.platform}))
-                            self.events.put(('connection', '正在重试采集'))
+                            if config.platform == 'mumu':
+                                # The new request cleared the desktop's old diagnostics.
+                                # Republish the verified source without counting a new attempt.
+                                publish_connection(config)
+                            else:
+                                self.events.put(('connection', '正在重试采集'))
                             self.events.put(('scanning', False))
                             self._publish_event_control(source_revision=revision)
                             config = None
@@ -3018,12 +3176,13 @@ class CollectionWorker:
                             changed = revision != current_revision
                             current_revision = revision
                             current_config, current_enabled = config, enabled
+                            if config.platform == 'mumu' and incidents is None:
+                                from mumu_diagnostics import IncidentMonitor
+                                incidents = IncidentMonitor(capture_dir)
                             if changed:
                                 explicit_retry_pending = True
                                 last_lifecycle = None
                                 last_transient_transition.clear()
-                                audit('connection_attempt', {'revision': revision, 'platform': config.platform,
-                                                             'event_observation': enabled})
                             current_target = None
                             usable = False
                             retry_allowed = True
@@ -3045,6 +3204,12 @@ class CollectionWorker:
                             self.events.put(('sampling_rejection', None))
                             self.events.put(('scanning', True))
                             if self.release():
+                                # Polling a pending PC bootstrap continues the same attempt.
+                                # A completed attempt may retry under the same request revision.
+                                if pending_attempt != revision:
+                                    pending_attempt = revision
+                                    audit('connection_attempt', {'revision': revision, 'platform': config.platform,
+                                                                 'event_observation': enabled, 'connection_outcomes': True})
                                 try:
                                     session_kwargs = {'autochess_enabled': self.autochess_enabled,
                                                       'debug_mode': lambda: self.debug_mode,
@@ -3077,9 +3242,9 @@ class CollectionWorker:
                                         target = resolve_configured(config)
                                         current_target = target
                                         self.events.put(('diagnostic', target.diagnostics.as_dict()))
-                                        if enabled and not bundled_observer:
-                                            bind_observer_endpoint(target)
-                                        if enabled and bundled_observer:
+                                        if enabled:
+                                            # Even a development endpoint can rebind an existing
+                                            # ADB route. Prepare it only after acquiring ownership.
                                             session_kwargs['prepare_observer'] = (
                                                 lambda target=target: bind_observer_endpoint(target))
                                         adb, serial = target.adb_path, target.serial
@@ -3093,24 +3258,24 @@ class CollectionWorker:
                                                       self.native_pc_observer_factory, self.arkframework_root)
                                     if self.stop.is_set():
                                         continue
-                                    diag = self.session.collector.diagnostics
-                                    diag_dict = diag.as_dict()
-                                    observe_environment(diag_dict, config)
-                                    self.events.put(('diagnostic', diag_dict))
-                                    text = (diag.message or '已连接PC · 累计快照'
-                                            if config.platform == 'native_pc' else
-                                            f'已连接 {diag.selected_serial} · 游戏 {diag.version_actual}')
-                                    self.events.put(('connection', text))
+                                    publish_connection(config)
                                     usable = True
+                                    pending_attempt = None
+                                    first_sample_pending = True
+                                    audit('capture_connected', {})
                                 except Exception as exc:
+                                    pending_attempt = None
                                     diag = getattr(exc, 'diagnostics', None)
                                     if diag is None and self.session is not None:
                                         diag = getattr(self.session.collector, 'diagnostics', None)
                                     diag_dict = diag.as_dict() if diag is not None else {}
-                                    audit('connection_failed', {'revision': revision, 'platform': config.platform,
-                                          'code': diag_dict.get('code'), 'error_type': type(exc).__name__,
-                                          'win32_error': (diag_dict.get('details') or {}).get('win32_error',
-                                                                                             getattr(exc, 'winerror', None))})
+                                    if not (self.stop.is_set() and isinstance(exc, InterruptedError)):
+                                        audit('connection_failed', {'revision': revision, 'platform': config.platform,
+                                              'code': diag_dict.get('code'), 'error_type': type(exc).__name__,
+                                              'win32_error': (diag_dict.get('details') or {}).get(
+                                                  'win32_error', getattr(exc, 'winerror', None))})
+                                        if config.platform == 'mumu':
+                                            incidents.lost(self.session, last_lifecycle, exc, connecting=True)
                                     if diag:
                                         observe_environment(diag_dict, config)
                                         self.events.put(('diagnostic', diag_dict))
@@ -3140,33 +3305,11 @@ class CollectionWorker:
                                 self.stop.wait(COLLECTION_PERIOD)
                                 continue
                             # Attachment can be confirmed in the lobby, before any battle sample.
-                            observer_state = (('snapshot_only', None) if current_config.platform == 'native_pc'
-                                              else ('disabled', None))
-                            if current_config.platform == 'native_pc' and current_enabled:
-                                observer_state = (self.session.event_status, self.session.event_error)
-                                observer = self.session.observer
-                                provider_status = getattr(observer, 'status', ObserverStatus.READY)
-                                if provider_status in (
-                                        ObserverStatus.FAILED, ObserverStatus.INCOMPATIBLE, ObserverStatus.STOPPED):
-                                    error = (self.session.event_error
-                                             if observer is not None and getattr(
-                                                 self.session, '_snapshot_fallback_observer', None) is observer
-                                             else getattr(observer, 'error', None) or self.session.event_error)
-                                    observer_state = (provider_status,
-                                                      error)
-                            if current_enabled and current_config.platform == 'mumu':
-                                observer = self.session.observer
-                                if getattr(self.session, 'event_status', None) == WAITING_GAME_INIT:
-                                    observer_state = (WAITING_GAME_INIT, self.session.event_error)
-                                elif observer is not None:
-                                    observer_state = (observer.status, observer.error)
-                                else:
-                                    observer_state = ('failed', self.session.event_error)
-                            if observer_state != last_observer_state:
-                                last_observer_state = observer_state
-                                self.events.put(('observer', observer_state))
-                            runtime = self.session.runtime
-                            feed, sessions = runtime.feed, runtime.sessions
+                            refresh_capture_scope()
+                            observer_state = publish_observer_state()
+                            read_observer = getattr(self.session, 'observer', None)
+                            read_cursor = probe_cursor_lifetime(read_observer)
+                            waiting_before_read = observer_state[0] == WAITING_OBSERVER
                             consume_sequence = sessions.sequence
                             native_clock_owner = (self.pc_runtime
                                 if current_config.native_pc_event_backend == 'native' else None)
@@ -3209,6 +3352,7 @@ class CollectionWorker:
                                 clock_burst = None
                             started = time.monotonic()
                             sampling_observation = None
+                            acquisition_state = sessions.state
                             anchor = (getattr(sessions, 'latest_sample', None)
                                       if clock_retry and native_clock_owner is not None else None)
                             clock_point = _ordinary_clock_point(anchor)
@@ -3234,6 +3378,9 @@ class CollectionWorker:
                                     remember_attempt('sample' if sample else 'no_sample', time.perf_counter())
                                 if clock_point or ordinary_progress:
                                     _record_ordinary_progress(ordinary_progress, clock_point, _ordinary_clock_point(sample))
+                                if current_config.platform == 'mumu' and current_enabled:
+                                    # A successful retry can supply its first sample immediately.
+                                    observer_state = after_android_read()
                                 prior_clock_point = clock_point if sample else None
                                 observed_feed, observed_sequence, observed_kind, _ = (
                                     sampling_observation or (None, None, None, None))
@@ -3248,6 +3395,9 @@ class CollectionWorker:
                                     error=recovered_read_error(runtime, feed, sessions, current_revision,
                                         observed_kind, observed_sequence) if current_preparation else None)
                                 if sample:
+                                    if first_sample_pending:
+                                        first_sample_pending = False
+                                        audit('first_sample', {})
                                     preserved_read_error = None
                                     if sample.get('state') == 2 and sample.get('frame') is not None:
                                         frame = (sample.get('battle_id'), sample['frame'])
@@ -3261,12 +3411,16 @@ class CollectionWorker:
                                         last_live_frame = frame
                                 capture_health.observe(now=finished, started=started,
                                     generation=sessions.generation,
-                                    active=current_revision == self._request_revision and sessions.state == 'playing',
+                                    active=(current_revision == self._request_revision and sessions.state == 'playing'
+                                            and observer_state[0] != WAITING_OBSERVER),
                                     captured=sample.get('captured_monotonic') if sample else None)
                             except CaptureRetry as exc:
                                 finished = time.monotonic()
                                 if trace_attempt:
                                     finished_perf = time.perf_counter()
+                                if current_config.platform == 'mumu' and current_enabled:
+                                    # A wait can also start or end without a battle sample.
+                                    observer_state = after_android_read()
                                 lifecycle = runtime.sessions.state
                                 rejection = _PRESENTATION_UNCHANGED
                                 # A failed read may already have consumed a native
@@ -3346,7 +3500,10 @@ class CollectionWorker:
                                 publish_collection_presentation(runtime, 'retry', rejection=rejection, error=recovered)
                                 code = _capture_retry_code(exc, observed_kind if current_observation else None,
                                                            observed_reason if current_observation else None)
-                                active = (current_revision == self._request_revision and (lifecycle == 'playing' or
+                                cause = _capture_retry_cause(exc) if code == 'read_failed' else None
+                                mismatch = cause.reason if isinstance(cause, PairMismatch) else None
+                                active = (current_revision == self._request_revision and observer_state[0] != WAITING_OBSERVER
+                                          and (lifecycle == 'playing' or
                                           code in ('mapping_unavailable', 'autochess_scope_unverified')))
                                 # An independent bracket can also be rejected
                                 # when the opening failed. Preserve both facts.
@@ -3356,17 +3513,36 @@ class CollectionWorker:
                                     rejected_attempt = remember_attempt(
                                         code, finished_perf, failure=exc.__cause__, window=window)
                                 capture_health.observe(now=finished, started=started,
-                                    generation=sessions.generation, active=active, code=code, native_window=window)
-                                if lifecycle == 'playing' or isinstance(exc, MappingRetry):
+                                    generation=sessions.generation, active=active, code=code,
+                                    native_window=window, pair_mismatch=mismatch)
+                                # A blocked first acquisition has no accepted clock for stale
+                                # reporting. Record only typed failures, never an ordinary
+                                # lifecycle wait or initialization, under the same throttle.
+                                first_read_failure = (lifecycle != 'playing'
+                                    and current_revision == self._request_revision
+                                    and observer_state[0] not in (WAITING_GAME_INIT, WAITING_OBSERVER)
+                                    and sessions.latest_sample is None
+                                    and (sampling_observation is None or current_observation and observed_kind == 'gap')
+                                    and code in ('observer_retry', 'callback_busy', 'native_clock_busy',
+                                                 'event_barrier_busy', 'read_failed'))
+                                if (observer_state[0] != WAITING_OBSERVER
+                                        and (lifecycle == 'playing' or isinstance(exc, MappingRetry) or first_read_failure)):
+                                    # Keep the log throttle, never carry unreported
+                                    # failures into another battle's count.
+                                    if retry_generation != sessions.generation:
+                                        retries = 0
+                                        retry_generation = sessions.generation
                                     retries += 1
                                     now = time.monotonic()
                                     if now - last_retry_audit >= 5:
-                                        reason = str(exc).partition('\n')[0].strip()
+                                        reason = code if first_read_failure else str(exc).partition('\n')[0].strip()
                                         if reason.startswith('observer ') and ' request failed:' in reason:
                                             reason = reason.partition(':')[0]
                                         audit('capture_retry', {
                                             'error_type': type(exc).__name__,
                                             'code': code, 'window_failure': barrier_failure_context(exc),
+                                            **({'before_first_sample': True} if first_read_failure else {}),
+                                            **({'pair_mismatch': mismatch} if mismatch else {}),
                                             'native_window': window,
                                             **({'retry_target_ms': round((retry_at - read_perf) * 1000, 2)}
                                                if retry_at is not None else {}),
@@ -3376,6 +3552,9 @@ class CollectionWorker:
                                         retries = 0
                                         last_retry_audit = now
                             except BattleChanged as exc:
+                                if current_config.platform == 'mumu' and (
+                                        isinstance(exc, ProcessChanged) or not _android_recovering(self.session)):
+                                    incidents.lost(self.session, acquisition_state, exc)
                                 preserved_read_error = None
                                 capture_health.reset()
                                 publish_collection_presentation(runtime, 'error', error=str(exc),
@@ -3386,6 +3565,8 @@ class CollectionWorker:
                                 self._retry_connection(current_revision)
                             except Exception as exc:
                                 capture_health.reset()
+                                if current_config.platform == 'mumu' and not _android_recovering(self.session):
+                                    incidents.lost(self.session, acquisition_state, exc)
                                 preserve = getattr(self.session, 'preserve_host_stream_gap', None)
                                 try:
                                     preserve_source = callable(preserve) and preserve(exc) is True
@@ -3432,7 +3613,11 @@ class CollectionWorker:
                                     capture_dir / f'{journal.run}.arkframework')
                             regeneration.poll_reporting(time.monotonic(), audit)
                         if (usable and current_enabled and current_target is not None
-                                and (not bundled_observer or self.session.event_status != WAITING_GAME_INIT)
+                                and observer_state[0] not in (WAITING_GAME_INIT, WAITING_OBSERVER)
+                                and not waiting_before_read and read_observer is not None
+                                and self.session.observer is read_observer
+                                and probe_cursor_lifetime(read_observer) is read_cursor
+                                and not _android_recovering(self.session)
                                 and time.monotonic() - self.last_endpoint_check >= 5):
                             started = time.monotonic()
                             observer = self.session.observer
@@ -3488,6 +3673,8 @@ class CollectionWorker:
                     # A transient cleanup failure gets one retry before the sink closes.
                     journal.close_deadline = self._journal_deadline
                     flush_capture_health()
+                    if incidents is not None:
+                        incidents.drain(journal.write, closing=True)
                     if not self.release():
                         self.release()
                     if not self._close_pc_runtime():

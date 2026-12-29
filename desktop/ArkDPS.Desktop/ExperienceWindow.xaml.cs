@@ -41,8 +41,8 @@ internal partial class ExperienceWindow : Window
             if (groups.Contains(group)) DataList.Items.Add(new DataItem(title, text));
         }
         DataList.Items.Add(new DataItem("基本信息", "随机标识、报告编号、启动日期、版本、是否首次使用和报告状态"));
-        Item("connection", "连接体验", "平台、游戏版本、连接方式、耗时范围、连接和采集结果");
-        Item("quality", "统计质量", "战绩保存、统计暂停、记录缺失、护盾未知和归属冲突的次数");
+        Item("connection", "连接体验", "平台、游戏版本、连接方式、首连结果与耗时范围、连接尝试及采集结果");
+        Item("quality", "统计质量", "是否收到统计、战绩保存、统计暂停、记录缺失、护盾未知和归属冲突次数");
         Item("performance", "流畅度", "帧率分布、中断与恢复次数、CPU 核心数和内存容量范围");
         Item("updates", "软件更新", "更新检查、下载和启动结果，是否切换为完整包下载");
         Item("features", "显示偏好", "皮肤、数值单位、侧栏、悬浮窗和卫戍协议设置");

@@ -13,6 +13,7 @@ from time import perf_counter_ns
 from uuid import uuid4
 
 from log_context import LogContext
+from snapshot_adapter import PairMismatch
 from collection_failures import can_contain_feature_failure
 from event_probe import native_queue_reset_receipt, sanitize_stream_gap_failure
 from metrics import (sanitize_native_async_capture, sanitize_native_queue_failure, sanitize_native_pipe_failure,
@@ -245,10 +246,12 @@ KEY_EVENTS = {
     'performance_timing': None,
     'native_performance_timing': None,
     'native_capture_pressure': None,
-    'worker_started': ('platform', 'event_observation'),
+    'worker_started': ('platform', 'event_observation', 'connection_outcomes'),
     'worker_stopped': ('pending_history_count', 'cleanup_ok'),
-    'connection_attempt': ('revision', 'platform', 'event_observation'),
+    'connection_attempt': ('revision', 'platform', 'event_observation', 'connection_outcomes'),
     'connection_failed': ('revision', 'platform', 'code', 'error_type', 'win32_error'),
+    'capture_connected': (),
+    'first_sample': (),
     'connected': ('pid',),
     'environment': None,  # LogContext owns and allowlists these fields.
     'native_pc_bootstrap': ('status', 'code', 'ready_generation'),
@@ -257,8 +260,13 @@ KEY_EVENTS = {
     'observer_waiting_game_init': ('pid',),
     'observer_game_init_ready': ('pid', 'source'),
     'observer_attach_blocked': ('code', 'pid'),
-    'observer_ready': (),
-    'observer_error': ('error_type', 'code'),
+    'observer_starting': ('agent',),
+    'observer_waiting': ('code',),
+    'observer_ready': ('iteration', 'mumu_attach_step'),
+    'observer_disconnected': ('iteration', 'generation', 'code'),
+    'observer_recovered': ('iteration', 'frame', 'sequence'),
+    'observer_recovery_failed': ('iteration', 'code'),
+    'observer_error': ('error_type', 'code', 'mumu_attach_step'),
     'observer_cleanup_error': ('error_type', 'code'),
     'observer_retry': ('generation', 'previous_status', 'status'),
     'observer_recovery_deferred': ('generation', 'observer_status', 'code', 'can_restart_in_process'),
@@ -277,8 +285,9 @@ KEY_EVENTS = {
                                    'publication_failure'),
     'lifecycle_state': ('previous', 'state'),
     'capture_health': None,  # Sanitized before the journal mode is applied.
+    'mumu_incident': None,
     'event_gap': ('error_type', 'code'),
-    'capture_retry': ('error_type', 'code', 'window_failure', 'native_window'),
+    'capture_retry': ('error_type', 'code', 'before_first_sample', 'pair_mismatch', 'window_failure', 'native_window'),
     'capture_error': ('error_type', 'code', 'cursor_failure', 'window_failure', 'stream_gap_failure'),
     'history_error': ('code',),
     'history_notice_error': ('code',),
@@ -294,6 +303,7 @@ KEY_EVENTS[NATIVE_HOOK_STARTUP_OVERFLOW] = ('utc', 'event', 'provider', 'dropped
 REPEATED_KEY_EVENTS = frozenset(('connection_failed', 'frida_keepalive', 'native_pc_bootstrap',
                                 'capture_retry', 'capture_error', 'history_error', 'observer_error'))
 CAPTURE_ERROR_REPEAT_SECONDS = 10.
+CAPTURE_STALE_REPORT_PERIOD = 30.
 _CAPTURE_HEALTH_PHASES = frozenset(('stale', 'still_stale', 'recovered'))
 _CAPTURE_HEALTH_CODES = frozenset((
     'sample_gap', 'publication_delay', 'callback_busy', 'native_clock_busy', 'event_barrier_busy',
@@ -359,6 +369,12 @@ def _capture_health_fields(data):
         value = data.get(name)
         if type(value) is int and value >= 0:
             result[name] = min(value, 2**31 - 1)
+    counts = data.get('pair_mismatches')
+    if type(counts) is dict:
+        known = {key: counts[key] for key in PairMismatch.MESSAGES if key in counts}
+        if (known and all(type(n) is int and n > 0 for n in known.values())
+                and sum(known.values()) <= result.get('retry_count', 0)):
+            result['pair_mismatches'] = known
     window = sanitize_native_window(data.get('native_window'))
     if window is not None and window['attempts'] <= result.get('retry_count', 0):
         result['native_window'] = window
@@ -492,6 +508,8 @@ def _event_fields(data, fields):
         if name not in data:
             continue
         value = data[name]
+        if name == 'connection_outcomes' and value is not True:
+            continue
         if name == 'queue_reset':
             if native_queue_reset_receipt(value):
                 result[name] = dict(value)
@@ -664,6 +682,37 @@ class _JournalQueue:
         if self._thread.is_alive():
             raise _JournalCloseTimeout('采集日志关闭超时')
         return 0
+
+
+def _capture_failure_identity(data):
+    """Compare only sanitized fault facts, never the advancing observation clock."""
+    def without_progress(point):
+        # These are producer watermarks. Keep the accepted cursor, scope,
+        # generation and guard state, including on nested window guards.
+        return {k: without_progress(v) if isinstance(v, dict) else v for k, v in point.items()
+                if k not in ('frame', 'native_frame', 'native_fixed_time', 'game_time',
+                             'sequence', 'epoch', 'start', 'end')}
+
+    key = data.copy()
+    if 'window_failure' in data:
+        key['window_failure'] = without_progress(data['window_failure'])
+    if 'stream_gap_failure' in data:
+        gap = key['stream_gap_failure'] = data['stream_gap_failure'].copy()
+        if 'handoff' in gap:
+            handoff = gap['handoff']
+            gap['handoff'] = dict(handoff, points={
+                name: without_progress(point) if name.startswith('successor_') else point
+                for name, point in handoff['points'].items()})
+        if 'partial_prefix' in gap:
+            # The same rejected record can recur via different validation
+            # branches after the old owner closes, with a growing unread tail.
+            partial = gap['partial_prefix'].copy()
+            partial.pop('through')
+            partial.pop('record_count')
+            partial['points'] = {k: partial['points'][k] for k in ('record', 'previous')}
+            gap['partial_prefix'] = partial
+            gap['frames'] = [(f['module'], f['function']) for f in gap['frames']]
+    return key
 
 
 class DesktopCaptureJournal:
@@ -882,6 +931,15 @@ class DesktopCaptureJournal:
                     return
                 if kind == 'performance_timing' and self._output is not None:
                     data['journal_io'] = self._output.snapshot()
+            elif kind == 'mumu_incident':
+                from mumu_diagnostics import clean_details
+                safe = clean_details(data.get('details'))
+                if not safe:
+                    return
+                stamp = datetime.fromisoformat(data['utc'])
+                if stamp.tzinfo is None:
+                    return
+                data = dict(utc=stamp.astimezone(timezone.utc).isoformat(), details=safe)
             elif kind == 'capture_health':
                 data = _capture_health_fields(data)
                 if data is None:
@@ -913,6 +971,14 @@ class DesktopCaptureJournal:
                     data.pop('queue_reset')
             if kind in ('capture_retry', 'capture_error') and isinstance(data, dict):
                 data = dict(data)
+                if kind != 'capture_retry' or data.get('before_first_sample') is not True:
+                    data.pop('before_first_sample', None)
+                mismatch = data.pop('pair_mismatch', None)
+                if (kind == 'capture_retry' and data.get('code') == 'read_failed'
+                        and type(mismatch) is str and mismatch in PairMismatch.MESSAGES):
+                    data['pair_mismatch'] = mismatch
+                    if 'reason' in data:
+                        data['reason'] = PairMismatch.MESSAGES[mismatch]
                 native = sanitize_native_window(data.pop('native_window', None))
                 if kind == 'capture_retry' and native is not None:
                     data['native_window'] = native
@@ -943,22 +1009,34 @@ class DesktopCaptureJournal:
                         dict(data) if fields is None else _event_fields(data, fields))
                 if kind == 'stopped':
                     data['cleanup_ok'] = cleanup_ok
-                if kind == 'connected':
+                if kind == 'connected' or (kind == 'connection_attempt' and data.get('connection_outcomes')):
                     self._last_key_events.pop('connection_failed', None)
+                if kind in ('connected', 'event_capture_segment', 'observer_ready'):
+                    self._last_key_events.pop('capture_error', None)
+                    self._last_key_events.pop('capture_retry', None)
                 if kind == 'history_saved':
                     self._last_key_events.pop('history_error', None)
-                if kind == 'capture_error':
+                if kind in ('capture_error', 'capture_retry'):
                     now = time.monotonic()
+                    # Once sampling has started, capture_health supplies periodic
+                    # evidence. A blocked first sample has no accepted clock yet.
+                    if kind == 'capture_error':
+                        period = CAPTURE_ERROR_REPEAT_SECONDS
+                    elif data.get('before_first_sample'):
+                        period = CAPTURE_STALE_REPORT_PERIOD
+                    else:
+                        period = None
+                    identity = _capture_failure_identity(data) if period else data.copy()
                     previous = self._last_key_events.get(kind)
-                    if (previous is not None and previous[0] == data
-                            and now - previous[1] < CAPTURE_ERROR_REPEAT_SECONDS):
+                    if (previous is not None and previous[0] == identity
+                            and (period is None or now - previous[1] < period)):
                         return
-                    self._last_key_events[kind] = (data.copy(), now)
+                    self._last_key_events[kind] = (identity, now)
                 elif kind in REPEATED_KEY_EVENTS:
                     if self._last_key_events.get(kind) == data:
                         return
                     self._last_key_events[kind] = data.copy()
-                if (not native_startup and kind != 'capture_health'
+                if (not native_startup and kind not in ('capture_health', 'mumu_incident')
                         and not (kind == 'native_source_diagnostics' and 'utc' in data)):
                     data['utc'] = datetime.now(timezone.utc).isoformat()
             if self.size >= self.segment_bytes:

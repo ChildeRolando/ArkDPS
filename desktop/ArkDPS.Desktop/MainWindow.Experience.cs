@@ -113,8 +113,10 @@ public partial class MainWindow
                 MainGameFpsStatus.Text, store.Today, App.InstalledVersion ?? default);
             var click = DateTimeOffset.UtcNow;
             string root = App.StateDirectory, run = DesktopLog.RunId;
-            var dialog = new FeedbackWindow(store, deployment, observation, DebugModeSetting.IsChecked == true ?
-                null : stop => FeedbackDiagnostics.Read(root, run, click, stop)) { Owner = this };
+            bool debug = DebugModeSetting.IsChecked == true;
+            var dialog = new FeedbackWindow(store, deployment, observation,
+                stop => FeedbackDiagnostics.ReadPreview(root, run, click, stop, observation.Platform, debug))
+                { Owner = this };
             dialog.ShowDialog();
             var next = store.Read();
             if (next.NeedsDelivery(store.Today) && !store.LocalOnly)

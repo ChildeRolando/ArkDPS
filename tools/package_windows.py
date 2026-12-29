@@ -216,10 +216,11 @@ EXCLUDED_EVENT_MODULES = (
 def assert_no_frida_payload(names):
     """Source provisioning helpers are not a client, Gadget or server payload."""
     forbidden = ('python/lib/site-packages/frida', 'python/lib/site-packages/_frida',
-                 'collector/vendor/frida/', 'collector/frida-server/')
+                 'collector/vendor/frida/', 'collector/frida-server/', 'collector/mumu/')
     excluded = {'collector/native_pc/' + item for item in EXCLUDED_EVENT_MODULES}
     excluded.update(('collector/event_observer.py', 'collector/event_probe_legacy.js',
-                     'collector/event_probe_android2791.js'))
+                     'collector/event_probe_android2791.js', 'collector/mumu_thread_guard.py',
+                     'collector/mumu_observer.py', 'collector/mumu_diagnostics.py'))
     bad = sorted(name for name in names if name.lower().startswith(forbidden) or name.lower() in excluded)
     if bad:
         raise RuntimeError('Unexpected writer or Frida payload in PC ledger package: ' + ', '.join(bad))

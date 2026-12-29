@@ -54,6 +54,46 @@ def test_missing_raw_event_fails_reconciliation(tmp_path):
         module.verify(tmp_path)
 
 
+@pytest.mark.parametrize('fault', [None, 'hit', 'zero_hit', 'unknown', 'missing', 'false_zero',
+                                   'partial', 'nominal', 'shield', 'healing'])
+def test_empty_settlement_after_reconnect_requires_proof_and_no_damage_events(tmp_path, fault):
+    records, path = evidence(tmp_path)
+    first, last = records[0]['data'], records[2]['data']
+    first['native_rows'] = last['native_rows'] = [dict(id='token_cathy', damage=120, healing=0)]
+    row = last['statistics']['rows']['char_cathy']
+    row.update(observed_damage=None, damage=120, healing=0, counter_snapshot_complete=True,
+               event_coverage_complete=True, settled_damage=dict(complete=True, observed_hits=0,
+                   unverified_hits=0, nominal_hits=0, observed_damage=None,
+                   observed_damage_complete=False, observed_damage_window=None))
+    if fault in ('hit', 'zero_hit'):
+        amount = 30 if fault == 'hit' else 0
+        records[1]['data']['events'].append(dict(sequence=3, frame=2, game_time=1,
+            source='token_cathy', kind='damage', amount=amount, target='enemy', damage_type=1))
+        last['event_watermark']['sequence'] = 3
+        last['native_rows'] = [dict(id='token_cathy', damage=120 + amount, healing=0)]
+        row['damage'] += amount
+    elif fault == 'missing':
+        del row['settled_damage']
+    elif fault == 'unknown':
+        row['settled_damage']['unverified_hits'] = 1
+    elif fault == 'false_zero':
+        row['settled_damage']['observed_hits'] = False
+    elif fault == 'partial':
+        row['event_coverage_complete'] = False
+    elif fault == 'nominal':
+        row['settled_damage']['nominal_hits'] = 1
+    elif fault == 'shield':
+        row['shield_absorbed'] = None
+    elif fault == 'healing':
+        row['observed_healing'] = None
+    path.write_text('\n'.join(map(json.dumps, records)), encoding='utf-8')
+    if fault:
+        with pytest.raises(ValueError, match='amount mismatch'):
+            module.verify(tmp_path)
+    else:
+        assert module.verify(tmp_path)['complete']
+
+
 @pytest.mark.parametrize('fault', ['cut_before_tail', 'same_count_stale_tail', 'missing_count',
                                    'wrong_count', 'missing_last_sample', 'metadata_only', 'boolean_clock'])
 def test_maa_capture_cannot_report_a_shortened_or_unknown_window_as_complete(tmp_path, fault):
@@ -687,6 +727,32 @@ def f32_model_window():
     events = [dict(sequence=index, frame=index, game_time=index, kind='damage', source='char_a', amount=value,
                    target='enemy_a', damage_type=1) for index, value in enumerate((.1, .2), 1)]
     return events, publications
+
+
+@pytest.mark.parametrize('corrupt', [False, True])
+def test_mumu_reconnect_replays_each_native_addition_from_large_nonzero_baseline(tmp_path, corrupt):
+    events, publications = f32_model_window()
+    # In binary32, adding .1 then .2 here advances 3 and 6 steps of 1/32.
+    for pub, total, nominal in zip(publications, [500000, 500000.09375, 500000.28125], [0, .1, .3]):
+        pub['native_rows'][0].update(physical=total, damage=total)
+        row = dict(sources=['char_a'], observed_damage=nominal, observed_healing=0, shield_absorbed=0,
+                   damage=total, healing=0, counter_snapshot_complete=True)
+        pub.update(session='battle', rows=[], event_status='recording', statistics=dict(rows={'char_a': row}))
+    if corrupt:
+        publications[1]['native_rows'][0].update(physical=500000.125, damage=500000.125)
+    records = [dict(kind='published', data=pub) for pub in publications]
+    records.insert(1, dict(kind='drain', data={'events': events}))
+    summary = dict(head='candidate', error=None, log_header=dict(environment=dict(platform='mumu')))
+    (tmp_path / 'capture.jsonl').write_text('\n'.join(map(json.dumps, records)))
+    (tmp_path / 'summary.json').write_text(json.dumps(summary))
+    if corrupt:
+        with pytest.raises(ValueError, match='Android f32 exact counter mismatch'):
+            module.verify(tmp_path)
+    else:
+        result = module.verify(tmp_path)
+        assert result['native_counter_arithmetic'] == 'android_binary32_ordered_exact'
+        assert result['android_f32_counter_evidence']['exact_typed_checks'] == 15
+        assert not result['pc_f32_counters_verified']
 
 
 def test_pc_f32_model_checks_every_typed_endpoint_exactly_without_tolerance_fallback():

@@ -8,7 +8,7 @@ from collections import deque
 from copy import deepcopy
 
 from boss_catalog import capture_rank_catalog
-from collector import SampleUnavailable, BattleChanged, UnsupportedVersion
+from collector import BattleChanged, SampleUnavailable, UnsupportedVersion, read_counter_roster
 from event_probe import ObserverReadRetry
 from event_probe import (NativePcBinding, NativePcProbeContract, _ROUND_START_BINDING, _ROUND_START_PREFIX_LIMIT,
                          atomic_hp_declared, atomic_hp_settlement_capability,
@@ -17,7 +17,7 @@ from event_probe import (NativePcBinding, NativePcProbeContract, _ROUND_START_BI
                          bind_native_autochess_pair, contract_for, event_processing_payload)
 from roster import RosterUnavailable
 from event_stream import StreamGap, BarrierBusy, baseline_barrier
-from snapshot_adapter import BattleStatisticsAdapter, MappingUnavailable
+from snapshot_adapter import BattleStatisticsAdapter, FrameMismatch, MappingUnavailable
 
 
 def apply_event_quality(statistics, payload, enemy_damage_quality, *, baseline_frame, initial_drain):
@@ -491,12 +491,11 @@ class LiveEventCapture:
     def snapshot(self):
         """Continue native counters after event loss, preserving frozen coverage."""
         try:
-            sample = self.collector.read()
-            roster = self.collector.read_roster()
+            sample, roster = read_counter_roster(self.collector)
         except (BattleChanged, UnsupportedVersion):
             self.close()
             raise
-        except (SampleUnavailable, RosterUnavailable) as exc:
+        except (SampleUnavailable, RosterUnavailable, FrameMismatch) as exc:
             raise CaptureRetry(str(exc)) from exc
         self.audit('sample', {'sample': sample, 'roster': roster})
         if roster.frame != sample.get('frame'):
@@ -513,14 +512,13 @@ class LiveEventCapture:
             return self.snapshot()
         try:
             before = self._mark()
-            sample = self.collector.read()
-            roster = self.collector.read_roster()
+            sample, roster = read_counter_roster(self.collector)
             after = self._mark(before)
             self.audit('sample', {'before': before, 'sample': sample, 'roster': roster, 'after': after})
         except (StreamGap, BattleChanged, UnsupportedVersion):
             self.close()
             raise
-        except (SampleUnavailable, RosterUnavailable) as exc:
+        except (SampleUnavailable, RosterUnavailable, FrameMismatch) as exc:
             self.audit('retry', {'reason': str(exc)})
             raise CaptureRetry(str(exc)) from exc
         except CaptureRetry:
