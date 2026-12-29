@@ -81,6 +81,7 @@ class FridaEventObserver:
         self._reconnect_session = None
         self.detach_reason = None
         self.mumu_attach_step = None
+        self._thread_guard = None
         self._accepted_ack_receipt = None
         self._verified_terminal_read = None
         reset_probe_cursor(self)
@@ -113,6 +114,38 @@ class FridaEventObserver:
                 'Frida 服务无法加载 ARM64 事件探针（process is not using emulation）。'
                 '请重启设备端 Frida 服务后重连观察者。'
             ) from exc
+
+    def _start_thread_guard(self, frida):
+        """Keep Android 15's thread-name watcher from seeing Frida's own threads.
+
+        Best effort: leave ``_thread_guard`` as None whenever the device cannot
+        be queried or the watcher does not exist (Android 12 and tests).
+        """
+        self._thread_guard = None
+        collector = self.collector
+        core = getattr(collector, 'core', None)
+        mc = getattr(core, 'mc', None)
+        pid = getattr(mc, 'pid', None)
+        if not callable(getattr(mc, 'shell', None)) or type(pid) is not int or pid <= 0:
+            return
+        try:
+            import mumu_thread_guard
+            if (mumu_thread_guard.android_major(mc) or 0) < mumu_thread_guard.MIN_ANDROID_MAJOR:
+                return
+            scanner = mumu_thread_guard.find_scan_thread(mc, pid)
+            if scanner is not None:
+                mumu_thread_guard.wait_for_scan_pass(mc, pid, scanner)
+            guard = mumu_thread_guard.ThreadNameGuard(frida, self.remote, pid)
+            guard.attach()
+            self._thread_guard = guard
+            guard.scan()
+        except Exception:
+            self._thread_guard = None
+
+    def _scan_thread_guard(self):
+        guard = getattr(self, '_thread_guard', None)
+        if guard is not None:
+            guard.scan()
 
     def _probe_source(self):
         from collector import android_event_layout
@@ -213,8 +246,10 @@ class FridaEventObserver:
             # point of process death. Detach notifications can arrive late.
             android = self.contract is MUMU_CONTRACT
             if android:
+                self._start_thread_guard(frida)
                 self.mumu_attach_step = 'session'
             self.session = self._attach_session(frida)
+            self._scan_thread_guard()
             self.session.on('detached', self._session_callback(self._detached))
             if android:
                 self.mumu_attach_step = 'prepare_script'
@@ -240,9 +275,11 @@ class FridaEventObserver:
                 self.mumu_attach_step = 'create_script'
             self.script = self.session.create_script(source)
             self.script.on('message', self._session_callback(self._message))
+            self._scan_thread_guard()
             if android:
                 self.mumu_attach_step = 'load_script'
             self.script.load()
+            self._scan_thread_guard()
             if android:
                 self.mumu_attach_step = 'wait_ready'
             notified = self.ready.wait(20)
@@ -472,6 +509,16 @@ class FridaEventObserver:
                     interrupted = exc
             else:
                 setattr(self, name, None)
+        guard = getattr(self, '_thread_guard', None)
+        if guard is not None:
+            try:
+                guard.release()
+            except BaseException as exc:
+                errors['thread_guard'] = str(exc)
+                if not isinstance(exc, Exception):
+                    interrupted = exc
+            else:
+                self._thread_guard = None
         self.cleanup_errors = errors
         if interrupted is not None:
             raise interrupted
