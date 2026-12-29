@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 from frida_provision import DEFAULT_SERVER
+from collector import BattleChanged, SampleUnavailable, UnsupportedVersion
 
 
 class ObserverPending(RuntimeError):
@@ -126,16 +127,24 @@ class ObserverLease(ExitStack):
         except OSError as exc:
             raise ObserverPending('observer_busy', '另一个采集器正在使用事件观察器。') from exc
 
+    def _identity(self):
+        try:
+            self.collector._check_process_identity()
+        except (BattleChanged, UnsupportedVersion):
+            raise
+        except SampleUnavailable as exc:
+            raise ObserverPending('inspection_failed', '暂时无法核实游戏进程。') from exc
+
     def _inspect(self):
         mc = self.collector.core.mc
-        self.collector._check_process_identity()
+        self._identity()
         try:
             agent = mapped_agent(mc)
             return _service(mc, self.remote, agent) if agent else None
         except (OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
             raise ObserverPending('inspection_failed') from exc
         finally:
-            self.collector._check_process_identity()
+            self._identity()
 
     def check(self):
         self.owner = self._inspect()

@@ -1,7 +1,7 @@
 """MuMu service ownership and observer lifetimes, without an Android device."""
 import pytest
 
-from collector import Collector, ProcessChanged
+from collector import Collector, ProcessChanged, SampleUnavailable
 from collection_session import WAITING_OBSERVER
 from event_capture import CaptureRetry
 from mumu_observer import exclusive_observer
@@ -137,6 +137,50 @@ def test_server_generation_change_before_ready_retires_started_observer():
         assert current.event_status == WAITING_OBSERVER and 'observer_ready' not in calls
         assert calls.count('attach') == calls.count('detach') == 1
         assert current.observer is None
+    finally:
+        current.close()
+
+
+@pytest.mark.parametrize('failure_at', [1, 2, 3, 4])
+def test_transient_identity_read_retries_even_after_attach(failure_at):
+    current, collector, calls = guarded()
+    def check():
+        calls.append('identity')
+        if calls.count('identity') == failure_at:
+            raise SampleUnavailable('identity transport interrupted')
+    collector._check_process_identity = check
+    try:
+        current.connect()
+        assert current.event_status == WAITING_OBSERVER and current.observer is None
+        assert calls.count('attach') == calls.count('detach') == int(failure_at > 2)
+        current._next_boot_check = 0
+        assert current.read()['event_status'] == 'recording'
+    finally:
+        current.close()
+
+
+def test_failed_release_after_ownership_change_keeps_retrying_without_second_consumer():
+    current, collector, calls = guarded()
+    def audit(kind, data):
+        if kind == 'observer_starting' and 'attach' not in calls:
+            collector.core.mc.server = SERVER.replace('1234', '1235')
+            def stop():
+                calls.append('release_attempt')
+                if calls.count('release_attempt') <= 2:
+                    raise RuntimeError('detach pending')
+            current.observer.stop = stop
+    current.audit = audit
+    try:
+        current.connect()
+        collector.core.mc.server = SERVER
+        current._next_boot_check = 0
+        with pytest.raises(CaptureRetry):
+            current.read()
+        assert current.event_status == WAITING_OBSERVER
+        assert calls.count('release_attempt') == 2 and calls.count('attach') == 1
+        current._next_boot_check = 0
+        assert current.read()['event_status'] == 'recording'
+        assert calls.count('release_attempt') == 3 and calls.count('attach') == 2
     finally:
         current.close()
 

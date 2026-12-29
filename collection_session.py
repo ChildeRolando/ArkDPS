@@ -163,7 +163,7 @@ class CollectionSession:
             return
         self.event_status, self.event_error = WAITING_GAME_INIT, None
         self._next_boot_check = float('-inf')
-        if not self._finish_when_game_ready():
+        if not self._finish_when_game_ready() and self.event_status == WAITING_GAME_INIT:
             self._audit_diagnostic('observer_waiting_game_init', {'pid': collector_process(self.collector).pid})
 
     @staticmethod
@@ -302,11 +302,20 @@ class CollectionSession:
         if callable(configure_performance):
             configure_performance(self.audit, enabled=self.performance_diagnostics)
 
+    def _wait_for_observer(self, reason):
+        self.event_status, self.event_error = WAITING_OBSERVER, str(reason)
+        self._next_boot_check = time.monotonic() + 5
+        self._audit_diagnostic('observer_waiting', {'code': reason.code})
+        return False
+
     def _attach_observer(self):
         # A failed stop can leave live hooks or a native session behind. The
         # session keeps their ownership across snapshot fallback and must not
         # construct another observer until every retired owner is released.
         if not self._retire_observer():
+            if self._observer_lease is not None:
+                return self._wait_for_observer(ObserverPending(
+                    'observer_busy', '正在等待旧事件观察器释放。'))
             self.event_status = 'failed'
             self.event_error = '旧事件观察者尚未释放，请重试清理后重新连接'
             self._audit_diagnostic('observer_attach_blocked', {
@@ -347,10 +356,7 @@ class CollectionSession:
             return True
         except ObserverPending as exc:
             self._retire_observer()
-            self.event_status, self.event_error = WAITING_OBSERVER, str(exc)
-            self._next_boot_check = time.monotonic() + 5
-            self._audit_diagnostic('observer_waiting', {'code': exc.code})
-            return False
+            return self._wait_for_observer(exc)
         except (BattleChanged, UnsupportedVersion):
             # The snapshot source is invalid too. Never report a usable fallback.
             self._retire_observer()
