@@ -45,6 +45,8 @@ def test_frida_submits_the_same_explicit_main_flag(monkeypatch):
         def on(self,kind,callback):self.callback=callback
         def load(self):self.callback({'type':'send','payload':{'ready':True}},None)
     class Session:
+        is_detached = False
+
         def on(self,*args):pass
         def create_script(self,source):seen.append(source);return Script()
     diagnostics=SimpleNamespace(connection_ok=True,version_status=module.VersionStatus.COMPATIBLE)

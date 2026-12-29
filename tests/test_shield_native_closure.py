@@ -19,10 +19,26 @@ FAULTS=[f'nil:{key}:{row["field"]}'for key,rows in contract['required_ordinary_n
 
 @pytest.fixture(scope='module')
 def reports():
-    code="const f=require('./tests/shield_native_closure_fault_fixture'),o={control:f.report('control'),'control:pure':f.report('control:pure')};for(const name of f.names)o[name]=f.report(name);process.stdout.write(JSON.stringify(o));"
-    result=subprocess.run(['node','-e',code],cwd=ROOT,capture_output=True,text=True,encoding='utf8',timeout=90)
-    assert result.returncode==0,result.stderr[-5000:]
-    return json.loads(result.stdout)
+    # Limit each subprocess to a bounded set of independent simulations.
+    # Timing out the whole matrix used to discard even the completed controls.
+    code = """
+    const f = require('./tests/shield_native_closure_fault_fixture');
+    const names = ['control', 'control:pure', ...f.names];
+    const batch = names.slice(Number(process.argv[1]), Number(process.argv[2]));
+    process.stdout.write(JSON.stringify(batch.map(name => [name, f.report(name)])));
+    """
+    expected = ['control', 'control:pure', *FAULTS]
+    batch_size = 16
+    reports = {}
+    for start in range(0, len(expected), batch_size):
+        result = subprocess.run(['node', '-e', code, str(start), str(start + batch_size)],
+                                cwd=ROOT, capture_output=True, text=True, encoding='utf8', timeout=90)
+        assert result.returncode == 0, result.stderr[-5000:]
+        for name, report in json.loads(result.stdout):
+            assert name not in reports and report['closureFault'] == name
+            reports[name] = report
+    assert sorted(reports) == sorted(expected)
+    return reports
 
 def test_control_declares_real_active_source_and_target_inputs(reports):
     report=reports['control'];w=report['nativePreconditions']

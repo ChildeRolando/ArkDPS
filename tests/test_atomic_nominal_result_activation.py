@@ -105,6 +105,8 @@ def test_frida_source_has_same_opt_in_and_keeps_version_guard(monkeypatch, enabl
             self.callback({'type': 'send', 'payload': {'ready': True}}, None)
 
     class Session:
+        is_detached = False
+
         def on(self, *args):
             pass
 
