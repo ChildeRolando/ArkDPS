@@ -12,6 +12,7 @@ import stage_names
 
 OUTCOMES = {'victory': '胜利', 'defeat': '失败', 'abandoned': '退出', 'unknown': '结果未知'}
 CAPTURE_SEGMENTS = {'event_capture_paused': '事件暂停', 'event_capture_resumed': '事件恢复',
+                    'mumu_observer_reconnected': '事件重连',
                     'native_event_queue_reset': '队列恢复'}
 
 
@@ -57,6 +58,7 @@ def record_display(record):
         display.update(scope_warning=AUTOCHESS_SNAPSHOT_LABEL, labels=(*display['labels'], AUTOCHESS_SNAPSHOT_LABEL))
     if capture_segment:
         warning = ('事件队列曾重置，逐次统计仅覆盖本片段' if segment_reason == 'native_event_queue_reset'
+                   else '事件连接曾中断，逐次统计仅覆盖本片段' if segment_reason == 'mumu_observer_reconnected'
                    else '手动暂停事件采集；逐次统计仅覆盖本片段')
         display.update(capture_segment_label=f'采样片段 · {CAPTURE_SEGMENTS[segment_reason]}',
                        capture_warning=warning, labels=(*display['labels'], warning))

@@ -116,6 +116,158 @@ def test_stop_after_target_exit_is_idempotent(monkeypatch, already_detached):
     assert observer.status == ObserverStatus.STOPPED
 
 
+def android_transport(monkeypatch, *, lose_during_load=False):
+    """Exercise the real callback registration without Android, Frida or script execution."""
+    class Session:
+        is_detached = False
+
+        def on(self, event, callback):
+            assert event == 'detached'
+            self.notify = callback
+
+        def create_script(self, source):
+            return Script(self)
+
+        def detach(self, reason='application-requested', crash=None):
+            assert not self.is_detached
+            self.is_detached = True
+            self.notify(reason, crash)
+
+    class Script:
+        is_destroyed = False
+
+        def __init__(self, session):
+            self.session = session
+            self.exports_sync = self
+
+        def on(self, event, callback):
+            assert event == 'message'
+            self.notify = callback
+
+        def load(self):
+            self.notify(dict(type='send', payload=dict(ready=True, arch='arm64')), None)
+            if lose_during_load:
+                self.session.detach('connection-terminated')
+
+        def stop(self):
+            assert not self.session.is_detached
+            self.session.detach()
+            assert not observer.should_reconnect_android()
+
+        def unload(self):
+            assert not self.session.is_detached
+            self.is_destroyed = True
+
+        def post(self, request):
+            pytest.fail('detached observer may not post a new request')
+
+    monkeypatch.setitem(sys.modules, 'frida', SimpleNamespace(__version__='17.26.1'))
+    observer = FridaEventObserver(collector(VersionStatus.COMPATIBLE), 'owned')
+    monkeypatch.setattr(observer, '_attach_session', lambda _: Session())
+    monkeypatch.setattr(observer, '_probe_source', lambda: 'fixture')
+    return observer
+
+
+@pytest.mark.parametrize('reason', ['connection-terminated', 'application-requested', 'device-lost'])
+def test_android_live_transport_loss_reconnects_but_cannot_ack_the_old_cursor(monkeypatch, reason):
+    observer = android_transport(monkeypatch)
+    observer.collector.core = SimpleNamespace(mc=SimpleNamespace(pid=321))
+    observer.start()
+    assert not observer.should_reconnect_android()
+    observer._committed_sequence = 1
+    receipt = observer.accepted_ack_receipt(1)
+    assert receipt is not None
+    old, script = observer.session, observer.script
+    old.detach(reason)
+    assert observer.should_reconnect_android()
+    assert observer.retry_accepted_ack(1, receipt) is None
+    assert observer._acknowledged_sequence == 0
+    observer.stop()
+    assert observer.session is observer.script is None and not observer.should_reconnect_android()
+    observer.start()
+    old.notify(reason)
+    script.notify(dict(type='error', description='retired script'), None)
+    assert observer.status == ObserverStatus.READY and not observer.should_reconnect_android()
+    assert observer.retry_accepted_ack(1, receipt) is None
+    assert observer._committed_sequence == observer._acknowledged_sequence == 0
+    observer.stop()
+
+
+@pytest.mark.parametrize('reason, crash', [
+    ('process-terminated', None), ('process-replaced', None), ('unknown', None),
+    ('connection-terminated', object()),
+])
+def test_unknown_or_terminated_target_is_not_a_reconnectable_transport(monkeypatch, reason, crash):
+    observer = android_transport(monkeypatch)
+    observer.start()
+    observer.session.detach(reason, crash)
+    assert observer.status == ObserverStatus.FAILED and not observer.should_reconnect_android()
+    observer.stop()
+
+
+def test_startup_lost_after_ready_signal_cannot_publish_or_reconnect(monkeypatch):
+    observer = android_transport(monkeypatch, lose_during_load=True)
+    with pytest.raises(RuntimeError, match='connection-terminated'):
+        observer.start()
+    assert observer.status == ObserverStatus.FAILED and not observer.should_reconnect_android()
+    assert observer.session is observer.script is None
+
+
+@pytest.mark.parametrize('fault', ['script', 'protocol', 'timeout', 'gap', 'signal_only'])
+def test_reconnect_needs_a_physical_android_session_loss_after_healthy_start(monkeypatch, fault):
+    observer = android_transport(monkeypatch)
+    observer.start()
+    if fault == 'script':
+        observer.script.notify(dict(type='error', description='script failure'), None)
+        observer.session.detach()
+    elif fault == 'protocol':
+        observer._ack_error = 'invalid watermark'
+        observer.session.detach()
+    elif fault == 'timeout':
+        observer.request_timeout = 0
+        observer.script.post = lambda request: None
+        with pytest.raises(ObserverReadRetry):
+            observer.mark()
+    elif fault == 'gap':
+        observer.error = 'observer detached: connection-terminated'
+        observer.status = ObserverStatus.FAILED
+    else:
+        observer.session.notify('connection-terminated')
+    assert not observer.should_reconnect_android()
+    observer.stop()
+    assert not observer.should_reconnect_android()
+
+
+@pytest.mark.parametrize('post_error', [True, False])
+def test_android_detach_between_post_and_callback_invalidates_ack(monkeypatch, post_error):
+    observer = android_transport(monkeypatch)
+    observer.start()
+
+    def post(request):
+        observer.session.is_detached = True
+        observer.script.is_destroyed = True
+        if post_error:
+            raise RuntimeError('session closed while posting')
+        observer.script.notify(dict(type='send', payload=dict(
+            kind='arkdps-event-response', id=request['id'], result=dict(acknowledged=1))), None)
+
+    observer.script.post = post
+    assert observer.commit_events(1) is False
+    assert observer._acknowledged_sequence == 0 and observer._ack_error is None
+    assert not observer.should_reconnect_android()
+    observer.session.notify('connection-terminated')
+    assert observer.should_reconnect_android()
+    observer.stop()
+
+
+def test_native_pc_detach_does_not_request_android_reconnect():
+    observer = NativePcFridaObserver(native_collector())
+    observer.status = ObserverStatus.READY
+    observer.session = SimpleNamespace(is_detached=True)
+    observer._detached('connection-terminated')
+    assert not observer.should_reconnect_android()
+
+
 def test_read_and_ack_timeouts_reuse_the_committed_cursor():
     observer = FridaEventObserver(collector(VersionStatus.COMPATIBLE), 'unused')
     observer.status = ObserverStatus.READY

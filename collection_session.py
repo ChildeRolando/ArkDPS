@@ -74,6 +74,9 @@ class CollectionSession:
         self._performance_timings = TimingWindow(self.performance_diagnostics, self.audit, source='collector')
         self.event_status = 'unavailable'
         self._observer_lease = None
+        self._android_recovery = None
+        self._recovery_iteration = 0
+        self._pause_revision = 0
         self.event_error = None
         self._next_boot_check = float('-inf')
         self._next_lifecycle_locate = float('-inf')
@@ -308,11 +311,11 @@ class CollectionSession:
         self._audit_diagnostic('observer_waiting', {'code': reason.code})
         return False
 
-    def _attach_observer(self):
+    def _attach_observer(self, *, reconnect=False):
         # A failed stop can leave live hooks or a native session behind. The
         # session keeps their ownership across snapshot fallback and must not
         # construct another observer until every retired owner is released.
-        if not self._retire_observer():
+        if not self._retire_observer(keep_lease=reconnect):
             if self._observer_lease is not None:
                 return self._wait_for_observer(ObserverPending(
                     'observer_busy', '正在等待旧事件观察器释放。'))
@@ -326,7 +329,7 @@ class CollectionSession:
         android = not self._is_native_pc()
         acquire = getattr(self.collector, 'observer_lease', None) if android else None
         try:
-            if acquire:
+            if acquire and not reconnect:
                 self._observer_lease = acquire(self.frida_remote)
             if self.prepare_observer is not None:
                 ok, detail = self.prepare_observer()
@@ -338,24 +341,33 @@ class CollectionSession:
             # at boot. Require a new proof from the bound read-only source.
             if (getattr(self.collector, 'observer_requires_lifecycle', False)
                     and not self._probe_ready(self.collector.observer_lifecycle_ready)):
+                if reconnect:
+                    raise ObserverPending('inspection_failed', '正在重新核实游戏场景。')
                 self.event_status = WAITING_GAME_INIT
                 self._next_boot_check = time.monotonic() + _BOOT_POLL_PERIOD
                 self._release_observer_lease()
                 return False
-            mode = self._observer_lease.check() if self._observer_lease else None
+            mode = None
+            if self._observer_lease:
+                mode = self._observer_lease.recheck() if reconnect else self._observer_lease.check()
             self._configure_observer()
             if android:
                 self._audit_diagnostic('observer_starting', {'agent': mode} if mode else {})
             self.observer.start()
             if self._observer_lease:
                 self._observer_lease.confirm()
+            if reconnect and self.events_paused:
+                reply = self.observer.set_capture_paused(True, self._pause_revision)
+                if reply.get('paused') is not True or reply.get('revision') != self._pause_revision:
+                    raise ObserverPending('inspection_failed', '等待恢复事件暂停状态。')
+                self._event_capture_generation = reply['capture_generation']
             self.event_status = 'ready'
             self._audit_diagnostic('observer_ready', {
                 'remote': self.frida_remote, **getattr(self.observer, 'probe_modes', {}),
             })
             return True
         except ObserverPending as exc:
-            self._retire_observer()
+            self._retire_observer(keep_lease=reconnect)
             return self._wait_for_observer(exc)
         except (BattleChanged, UnsupportedVersion):
             # The snapshot source is invalid too. Never report a usable fallback.
@@ -374,7 +386,12 @@ class CollectionSession:
             if isinstance(modes, dict) and isinstance(modes.get('probe_source'), dict):
                 failure['probe_source'] = dict(modes['probe_source'])
             self._audit_diagnostic('observer_error', failure)
-            self._retire_observer()
+            self._retire_observer(keep_lease=reconnect)
+            if reconnect:
+                if not can_contain_feature_failure(exc):
+                    raise
+                return self._wait_for_observer(ObserverPending(
+                    'endpoint_unavailable', '事件会话暂时无法恢复。'))
             return False
 
     def _release_observer_lease(self):
@@ -382,7 +399,7 @@ class CollectionSession:
             self._observer_lease.close()
             self._observer_lease = None
 
-    def _retire_observer(self):
+    def _retire_observer(self, *, keep_lease=False):
         """Remove an unusable observer from capture, not from cleanup ownership."""
         observer, self.observer = self.observer, None
         self._pending_event_control = self._pause_tail = None
@@ -406,8 +423,46 @@ class CollectionSession:
                 self._pending_observers.remove(pending)
         if self._pending_observers:
             return False
-        self._release_observer_lease()
+        if not keep_lease:
+            self._release_observer_lease()
         return True
+
+    @property
+    def android_recovering(self):
+        return self._android_recovery is not None
+
+    def _android_detached(self):
+        # Only an admitted MuMu provider may signal physical session loss.
+        # Rejection of a sample, a script error or a missing ACK cannot.
+        if self._observer_lease is None or self._is_native_pc():
+            return False
+        detached = getattr(self.observer, 'should_reconnect_android', None)
+        return callable(detached) and detached() is True
+
+    def _recover_android_observer(self):
+        if self._android_detached():
+            self._android_recovery = 'attach'
+            self._next_boot_check = float('-inf')
+            self._audit_diagnostic('observer_disconnected', {
+                'iteration': self._recovery_iteration + 1,
+                'generation': self.runtime.sessions.generation,
+            })
+        if self._android_recovery != 'attach':
+            return
+        if time.monotonic() < self._next_boot_check or not self._attach_observer(reconnect=True):
+            raise CaptureRetry(self.event_error)
+        # The replacement script starts an independent sequence. Do not give
+        # it the previous queue's cursor, pending ACK or control tail.
+        sessions = self.runtime.sessions
+        if (not self.events_paused and sessions.latest_sample is not None
+                and sessions.state in ('playing', 'frozen')):
+            boundary = self.runtime.begin_observer_recovery_segment()
+            self.capture = LiveEventCapture(self.collector, self.observer, audit=self.audit)
+            self.audit('event_capture_segment', boundary)
+            self._drain_archives()
+        self._observer_generation = None
+        self.collector.event_capability = dict(status='ready', error=None)
+        self._android_recovery = 'baseline' if not self.events_paused else None
 
     def _prepare_battle_observer(self, observation):
         generation = observation.generation
@@ -503,6 +558,7 @@ class CollectionSession:
             if not self.runtime.control_tail_ready(sequence):
                 raise ObserverReadRetry('等待暂停前已采集尾部接纳和确认')
         self.events_paused = paused
+        self._pause_revision = revision
         if hasattr(self.collector, 'event_identity_only'):
             self.collector.event_identity_only = False if paused else self._event_identity_only
         if changed and self.runtime is not None:
@@ -532,6 +588,7 @@ class CollectionSession:
     @timing_batch
     def read(self):
         try:
+            self._recover_android_observer()
             if not self._finish_when_game_ready() and self.capture is None:
                 self._locate_pending_lifecycle()
                 self._start_capture()
@@ -659,6 +716,10 @@ class CollectionSession:
         sample = self.runtime.display_sample()
         if sample is None:
             raise CaptureRetry('waiting for a reliable battle baseline')
+        if self._android_detached():
+            # A disconnect between the two marks must not produce a fresh
+            # event publication. Recover on the next acquisition turn.
+            raise CaptureRetry('事件会话已断开，正在恢复')
         if self.events_paused and not snapshot_fallback:
             sample.update(event_status='paused', event_error='事件采集已暂停，累计快照继续')
         status = sample['event_status']
@@ -668,6 +729,15 @@ class CollectionSession:
             self.event_status, self.event_error = status, sample['event_error']
         if snapshot_fallback:
             sample['event_recovery'] = 'restart_game'
+        if self._android_recovery == 'baseline':
+            if status != 'recording' or sample.get('event_watermark') is None:
+                raise CaptureRetry('等待新观察器的首个可靠事件水位')
+            self._android_recovery = None
+            self._recovery_iteration += 1
+            self._audit_diagnostic('observer_recovered', {
+                'iteration': self._recovery_iteration, 'frame': sample['frame'],
+                'sequence': sample['event_watermark']['sequence'],
+            })
         self._attach_enemy_guarded(sample)
         self.audit('published', sample)
         return sample

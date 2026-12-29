@@ -1700,6 +1700,212 @@ def test_worker_waits_for_observer_without_rebinding_or_delaying_the_status(tmp_
     assert '自动重试' not in recovered[1]['event_text']
 
 
+@pytest.mark.parametrize('game_exits', [False, True])
+def test_worker_hot_reconnect_owns_the_route_until_a_new_watermark(tmp_path, monkeypatch, game_exits):
+    from types import SimpleNamespace
+    import desktop_bridge as bridge
+    import mumu_diagnostics
+    from collector import ProcessChanged
+    from event_capture import CaptureRetry
+
+    state = DesktopState(tmp_path / 'state')
+    worker = CollectionWorker(state)
+    diagnostics = SimpleNamespace(as_dict=dict, selected_serial='serial', version_actual='test')
+    target = SimpleNamespace(adb_path='adb', serial='serial', diagnostics=diagnostics)
+    clock, frames, calls, incidents, controls = [0.], [], [], [], []
+
+    def producer(paused=False):
+        return SimpleNamespace(status='ready', error=None, capture_paused=paused,
+                               target_detached=False, _cursor_lifetime=object())
+
+    class Session:
+        cleanup_errors = {}
+        collector = SimpleNamespace(diagnostics=diagnostics)
+        event_status, event_error = 'ready', None
+        event_pause_supported = True
+        events_paused = android_recovering = False
+
+        def __init__(self, *_args, prepare_observer, audit, **_kwargs):
+            self.prepare_observer, self.audit = prepare_observer, audit
+            self.observer = producer()
+
+        def enable_lifecycle(self, runtime):
+            self.runtime = runtime
+            runtime.sessions.state = 'playing'
+            runtime.sessions.generation = 1
+
+        def connect(self):
+            calls.append('connect')
+            assert self.prepare_observer()[0]
+
+        def set_events_paused(self, paused, revision):
+            assert not self.android_recovering and self.observer.status == 'ready'
+            controls.append((paused, revision))
+            self.events_paused = self.observer.capture_paused = paused
+
+        def read(self):
+            step = len(frames)
+            if step in (1, 2, 3, 4):
+                clock[0] += 6  # Long enough to trigger an unguarded keepalive.
+            if step == 1:
+                self.android_recovering = True
+                self.audit('observer_starting', {'agent': 'reuse'})
+                self.audit('observer_error', {'reason': 'internal detail'})
+                raise CaptureRetry('connection lost')
+            if step == 2:
+                if game_exits:
+                    worker.stop.set()
+                    raise ProcessChanged('process changed')
+                assert self.prepare_observer()[0]
+                self.observer = producer()
+                self.audit('observer_ready', {})
+                self.event_status = 'ready'
+                fresh = bridge.BattleRuntime()
+                self.runtime.feed, self.runtime.sessions = fresh.feed, fresh.sessions
+                self.runtime.sessions.state, self.runtime.sessions.generation = 'playing', 1
+                raise CaptureRetry('waiting for first verified watermark')
+            if step == 3:
+                self.android_recovering = False
+            if step == 4:
+                # A second replacement restores the physical pause in read().
+                assert self.events_paused
+                assert self.prepare_observer()[0]
+                self.observer = producer(paused=True)
+                fresh = bridge.BattleRuntime()
+                self.runtime.feed, self.runtime.sessions = fresh.feed, fresh.sessions
+                self.runtime.sessions.state, self.runtime.sessions.generation = 'playing', 1
+            self.event_status = 'paused' if self.events_paused else 'recording'
+            return dict(sample(), frame=step, captured_monotonic=clock[0], event_status=self.event_status)
+
+        def close(self):
+            calls.append('close')
+
+    def wait(_delay):
+        while not worker.events.empty():
+            state.accept(*worker.events.get_nowait())
+        frames.append(state.snapshot())
+        if len(frames) == 1:
+            old = worker.session.observer
+            old.status, old.error, old.target_detached = 'failed', 'internal detail', True
+            old.should_reconnect_android = lambda: True
+        if len(frames) == 4:
+            worker.request_event_pause(True)
+        if len(frames) == 5:
+            worker.request_event_pause(False)
+        if len(frames) == 6:
+            worker.stop.set()
+
+    monkeypatch.setattr(bridge, 'ROOT', tmp_path)
+    monkeypatch.setattr(bridge, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(bridge, 'resolve_configured', lambda _config: target)
+    monkeypatch.setattr(bridge, 'ensure_frida_endpoint', lambda *a, **kw: calls.append('bind') or (True, 'ready'))
+    monkeypatch.setattr(bridge, 'keep_frida_endpoint', lambda *a, **kw: calls.append('keep') or (True, 'ready'))
+    monkeypatch.setattr(bridge, 'CollectionSession', Session)
+    monkeypatch.setattr(mumu_diagnostics.IncidentMonitor, 'observe',
+                        lambda monitor, *_args: setattr(monitor, 'attach', 'repeat_in_worker'))
+    monkeypatch.setattr(mumu_diagnostics.IncidentMonitor, 'lost',
+                        lambda monitor, session, state, error=None, **kw: incidents.append(error))
+    monkeypatch.setattr(worker.stop, 'wait', wait)
+    worker.request(worker.effective[0], True)
+    worker.run()
+    assert worker.requests.empty()
+    assert not any(kind == 'worker_error' for kind, _ in worker.events.queue)
+    if game_exits:
+        assert len(incidents) == 1 and isinstance(incidents[0], ProcessChanged)
+        assert calls == ['connect', 'bind', 'close']
+        return
+    assert not incidents
+    assert calls == ['connect', 'bind', 'bind', 'bind', 'close']
+    assert [frame['observer_status'] for frame in frames] == [
+        'ready', 'waiting_observer', 'waiting_observer', 'ready', 'ready', 'ready']
+    assert [frame['event_capture_control']['state'] for frame in frames] == [
+        'running', 'unavailable', 'unavailable', 'running', 'paused', 'running']
+    assert controls == [(True, 1), (False, 2)]
+    for frame in frames[1:3]:
+        assert frame['status'] == 'frozen' and '自动重试' in frame['event_text']
+        assert 'internal detail' not in frame['event_text'] and not frame['error']
+    assert frames[3]['event_status'] == 'recording'
+    path, = (tmp_path / 'state' / 'captures').glob('wpf-*.jsonl')
+    assert not any(json.loads(line)['kind'] in ('capture_health', 'capture_retry')
+                   for line in path.read_text(encoding='utf-8').splitlines())
+
+
+def test_event_pause_receipt_belongs_to_one_producer_lifetime(tmp_path):
+    from types import SimpleNamespace
+
+    worker = CollectionWorker(DesktopState(tmp_path / 'state'))
+    issued = []
+    owner = worker.session = SimpleNamespace(event_pause_supported=True, events_paused=False,
+        observer=SimpleNamespace(capture_paused=False, _cursor_lifetime=object()))
+
+    def apply(paused, revision):
+        issued.append((owner.observer._cursor_lifetime, paused, revision))
+        owner.observer.capture_paused = owner.events_paused = paused
+
+    owner.set_events_paused = apply
+    worker._advance_event_pause()
+    first = owner.observer._cursor_lifetime
+    worker.request_event_pause(True)
+    worker._advance_event_pause()
+    assert issued == [(first, True, 1)]
+    # A new script on the same wrapper has no previous pause acknowledgement.
+    second = owner.observer._cursor_lifetime = object()
+    owner.observer.capture_paused = False
+    worker._advance_event_pause(publish_only=True)
+    assert worker._event_capture_control['state'] == 'pausing' and len(issued) == 1
+    worker._advance_event_pause()
+    assert issued[-1] == (second, True, 1)
+    assert worker._event_capture_control['state'] == 'paused'
+    # A same-source rescan changes the request revision but keeps this producer.
+    revision = worker.request(worker.effective[0], True)
+    worker._advance_event_pause(revision)
+    worker.request_event_pause(False)
+    worker._advance_event_pause(revision)
+    assert issued == [(first, True, 1), (second, True, 1), (second, False, 2)]
+
+
+@pytest.mark.parametrize('retry', [False, True])
+def test_worker_uses_the_successor_observation_after_a_mid_read_segment_switch(tmp_path, monkeypatch, retry):
+    from types import SimpleNamespace
+    import desktop_bridge as bridge
+    from battle_lifecycle import BattleObservation, MappingRetry
+    from event_capture import CaptureRetry
+
+    worker = CollectionWorker(DesktopState(tmp_path / 'state'))
+    diagnostics = SimpleNamespace(as_dict=dict, selected_serial='serial', version_actual='test')
+    target = SimpleNamespace(adb_path='adb', serial='serial', diagnostics=diagnostics)
+    turns = []
+
+    def connect(adb, serial, runtime, **kwargs):
+        def read():
+            turns.append(True)
+            if len(turns) == 1:
+                raise MappingRetry('unconfirmed mapping', None)
+            fresh = bridge.BattleRuntime()
+            runtime.feed, runtime.sessions = fresh.feed, fresh.sessions
+            runtime.sessions.state, runtime.sessions.sequence = 'preparing', 1
+            kwargs['audit']('lifecycle_observation', BattleObservation(runtime.feed.id, 1, 1, 'preparing'))
+            worker.stop.set()
+            if retry:
+                raise CaptureRetry('preparing')
+
+        worker.session = SimpleNamespace(runtime=runtime, read=read, close=lambda: None, cleanup_errors={},
+            collector=SimpleNamespace(diagnostics=diagnostics), observer=SimpleNamespace(status='ready', error=None))
+
+    monkeypatch.setattr(worker, '_connect_session', connect)
+    monkeypatch.setattr(bridge, 'ROOT', tmp_path)
+    monkeypatch.setattr(bridge, 'resolve_configured', lambda _: target)
+    monkeypatch.setattr(bridge, 'ensure_frida_endpoint', lambda *_a, **_kw: (True, 'ready'))
+    monkeypatch.setattr(bridge, 'keep_frida_endpoint', lambda *_a, **_kw: (True, 'ready'))
+    monkeypatch.setattr(worker.stop, 'wait', lambda _delay: None)
+    worker.request(worker.effective[0], True)
+    worker.run()
+    presentations = [value for kind, value in worker.events.queue if kind == 'collection_presentation']
+    first, second = presentations
+    assert first.sampling_rejection['code'] == 'mapping_unavailable'
+    assert second.lifecycle == 'preparing' and second.rejection_changed and second.sampling_rejection is None
+
+
 def test_worker_only_uses_fast_keepalive_for_successfully_bound_selection(tmp_path, monkeypatch):
     from types import SimpleNamespace
     import desktop_bridge

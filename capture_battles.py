@@ -497,7 +497,11 @@ def _replay_capture_segment(sessions, data, seen_feeds):
             or not isinstance(data.get('feed'), str) or data['feed'] in seen_feeds):
         raise ValueError('invalid capture segment handoff')
     queue_reset, queue_gap = data.get('queue_reset'), data.get('queue_gap')
-    if data.get('reason') == 'native_event_queue_reset':
+    if data.get('reason') == 'mumu_observer_reconnected':
+        if (set(data) != {'reason', 'previous_feed', 'feed'} or not data['feed']
+                or sessions.latest_sample is None or sessions.state not in ('playing', 'frozen')):
+            raise ValueError('invalid capture segment handoff')
+    elif data.get('reason') == 'native_event_queue_reset':
         if 'revision' in data or not native_queue_reset_receipt(queue_reset):
             raise ValueError('invalid capture segment handoff')
         if 'queue_gap' in data and (queue_gap is None or not _same_json(queue_gap, sessions.queue_recovery_gap(queue_reset))):
