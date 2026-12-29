@@ -358,6 +358,27 @@ def _consume_present(record, pid, windows):
         windows.malformed(header.timestamp)
 
 
+def _utc_sample(api, frequency):
+    """Pair a wall-clock read with QPC without touching the Present stream."""
+    before = api.qpc()
+    utc = time.time()
+    after = api.qpc()
+    if after < before:
+        raise _FpsError('dxgi_etw_clock')
+    # A preemption longer than the logged millisecond precision can spoil
+    # the UTC join for one bucket, or every bucket if it happens at startup.
+    # Retry once, selecting a whole sample by duration alone, never by skew.
+    if (after - before) * 1000 > frequency:
+        start = api.qpc()
+        wall = time.time()
+        end = api.qpc()
+        if start < after or end < start:
+            raise _FpsError('dxgi_etw_clock')
+        if end - start < after - before:
+            return start, wall, end
+    return before, utc, after
+
+
 class _DxgiTrace:
     """Controller and consumer of a unique, process-filtered real-time ETW session."""
 
@@ -416,9 +437,7 @@ class _DxgiTrace:
         self.consumer = _U64(consumer)
 
         frequency = api.qpc(frequency=True)
-        before = api.qpc()
-        self.origin_utc = time.time()
-        after = api.qpc()
+        before, self.origin_utc, after = _utc_sample(api, frequency)
         self.origin_span = after - before
         self.windows = _PresentWindows((before + after) // 2, frequency)
         self.last_timeline = None
@@ -458,10 +477,8 @@ class _DxgiTrace:
         if self.windows.last_timeline is not None:
             # Include clock uncertainty for joins to external UTC records. Only
             # differences of the actual QPC stamps are used for frame times.
-            before = self.api.qpc()
-            utc = time.time()
-            after = self.api.qpc()
             hz = self.windows.frequency
+            before, utc, after = _utc_sample(self.api, hz)
             estimate = self.origin_utc + ((before + after) / 2 - self.windows.origin) / hz
             self.last_timeline = dict(self.windows.last_timeline, trace_id=self.name.rsplit('-', 1)[-1],
                                       clock_span_qpc=self.origin_span + after - before,

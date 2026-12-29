@@ -257,6 +257,48 @@ def test_resolution_needs_explicit_current_process_instance_or_android_endpoint(
     assert fps._resolve_target({'platform': 'mumu', 'serial': 'other'}, android).serial is None
 
 
+@pytest.mark.parametrize('hz,ticks,walls,expected', [
+    (10_000_000, [200, 10_200], [1.0], (200, 1.0, 10_200)),
+    (10_000_000, [0, 100_446, 100_447, 100_453], [2.0, 2.01], (100_447, 2.01, 100_453)),
+    (1_000, [20, 30, 33, 40], [4.0, 4.02], (33, 4.02, 40)),
+    (1_000, [0, 8, 9, 20], [6.0, 6.01], (0, 6.0, 8)),
+])
+def test_utc_sample_retries_only_a_wide_bracket_once(monkeypatch, hz, ticks, walls, expected):
+    clock, wall = iter(ticks), iter(walls)
+    monkeypatch.setattr(fps.time, 'time', wall.__next__)
+    assert fps._utc_sample(SimpleNamespace(qpc=clock.__next__), hz) == expected
+    assert not list(clock) and not list(wall)
+
+
+@pytest.mark.parametrize('ticks', [[2, 1], [1, 12, 11, 13], [1, 12, 13, 12]])
+def test_utc_sample_never_masks_qpc_regression(ticks):
+    with pytest.raises(fps._FpsError, match='dxgi_etw_clock'):
+        fps._utc_sample(SimpleNamespace(qpc=iter(ticks).__next__), 1000)
+
+
+def test_slow_utc_retry_keeps_wall_jump_and_original_frame_stamps(monkeypatch):
+    from tools.audit_frame_times import _timeline
+    trace = object.__new__(fps._DxgiTrace)
+    trace.session = fps._U64(1)
+    trace.name, trace.process, trace.target = 'trace-one', 1, SimpleNamespace(birth=1)
+    trace.process_result, trace.callback_failed, trace.loss = None, False, (0, 0)
+    trace.frame_timing, trace.origin_utc, trace.origin_span = True, 100, 1
+    bucket = dict(version=1, frequency=10_000, start_qpc=0, chain_epoch=1,
+                  stop_offsets=[200, 610], overflow=False)
+    trace.windows = SimpleNamespace(frequency=10_000, origin=0, last_timeline=bucket,
+                                    set_frame_timing=lambda *_: None,
+                                    collect=lambda *_: ('ok', 2, 0, None, 41_000))
+    # The more precise bracket spans a different wall-clock value. The real
+    # jump must remain visible even though the first sample looked in sync.
+    trace.api = SimpleNamespace(qpc=iter([20_000, 20_001, 20_101, 20_102, 20_104]).__next__,
+                                verify_instance=lambda *_: None, check=lambda *_: None,
+                                ControlTraceW=lambda *_: 0)
+    monkeypatch.setattr(fps.time, 'time', iter([102.0051, 103.0103]).__next__)
+    assert trace.poll() == ('ok', 2, 100, 101, None, 41_000)
+    assert trace.last_timeline == dict(bucket, trace_id='one', clock_span_qpc=3, utc_skew_us=1_000_000)
+    assert _timeline(dict(present_timeline=trace.last_timeline, frame_count=2)) == 'clock_uncertain'
+
+
 def test_failed_stop_keeps_owned_session_for_retry():
     trace = object.__new__(fps._DxgiTrace)
     trace.session = fps._U64(123)
