@@ -13,16 +13,16 @@ from math import isfinite
 from autochess_context import (lookup_native_actor, native_actor_lookup, native_autochess_event_identity,
                               native_autochess_scope_id, resolve_native_event_member, verified_roster_token_host)
 from character_catalog import load_character_names
-from event_stream import EventReceipts, EventStream, StreamGap, copy_event_record
+from event_stream import EventReceipts, EventStream, StreamGap, copy_event_record, reducer_input
 from event_capture import apply_event_quality
-from event_probe import (atomic_hp_declared, atomic_hp_settlement_capability, contract_for, event_processing_payload,
+from event_probe import (atomic_hp_declared, atomic_hp_settlement_capability, contract_for,
                          autochess_round_start_live_skill_uids, autochess_round_start_lifecycle_instances,
                          autochess_round_start_origin, settlement_source_quality_clear,
                          verified_autochess_settlement_source_issues, settlement_failure_samples)
 from roster import CharacterEntry, RosterSnapshot
 from source_classification import classify_unmapped_source
 from atomic_components import UnappliedModifier
-from atomic_hp import ResourceDecision, atomic_hp_provenance
+from atomic_hp import ResourceDecision
 from stats_core import ENEMY_STATE_KINDS, Statistics
 
 
@@ -1391,9 +1391,7 @@ class MultiplayerBattleStatistics:
                         self._lifecycle_unknown_all = True
                 # Preserve one global diagnostic and one world receipt. A missing
                 # player must not multiply a debit by the number of players.
-                hp_evidence = atomic_hp_provenance(event, settlement.hp)
-                decision = settlement.decision(event)
-                common_payload = event_processing_payload(event, atomic_hp=settlement.hp, capability=capability)
+                hp_evidence, decision, common_payload = reducer_input(event, settlement, capability)
                 skip_scope = state in ('foreign_scope', 'event_scope_unverified', 'event_scope_mismatch',
                                        'elemental_scope_unverified')
                 if state == 'foreign_scope':
@@ -1404,8 +1402,7 @@ class MultiplayerBattleStatistics:
                         # ledger. Consume the receipt everywhere for ordering.
                         skip_scope = True
                         if type(decision) is not UnappliedModifier:
-                            hp = common_payload['amount'] if hp_evidence is True else None
-                            self._diagnose(event, state, resources=(hp, decision))
+                            self._diagnose(event, state, resources=(decision.hp, decision.components))
                     else:
                         self._diagnose(event, state)
                 elemental_before = None

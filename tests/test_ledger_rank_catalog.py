@@ -8,6 +8,7 @@ from runpy import run_path
 
 import pytest
 
+from atomic_components import LedgerHit
 from battle_history import BattleRecord, HistoryError
 from battle_lifecycle import BattleFeed, BattleSessions
 from capture_battles import observation_from_json
@@ -80,9 +81,8 @@ def test_one_resource_payment_and_separate_classification(target, is_boss):
         stats = statistics(capability=8)
         stats.enemy_rank_catalog = pin
         stats.observe_boss_damage(complete=True)
-        stats.record_damage_settlement(1, 'local', 'char_a', 7, 'char_a', target, '77', 'instance', 35,
-                                       None, False, 1, None, None, None, hp_evidence=True,
-                                       damage_components=components(0, nominal=35, terminal='alive', pair=(35, 35)))
+        facts = components(0, nominal=35, terminal='alive', pair=(35, 35))
+        stats.record_ledger_hit(1, 'local', 'char_a', 7, 'char_a', target, LedgerHit(1, 7, '77', 1, 35, facts))
         result = stats.result()
         assert result.get('enemy_rank_catalog') == pin
         row = result['rows']['char_a']

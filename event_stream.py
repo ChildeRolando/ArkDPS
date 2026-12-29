@@ -11,12 +11,32 @@ from math import isfinite
 
 from stats_core import ENEMY_STATE_KINDS, Statistics
 from deployment_lifecycle import lifecycle_proof
-from atomic_components import ComponentResolution, UnappliedModifier
-from atomic_hp import ResourceDecision, preflight_settlements
-from event_probe import BarrierBusy, StreamGap, contract_for
+from atomic_components import ComponentResolution, LedgerHit, UnappliedModifier
+from atomic_hp import ResourceDecision, atomic_hp_provenance, preflight_settlements
+from event_probe import BarrierBusy, StreamGap, contract_for, event_processing_payload
 
 
 _RECORD_SCALARS = frozenset((str, int, float, bool, type(None)))
+
+
+def reducer_input(event, batch, capability):
+    """Bind a preflighted decision once, before any roster-specific projection."""
+    payload = event_processing_payload(event, atomic_hp=batch.hp, capability=capability)
+    decision = batch.decision(event)
+    if capability != 8:
+        return atomic_hp_provenance(event, batch.hp), decision, payload
+    if event['kind'] == 'damage_settlement':
+        seq = event['sequence']
+        if seq not in batch.hp:
+            raise StreamGap('ledger hit lacks a preflighted receipt')
+        hp = batch.hp[seq]
+        if type(decision) is UnappliedModifier:
+            if hp != 0:
+                raise StreamGap('unapplied modifier lacks confirmed zero HP')
+        else:
+            decision = LedgerHit(seq, event.get('source_instance_uid'), event.get('target_uid'),
+                                 event['damage_type'], hp, decision)
+    return None, decision, payload
 
 
 def copy_event_record(record, memo=None):
@@ -253,17 +273,19 @@ class EventStream:
                 or type(self.statistics.damage_settlement_version) is not int
                 or self.statistics.damage_settlement_version != 8):
             self._fail('invalid consumer HP evidence decision')
+        ledger_hit = kind == 'damage_settlement' and self.statistics.atomic_hp_settlement_version == 8
+        if ledger_hit or type(damage_components) in (LedgerHit, UnappliedModifier):
+            decision = damage_components
+            if (not ledger_hit or self.statistics.damage_settlement_version != 8
+                    or type(decision) not in (LedgerHit, UnappliedModifier) or hp_evidence is not None
+                    or type(amount) is not int or amount != 0
+                    or (sequence, source_instance_uid, target_uid, damage_type) != (
+                        decision.sequence, decision.source_instance_uid, decision.target_uid, decision.damage_type)):
+                self._fail('invalid consumer ledger hit binding')
         if type(damage_components) is UnappliedModifier:
             # This positional-only decision cannot be supplied by the original.
             # Retain order and deduplication without observing a deployment,
             # starting a skill, altering an elemental bar or paying a hit.
-            decision = damage_components
-            if (kind != 'damage_settlement' or hp_evidence is not True
-                    or self.statistics.atomic_hp_settlement_version != 8
-                    or type(amount) not in (int, float) or amount != 0
-                    or (sequence, source_instance_uid, target_uid, damage_type) != (
-                        decision.sequence, decision.source_instance_uid, decision.target_uid, decision.damage_type)):
-                self._fail('invalid unapplied modifier decision')
             if not skip_scope and (not settlement_identity or settlement_identity[0] != 'foreign'):
                 self.statistics.unapplied_modifiers += 1
             self._record_receipt(sequence, frame, game_time, payload, replay_record)
@@ -283,9 +305,9 @@ class EventStream:
                 self.statistics.observe_resource_commit(decision, world_only=world_only)
             self._record_receipt(sequence, frame, game_time, payload, replay_record)
             return
-        if damage_components is not None and (type(damage_components) is not ComponentResolution
+        if not ledger_hit and damage_components is not None and (type(damage_components) is not ComponentResolution
                 or kind != 'damage_settlement' or self.statistics.damage_settlement_version != 8
-                or self.statistics.atomic_hp_settlement_version not in (4, 5, 6, 7, 8)):
+                or self.statistics.atomic_hp_settlement_version not in (4, 5, 6, 7)):
             self._fail('invalid consumer component decision')
         if skip_scope:
             # This record belongs to another native phase/round, or its scope
@@ -304,7 +326,7 @@ class EventStream:
             if kind == 'elemental_bar':
                 self.statistics.record_settlement_bar(target_uid, target, target_instance,
                                                        'foreign', None, None, sequence=sequence, frame=frame, game_time=game_time, birth=elemental_bar_birth)
-            elif elemental_burst:
+            elif elemental_burst and not ledger_hit:
                 for uid, bar in tuple(self.statistics.settlement_bars.items()):
                     if uid == target_uid or bar[1] == target_instance:
                         self.statistics.discard_settlement_bar(uid)
@@ -372,11 +394,15 @@ class EventStream:
                 pass
             elif self.statistics.settlement_enabled and kind == 'damage_settlement':
                 state, owner, actor = settlement_identity or ('unknown', None, None)
-                self.statistics.record_damage_settlement(
-                    game_time, state, owner, actor, source, target, target_uid, target_instance, amount, shield_absorbed,
-                    settlement_complete, damage_type, nominal_amount, mitigation_before, mitigation_after,
-                    killed=killed, settled_after_nested_kill=settled_after_nested_kill,
-                    world_only=world_only, hp_evidence=hp_evidence, damage_components=damage_components)
+                if ledger_hit:
+                    self.statistics.record_ledger_hit(
+                        game_time, state, owner, actor, source, target, damage_components, world_only=world_only)
+                else:
+                    self.statistics.record_damage_settlement(
+                        game_time, state, owner, actor, source, target, target_uid, target_instance, amount, shield_absorbed,
+                        settlement_complete, damage_type, nominal_amount, mitigation_before, mitigation_after,
+                        killed=killed, settled_after_nested_kill=settled_after_nested_kill,
+                        world_only=world_only, hp_evidence=hp_evidence, damage_components=damage_components)
             elif world_only and kind == 'elemental_bar':
                 # The ordinary settlement-bar reducer below owns the witness;
                 # a shared world has no actor engagement or legacy damage row.

@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from atomic_components import ComponentResolution
+from atomic_components import ComponentResolution, LedgerHit
 from battle_history import BattleHistory, BattleRecord, HistoryError, _validate_statistics_hp_evidence
 from panel_model import Category, _coverage, _effective_damage, _rate_display, rows_from_statistics
 from test_atomic_component_ledger import statistics
@@ -11,6 +11,14 @@ from test_battle_history import record
 
 
 def admit(stats, proof=True, facts=None, *, hp=40, world=False, state='local', old=True):
+    if stats.atomic_hp_settlement_version == 8:
+        hit = LedgerHit(1, 7, '77', 1, hp if proof else None, facts)
+        stats.record_ledger_hit(1, state, 'char_a', 7, 'char_a', 'enemy_1506_patrt', hit, world_only=world)
+        return
+    legacy(stats, proof, facts, hp, world, state, old)
+
+
+def legacy(stats, proof, facts, hp, world, state, old=True):
     stats.record_damage_settlement(
         1, state, 'char_a', 7, 'char_a', 'enemy_1506_patrt', '77', 'instance',
         hp, 10 if old else None, old, 1, 100 if old else None,
@@ -25,6 +33,8 @@ def components(shield=0, *, terminal=None, nominal=None, pair=None, closed=True)
 @pytest.mark.parametrize('proof', [None, False, True])
 def test_old_body_has_no_vote_even_if_hp_is_unchanged(proof):
     stats = statistics(capability=8)
+    with pytest.raises(ValueError, match='legacy settlement'):
+        legacy(stats, proof, None, 40, False, 'local')
     admit(stats, proof)
     clean = statistics(capability=8)
     admit(clean, proof, hp=40 if proof else 0, old=False)
@@ -169,6 +179,22 @@ def test_capability_cannot_import_shield_authority_from_another_generation():
     lane = prior._settlement_row('char_a')
     assert lane['effective_damage'] == lane['overkill_damage'] == 50
     assert lane['hp_evidence']['legacy_complete_hits'] == 1
+
+
+@pytest.mark.parametrize('hp', [-1, float('nan'), float('inf'), True])
+def test_invalid_hp_cannot_be_a_payment_or_cover_a_gap(hp):
+    stats = statistics(capability=8)
+    with pytest.raises(ValueError, match='invalid ledger HP'):
+        admit(stats, True, components(0), hp=hp)
+    assert not stats.settled and not stats.settlement_unassigned['hits']
+
+
+def test_archived_stream_refuses_a_ledger_payment():
+    prior = statistics(capability=7)
+    with pytest.raises(ValueError, match='requires a C8 decision'):
+        prior.record_ledger_hit(1, 'local', 'char_a', 7, 'char_a', 'enemy_1506_patrt',
+                                LedgerHit(1, 7, '77', 1, 40, components(0)))
+    assert not prior.settled
 
 
 def archive():

@@ -333,9 +333,9 @@ def event_processing_payload(record, *, atomic_hp=None, capability=None):
         if hp is not None:
             if type(hp) not in (int, float) or not isfinite(hp) or hp < 0:
                 raise StreamGap('invalid resolved atomic HP component')
-            if capability == 8:
-                payload['amount'] = hp
-            else:
+            # C8 is an original registration only. Its zero placeholder must
+            # never double as the payment or as an indication of known HP.
+            if capability != 8:
                 _replace_legacy_hp(payload, hp)
     payload.pop('native_autochess_scope', None)
     payload.pop('enemy_birth_proof', None)

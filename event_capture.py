@@ -3,7 +3,7 @@
 The observer must serialize marks with callback entry/exit and retain numbered
 records until the host has committed the corresponding watermark.
 """
-from atomic_hp import atomic_hp_provenance, preflight_settlements
+from atomic_hp import preflight_settlements
 from collections import deque
 from copy import deepcopy
 
@@ -14,9 +14,9 @@ from event_probe import (NativePcBinding, NativePcProbeContract, _ROUND_START_BI
                          atomic_hp_declared, atomic_hp_settlement_capability,
                          autochess_raw_read_scope, _round_start_integer, _valid_round_start_point,
                          native_battle_start_boundary, verified_native_battle_start,
-                         bind_native_autochess_pair, contract_for, event_processing_payload)
+                         bind_native_autochess_pair, contract_for)
 from roster import RosterUnavailable
-from event_stream import StreamGap, BarrierBusy, baseline_barrier
+from event_stream import StreamGap, BarrierBusy, baseline_barrier, reducer_input
 from snapshot_adapter import BattleStatisticsAdapter, FrameMismatch, MappingUnavailable
 
 
@@ -739,8 +739,8 @@ class LiveEventCapture:
                     # Native replays were compared against the original record
                     # before this frame's roster could change its attribution.
                     continue
-                payload = event_processing_payload(event, atomic_hp=settlement.hp, capability=capability)
-                self.adapter.accept_event(atomic_hp_provenance(event, settlement.hp), settlement.decision(event),
+                hp_evidence, decision, payload = reducer_input(event, settlement, capability)
+                self.adapter.accept_event(hp_evidence, decision,
                                           session=sample['session'], refresh_result=False,
                                           replay_record=event if contract.raw_replay or atomic_mode else None, **payload)
             self._atomic_hp_capability = capability

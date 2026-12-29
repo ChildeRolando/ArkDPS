@@ -8,6 +8,7 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 import json
 import re
+from typing import NamedTuple
 from atomic_resources import ShieldLedger, _hit_accumulator, _nonnegative_fixed_bits
 
 MAX_COMPONENT_BYTES = 2 * 1024 * 1024
@@ -21,6 +22,16 @@ class ComponentResolution:
     terminal: str | None
     shield_total_known: bool
     shield_total_authority: str | None = None
+
+
+class LedgerHit(NamedTuple):
+    """Consumer-only. A missing HP proof is distinct from an observed zero."""
+    sequence: int
+    source_instance_uid: int | None
+    target_uid: str | None
+    damage_type: int
+    hp: float | None
+    components: ComponentResolution | None
 
 
 @dataclass(frozen=True)

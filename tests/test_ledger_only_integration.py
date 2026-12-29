@@ -3,9 +3,11 @@ from copy import deepcopy
 
 import pytest
 
-from atomic_hp import atomic_settlement_resolutions
+from atomic_components import LedgerHit
+from atomic_hp import atomic_settlement_resolutions, preflight_settlements
 from capture_battles import _same_statistics
 from event_probe import StreamGap
+from event_stream import reducer_input
 from multiplayer_battle import MultiplayerBattleStatistics
 from test_atomic_accumulator import node
 from test_atomic_hp_interval_integration import ROOT_CID, INTERVAL_CID, terminal_history_roundtrip
@@ -55,6 +57,59 @@ for (const variant of ['rebase', 'rebase_copy_change', 'lethal_positive', 'cross
 }
 console.log(JSON.stringify(cases));
 """)
+
+
+def test_only_preflight_pays_the_original_without_changing_the_wire(reports, monkeypatch):
+    from stats_core import Statistics
+    def retired(*args, **kwargs):
+        pytest.fail('a C8 hit visited a retired amount path')
+    monkeypatch.setattr(Statistics, 'record_damage_settlement', retired)
+    monkeypatch.setattr(Statistics, '_legacy_components', retired)
+    monkeypatch.setattr('event_stream.atomic_hp_provenance', retired)
+    monkeypatch.setattr('event_probe._replace_legacy_hp', retired)
+    _, observer, capture, raw = ordinary(reports['rebase'], 'native_pc', capability=8)
+    original = deepcopy(raw)
+    batch = preflight_settlements(raw, 8, 8)
+    hit, = [record for record in raw if record['kind'] == 'damage_settlement']
+    flag, decision, payload = reducer_input(hit, batch, 8)
+    assert flag is None and type(decision) is LedgerHit
+    assert payload['amount'] == hit['amount'] == 0 and decision.hp == 30
+    assert decision.components.shield == 10 and decision.target_uid == hit['target_uid']
+    assert capture.sample()['rows'][ROOT_CID]['settled_damage']['effective_damage'] == 40
+    assert raw == original and observer.acknowledged == len(raw)
+
+
+@pytest.mark.parametrize('fault', ['sequence', 'source_instance_uid', 'target_uid', 'damage_type',
+                                   'old_flag', 'placeholder', 'dictionary', 'missing', 'capability'])
+def test_ledger_payment_cannot_be_rebound_or_borrowed(reports, fault, monkeypatch):
+    _, observer, capture, raw = ordinary(reports['rebase'], 'native_pc', capability=8)
+    stream = capture.adapter.event_stream
+    hit, = [event for event in raw if event['kind'] == 'damage_settlement']
+
+    def corrupt(event, batch, capability):
+        flag, decision, payload = reducer_input(event, batch, capability)
+        if event['kind'] != 'damage_settlement':
+            return flag, decision, payload
+        assert hit['sequence'] == stream.sequence + 1 and type(decision) is LedgerHit
+        if fault == 'capability':
+            stream.statistics.atomic_hp_settlement_version = 7
+        elif fault == 'old_flag':
+            flag = True
+        elif fault == 'placeholder':
+            payload['amount'] = decision.hp
+        elif fault == 'dictionary':
+            decision = decision._asdict()
+        elif fault == 'missing':
+            decision = None
+        else:
+            decision = decision._replace(**{fault: '99999' if fault == 'target_uid' else 99999})
+        return flag, decision, payload
+
+    monkeypatch.setattr('event_capture.reducer_input', corrupt)
+    with pytest.raises(StreamGap, match='invalid consumer ledger hit'):
+        capture.sample()
+    assert not stream.statistics.settled and stream.sequence == hit['sequence'] - 1
+    assert observer.acknowledged == 0
 
 
 @pytest.mark.parametrize('case,hp,shield,total,overkill', [
@@ -260,9 +315,9 @@ def test_old_bar_cannot_allocate_a_ledger_hit_even_in_the_same_tick():
         stats.record_settlement_bar('501', 'enemy_burst', 'same', 'local', ROOT_CID, uid,
                                     sequence=1, frame=30, game_time=1)
         assert not stats.settlement_bars and not stats.settlement_bar_origins
-        for kind in (1, 2, 3, 5):
-            stats.record_damage_settlement(1, 'local', ROOT_CID, uid, None, 'enemy_burst', '501',
-                                           'same', 9, None, False, kind, None, None, None, hp_evidence=True)
+        for seq, kind in enumerate((1, 2, 3, 5), 2):
+            stats.record_ledger_hit(1, 'local', ROOT_CID, uid, None, 'enemy_burst',
+                                    LedgerHit(seq, None, '501', kind, 9, None))
         assert not stats.settled and not stats.settled_boss and not stats.settlement_supplements
         assert stats.settlement_unassigned == {'hits': 4, 'hp': 36, 'shield': 0}
 
