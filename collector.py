@@ -69,6 +69,10 @@ class BattleChanged(SampleUnavailable):
     pass
 
 
+class BattleBindingChanged(BattleChanged):
+    """A battle root lost ownership, with no evidence of process loss."""
+
+
 class ProcessChanged(BattleChanged):
     """A successful lookup confirmed process absence or a different identity."""
 
@@ -111,7 +115,7 @@ def read_counter_roster(collector, *, defer_split_roster=False):
 
 def check_battle_ownership(bc, native, managed_reference, logger_owner):
     if not native or managed_reference != bc or logger_owner != bc:
-        raise BattleChanged('战局归属已变化；保留最后有效记录并重新定位')
+        raise BattleBindingChanged('战局归属已变化；保留最后有效记录并重新定位')
 
 
 def u64(data, offset=0):
@@ -337,6 +341,16 @@ class Collector:
 
     @timed('snapshot_read')
     def _read_snapshot(self, *, with_roster):
+        try:
+            return self._read_bound_snapshot(with_roster=with_roster)
+        except BattleBindingChanged:
+            # Even if the next singleton reuses the address, resolve its clock
+            # and rebuild the battle-local readers before using it again.
+            self.core.bc_addr = 0
+            self._roster_reader = None
+            raise
+
+    def _read_bound_snapshot(self, *, with_roster):
         started = time.perf_counter()
         captured_monotonic = time.monotonic()
         if time.monotonic() - self.last_pid_check > 2:
@@ -346,10 +360,10 @@ class Collector:
             self.last_pid_check = time.monotonic()
         channel = self.core._chan
         headers = channel.transaction_read(self._base_ops())
+        if headers[0] is not None and not u64(headers[0], gs.BattleControllerFields.UNITY_CACHED_PTR):
+            raise BattleBindingChanged('上一局已离场，正在重新定位')
         if any(x is None for x in headers):
             raise SampleUnavailable('本局地址已失效，请重新定位')
-        if not u64(headers[0],gs.BattleControllerFields.UNITY_CACHED_PTR):
-            raise BattleChanged('上一局已离场，正在重新定位')
         count = i32(headers[3], gs.ListInternal.SIZE)
         if not 0 <= count <= 128:
             raise SampleUnavailable('干员统计容器异常')
@@ -398,11 +412,11 @@ class Collector:
             raise SampleUnavailable('采样跨帧或读取不完整，正在重试')
         B, L, S = gs.BattleControllerFields, gs.BattleLoggerFields, gs.BattleStatsFields
         if not u64(values[0], B.UNITY_CACHED_PTR) or not u64(values[tail], B.UNITY_CACHED_PTR):
-            raise BattleChanged('战斗已离场；当前显示为最后有效记录')
+            raise BattleBindingChanged('战斗已离场；当前显示为最后有效记录')
         check_battle_ownership(self.core.bc_addr,u64(values[0],B.UNITY_CACHED_PTR),
                                u64(values[native_check]),u64(values[1],LOGGER_CONTROLLER))
         if u64(values[tail+1],LOGGER_CONTROLLER)!=self.core.bc_addr:
-            raise BattleChanged('统计记录的战局归属已变化')
+            raise BattleBindingChanged('统计记录的战局归属已变化')
         for index, off in ((0, B.UNITY_CACHED_PTR), (0, B.M_LOGGER), (0, B.LEVEL_DATA), (1, L.STATS), (2, S.CHAR_ADVANCED_STATS), (3, gs.ListInternal.ITEMS)):
             if u64(values[index], off) != u64(values[tail + index], off):
                 raise SampleUnavailable('战局对象已切换，正在重试')

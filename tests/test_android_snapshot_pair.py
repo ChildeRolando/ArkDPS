@@ -51,8 +51,9 @@ class FrameChannel:
             key, summary, head, types = blocks([0, frame * 10, 0, 0, 0, 0])
             if self.fault == 'unread_counter':
                 key = None
+            managed = self.controller + int(self.fault == 'rebound')
             values = [*headers, clock, bytes(16), key, summary, head, types,
-                      struct.pack('<Q', self.controller), *headers]
+                      struct.pack('<Q', managed), *headers]
         if roster:
             offset = len(values)
             assert operations[offset:] == [
@@ -142,6 +143,30 @@ def test_android_common_guard_still_checks_closing_lifecycle(android):
     assert retry.value.__cause__.reason == 'lifecycle_changed'
     assert channel.calls == [(10, True, True), (11, True, True)]
     assert runtime.sessions.latest_sample == baseline.sample
+
+
+@pytest.mark.parametrize('fault', ['rebound', 'torn'])
+def test_rejected_transaction_checks_for_departure_before_address_reuse(android, fault):
+    collector, channel = android
+    runtime = BattleRuntime()
+    first = runtime.poll(collector)
+    lifecycle = collector._lifecycle_reader.sample
+    opening = lifecycle()
+    bracket = iter((opening, dict(opening, battle=None, state=None, ready=False)))
+    collector._lifecycle_reader.sample = lambda: next(bracket)
+    channel.fault = fault
+    ended = runtime.poll(collector)
+    assert ended.kind == 'end' and ended.reason == 'battle_absent'
+    assert runtime.display_sample()['sum_damage'] == 100
+    collector._lifecycle_reader.sample = lifecycle
+    resolved = []
+    collector.core._resolve_battle_clock = lambda: resolved.append(1) or True
+    channel.fault = None
+    next_battle = runtime.poll(collector)
+    assert next_battle.generation == first.generation + 1
+    assert next_battle.sample['sum_damage'] == 120
+    if fault == 'rebound':
+        assert resolved == [1]
 
 
 def test_android_observer_keeps_its_original_barriers(android):

@@ -557,6 +557,51 @@ def test_observed_closing_boundary_seals_old_counters_and_discards_queued_prefix
         session.close()
 
 
+@pytest.mark.parametrize('closing', ['same', 'unknown', 'replaced'])
+def test_lost_battle_binding_does_not_imply_process_loss(monkeypatch, closing):
+    from collector import check_battle_ownership, ProcessChanged, SampleUnavailable
+
+    session, collector, calls, records = connected()
+    try:
+        first = session.read()
+        advance(session, collector)
+        source = session.observer
+        opening = collector.read_lifecycle()
+        probes = []
+
+        def lifecycle():
+            probes.append(1)
+            if len(probes) == 2:
+                if closing == 'replaced':
+                    raise ProcessChanged('new process')
+                if closing == 'unknown':
+                    raise SampleUnavailable('unconfirmed')
+            return opening
+
+        with monkeypatch.context() as patch:
+            patch.setattr(collector, 'read_lifecycle', lifecycle)
+            patch.setattr(collector, 'read', lambda: check_battle_ownership(100, 200, 100, 101))
+            with pytest.raises(ProcessChanged if closing == 'replaced' else CaptureRetry):
+                session.read()
+        assert probes == [1, 1]
+        assert source.events == [event(1)]
+        assert 'detach' not in calls
+        archives = [data for kind, data in records if kind == 'archive_ready']
+        if closing == 'replaced':
+            assert [a['battle_id'] for a in archives] == [first['battle_id']]
+            assert session.runtime.sessions.connection == 'disconnected'
+            return
+        assert not archives
+        assert session.runtime.display_sample()['sum_damage'] == first['sum_damage']
+        recovered = session.read()
+        assert recovered['battle_id'] == first['battle_id']
+        assert recovered['statistics']['rows']['char_a']['observed_damage'] == 20
+        assert not source.events and session.observer is source
+        assert calls.count('attach') == 1
+    finally:
+        session.close()
+
+
 def test_transient_frame_failure_preserves_events_until_a_reliable_pair(monkeypatch):
     session, collector, _, _ = connected()
     try:

@@ -21,7 +21,7 @@ from autochess_context import (NATIVE_AUTOCHESS_CHARACTER_COUNTERS, native_autoc
                                native_autochess_event_identity)
 from snapshot_adapter import BattleStatisticsAdapter, FrameMismatch, PairMismatch, AdapterError, MappingUnavailable
 from terminal_counters import terminal_counter_resolution
-from collector import read_counter_roster
+from collector import BattleBindingChanged, read_counter_roster
 from event_capture import (LiveEventCapture, CaptureRetry, read_event_batch,
                            acknowledge_event_batch, read_terminal_mark, source_attribution_batch,
                            read_pending_scope_prefix, read_partial_scope_prefix, confirm_sampling_mark)
@@ -1103,6 +1103,14 @@ class BattleFeed:
                     sample, roster, events = self._read_marked_snapshot(
                         collector, observer, before=before, capture=capture)
                     break
+                except (BattleBindingChanged, FrameMismatch) as exc:
+                    # The device can reject a pair before returning either half.
+                    # Close the bracket even then: only the lifecycle reader can
+                    # confirm a departure or a process replacement.
+                    self.current_lifecycle = collector.read_lifecycle()
+                    if isinstance(exc, BattleBindingChanged):
+                        raise FrameMismatch(str(exc)) from exc
+                    raise
                 except BarrierBusy as exc:
                     if attempt == 2 or time.monotonic() >= deadline:
                         raise CaptureRetry(str(exc)) from exc
