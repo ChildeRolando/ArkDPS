@@ -24,6 +24,11 @@ def test_canonical_event_store_is_in_every_backend_package_inventory():
     assert (ROOT / 'event_probe_store.js').is_file()
 
 
+def test_mumu_thread_guard_is_in_the_backend_package_inventory():
+    assert package.BACKEND.count('mumu_thread_guard.py') == 1
+    assert (ROOT / 'mumu_thread_guard.py').is_file()
+
+
 def test_bounded_settlement_readers_are_both_in_the_backend_package_inventory():
     for module in ('atomic_hp.py', 'atomic_components.py'):
         assert package.BACKEND.count(module) == 1
