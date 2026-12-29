@@ -60,6 +60,7 @@ internal static class ExperienceTests
             BuildFixture(root);
             Reducer(root);
             DiagnosticSlice(root);
+            DiagnosticContext(root);
             Consent(root);
             Task.Run(() => Delivery(root)).GetAwaiter().GetResult();
             Task.Run(() => DelayedAcknowledgement(root)).GetAwaiter().GetResult();
@@ -464,6 +465,64 @@ internal static class ExperienceTests
         Check(FeedbackDiagnostics.ValidNote("切换 HUD 后没有更新，重启可恢复。") &&
             new[] { Private, " UID 123", "a@b.com", "C:\\abc", "123 4567", "example.com", "x\ny" }
                 .All(x => !FeedbackDiagnostics.ValidNote(x)), "description constraints");
+    }
+
+    private static void DiagnosticContext(string root)
+    {
+        var at = Start.AddMinutes(4);
+        var folder = Path.Combine(root, "context");
+        var file = FileFor(Path.Combine(folder, "captures"), 'a');
+        DiagnosticEvent[] Read(string category) =>
+            FeedbackDiagnostics.Relevant(FeedbackDiagnostics.Read(folder, RunId, at, default), category);
+        string Health(int ago, string phase, int generation, string code) => Row("capture_health",
+            new { utc = at.AddSeconds(-ago), phase, generation, code, gap_ms = 15000 });
+
+        File.WriteAllLines(file, [Header(),
+            Row("connected", new { utc = at.AddSeconds(-115) }),
+            Row("connection_failed", new { utc = at.AddSeconds(-110), code = "native_permission_denied",
+                error_type = "SampleUnavailable", reason = Private }),
+            Row("observer_error", new { utc = at.AddSeconds(-105), code = "loader_verification_timeout" }),
+            Row("connection_failed", new { utc = at.AddSeconds(-100), code = "android_build_unsupported" }),
+            Row("connection_failed", new { utc = at.AddSeconds(-95), error_type = "PermissionError" }),
+            .. Enumerable.Range(0, 30).Select(i => Row("connection_failed", new
+                { utc = at.AddSeconds(-90 + 3 * i), code = Private, reason = "PermissionError" }))]);
+        var context = Read("disconnect");
+        Check(context.Length == 24 && FeedbackDiagnostics.ValidTrace("disconnect", context) &&
+            context[0] == new DiagnosticEvent(115, "connected", "ok") &&
+            context[1] == new DiagnosticEvent(105, "observer_error", "timeout") &&
+            context[2] == new DiagnosticEvent(100, "connection_failed", "unsupported") &&
+            context[3] == new DiagnosticEvent(95, "connection_failed", "permission") &&
+            context[4].Ago == 60 && context[^1].Ago == 0 && context.Skip(4).All(x => x.Detail == "other"),
+            "keep the latest distinct evidence and fill the remaining slots with the newest repeats");
+        Check(Read("lag").Length == 0, "reserve context only after filtering by issue");
+
+        File.WriteAllLines(file, [Header(),
+            Row("connection_failed", new { utc = at, error_type = "SampleUnavailable", code = "native_permission_denied" }),
+            Row("capture_error", new { utc = at, error_type = "TimeoutExpired" }),
+            Row("connection_failed", new { utc = at, code = "native_root_required", reason = "timeout" })]);
+        Check(Read("disconnect").Select(x => x.Detail).SequenceEqual(["permission", "timeout", "other"]),
+            "classify known codes and exception types without guessing from messages");
+
+        File.WriteAllLines(file, [Header(), Health(150, "stale", 1, "read_failed"),
+            Health(119, "still_stale", 1, "callback_busy"), Health(89, "still_stale", 1, "observer_retry"),
+            Health(86, "recovered", 1, "observer_retry"), Health(80, "stale", 1, "read_failed"),
+            Health(50, "still_stale", 1, "mapping_unavailable"),
+            Health(40, "still_stale", 2, "publication_delay"),
+            Row("connected", new { utc = at.AddSeconds(-35) }), Health(30, "still_stale", 2, "sample_gap"),
+            Row("capture_error", new { utc = at.AddSeconds(-28), error_type = "TimeoutError" }),
+            Health(20, "still_stale", 2, "read_failed"),
+            Row("capture_health", new { utc = at.AddSeconds(-16), phase = "still_stale", generation = 2 }),
+            Health(15, "still_stale", -1, "observer_retry")]);
+        File.WriteAllLines(FileFor(Path.Combine(folder, "captures"), 'a', 2),
+            [Header(), Health(2, "still_stale", 2, "native_clock_busy")]);
+        var health = Read("lag");
+        Check(FeedbackDiagnostics.ValidTrace("lag", health) && health.SequenceEqual([
+            new DiagnosticEvent(85, "stale", "observer_retry"), new DiagnosticEvent(85, "recovered", "over_10s"),
+            new DiagnosticEvent(50, "stale", "mapping_unavailable"), new DiagnosticEvent(40, "stale", "publication_delay"),
+            new DiagnosticEvent(30, "stale", "sample_gap"), new DiagnosticEvent(25, "capture_error", "timeout"),
+            new DiagnosticEvent(20, "stale", "read_failed"), new DiagnosticEvent(0, "stale", "native_clock_busy")]),
+            "one observation per continuing stall, isolated across recoveries, generations, connections and segments");
+        Check(health.All(x => !x.Describe().Contains('_')), "localized reasons in the preview");
     }
 
     private static async Task Feedback(string root)
