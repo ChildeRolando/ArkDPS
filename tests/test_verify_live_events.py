@@ -729,6 +729,32 @@ def f32_model_window():
     return events, publications
 
 
+@pytest.mark.parametrize('corrupt', [False, True])
+def test_mumu_reconnect_replays_each_native_addition_from_large_nonzero_baseline(tmp_path, corrupt):
+    events, publications = f32_model_window()
+    # In binary32, adding .1 then .2 here advances 3 and 6 steps of 1/32.
+    for pub, total, nominal in zip(publications, [500000, 500000.09375, 500000.28125], [0, .1, .3]):
+        pub['native_rows'][0].update(physical=total, damage=total)
+        row = dict(sources=['char_a'], observed_damage=nominal, observed_healing=0, shield_absorbed=0,
+                   damage=total, healing=0, counter_snapshot_complete=True)
+        pub.update(session='battle', rows=[], event_status='recording', statistics=dict(rows={'char_a': row}))
+    if corrupt:
+        publications[1]['native_rows'][0].update(physical=500000.125, damage=500000.125)
+    records = [dict(kind='published', data=pub) for pub in publications]
+    records.insert(1, dict(kind='drain', data={'events': events}))
+    summary = dict(head='candidate', error=None, log_header=dict(environment=dict(platform='mumu')))
+    (tmp_path / 'capture.jsonl').write_text('\n'.join(map(json.dumps, records)))
+    (tmp_path / 'summary.json').write_text(json.dumps(summary))
+    if corrupt:
+        with pytest.raises(ValueError, match='Android f32 exact counter mismatch'):
+            module.verify(tmp_path)
+    else:
+        result = module.verify(tmp_path)
+        assert result['native_counter_arithmetic'] == 'android_binary32_ordered_exact'
+        assert result['android_f32_counter_evidence']['exact_typed_checks'] == 15
+        assert not result['pc_f32_counters_verified']
+
+
 def test_pc_f32_model_checks_every_typed_endpoint_exactly_without_tolerance_fallback():
     events, publications = f32_model_window()
     result = module.check_pc_f32_counters(events, publications)

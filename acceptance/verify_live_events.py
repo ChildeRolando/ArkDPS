@@ -1770,7 +1770,14 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
     sources_with_absorption = set()
     excluded_friendly_damage = []
     single_wire = _single_settlement_wire(accepted)
-    counter_witnesses = (list(native_counter_observations(accepted)) if single_wire or pc_f32_counters else
+    environment = (summary.get('log_header') or {}).get('environment') or {}
+    # Legacy untyped damage records cannot identify the native column.
+    # A mixed typed/untyped prefix must still pass full witness validation.
+    android_typed = (summary.get('platform') != 'native_pc' and not pc_f32_counters
+                     and environment.get('platform') == 'mumu'
+                     and (single_wire or any('damage_type' in event for event in accepted
+                                             if event['kind'] in ('damage', 'healing', 'elemental_burst'))))
+    counter_witnesses = (list(native_counter_observations(accepted)) if single_wire or pc_f32_counters or android_typed else
         [(event, event['kind'], event['amount']) for event in accepted
          if event['kind'] in ('damage', 'healing') and outgoing_counter_event(event)])
     previous_time = first['game_time']
@@ -1900,9 +1907,19 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
     counter_deltas = {}
     f32_evidence = check_pc_f32_counters(accepted, publications,
         source_domain=pc_f32_source_domain or 'all') if pc_f32_counters else None
-    need_supplements = pc_f32_counters or single_wire and any(event['kind'] == 'damage_settlement'
+    # A cumulative binary32 counter rounds after *each* update. Subtracting
+    # two large endpoints and comparing to the unrounded sum loses that
+    # history. Select the model from the capture, never from a failed near().
+    # A window with only seeds has no update to attest.
+    android_evidence = None
+    if android_typed and any(event['source'] in references and event['sequence'] > references[event['source']][1]
+                             and amount > 0 for event, _, amount in counter_witnesses):
+        android_evidence = check_native_f32_counters(accepted, publications,
+            source_domain='owned', reader_profile='android')
+    exact_counters = pc_f32_counters or android_evidence is not None
+    need_supplements = exact_counters or single_wire and any(event['kind'] == 'damage_settlement'
         and event.get('damage_type') == 5 and event.get('source') is None for event in accepted)
-    supplement_evidence = check_pc_owner_counter_supplements(accepted, publications, ownership) if need_supplements else None
+    supplement_evidence = check_native_owner_counter_supplements(accepted, publications, ownership) if need_supplements else None
     if single_wire and supplement_evidence is not None:
         for owner, amount in supplement_evidence['final_nominal_supplements'].items():
             totals[owner, 'damage'] += amount
@@ -1915,7 +1932,7 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
             observed = sum(amount for event, field, amount in counter_witnesses
                            if event['source'] == source and event['sequence'] > sequence
                            and (field == 'healing' if kind == 'healing' else field != 'healing'))
-            if not pc_f32_counters:
+            if not exact_counters:
                 near(delta, observed)
             check[kind] = {'native_delta': delta, 'observed_events': observed}
         counter_deltas[source] = check
@@ -1933,7 +1950,7 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
                     and totals[owner, kind] == 0 and verified_empty_damage(row)):
                 continue
             near(totals[owner, kind], row[field])
-        if row['counter_snapshot_complete'] and not pc_f32_counters:
+        if row['counter_snapshot_complete'] and not exact_counters:
             for kind in ('damage', 'healing'):
                 near(sum(native[source][kind] for source in row['sources'] if source in native)
                      + (supplement_evidence['final_nominal_supplements'].get(owner, 0)
@@ -1963,6 +1980,10 @@ def verify(directory, *, source_owners=(), require_partial=False, require_zero=F
             'pc_f32_counters_verified': bool(f32_evidence),
             'zero_absorption_sequences': zeros,
             'shield_totals': {owner: totals[owner, 'shield_absorbed'] for owner in rows}}
+    if android_evidence is not None:
+        result.update(native_counter_arithmetic='android_binary32_ordered_exact',
+                      android_f32_counter_evidence=android_evidence,
+                      android_owner_counter_checks=supplement_evidence['checks'])
     if f32_evidence is not None:
         result['pc_f32_counter_evidence'] = f32_evidence
         result['pc_owner_counter_supplement_evidence'] = supplement_evidence
