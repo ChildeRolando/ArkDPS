@@ -194,6 +194,8 @@ Android 2.7.91 的实机跟踪确认，维什戴尔、机械师及其召唤物�
 
 `app.py` 的窗口、`start.cmd` 和 `--capture-seconds` 共用 `CollectionSession`。默认事件端点为 `127.0.0.1:27043`，`--frida-remote host:port` 可覆盖端点，`--no-events` 或 API 的 `frida_remote=None` 可以关闭事件。源码和命令行采集沿用开发者准备的端点。采集结束时卸载此次会话的脚本。
 
+Android 15（API 35）的 MuMu 游戏进程内有每 4 秒检查线程名的既有线程，看到 Frida 自建线程名后会直接让进程以退出码零结束（见下文 2026-12-29 记录）。当前候选在 MuMu `FridaEventObserver.start()` 建立 emulated 会话前，仅在 Android 主版本 ≥ 15 时尽力启动一个 native realm 的线程名保护会话：先等扫描线程完成一次周期，再把进程中匹配 Frida 名称的线程通过 `/proc/self/task/<tid>/comm` 改成本地普通名称，并在用户脚本加载前后及之后每 50ms 复查。保护会话与事件观察者同寿命，停止时随观察者一起卸载；设备信息不可用、Android 较低版本或辅助会话失败时保持原有接入路径。实现见 [mumu_thread_guard.py](../mumu_thread_guard.py)，单元测试见 [tests/test_mumu_thread_guard.py](../tests/test_mumu_thread_guard.py)。
+
 MuMu 连接先校验进程身份与游戏版本，通过只读通道确认已登录大厅或战局已就绪。即使快速检查成功，也要先定位持续采样所需的生命周期读取器，核实运行中的构建，才能启动事件观察者。定位暂不可用时沿用初始化阶段的重试间隔。端点准备完成后，再通过已绑定的读取器核对场景与进程身份。若已进入转场，继续等待，已定位的战局仍可发布有效的伤害和治疗快照。快速检查未通过时也可用这个读取器证明场景已就绪。进程替换或版本失效会中止本次连接，关闭已创建的观察者。日志中的 `observer_game_init_probe` 记录快速检查和备用检查的结果。
 
 快照与编队暂时跨帧、`SampleUnavailable` 或 `RosterUnavailable` 会重试，保留观察器队列，不制造事件缺口。基线要求前后标记同帧同时间、序号及回调入口计数一致，并且没有在途回调。战斗中首次接入时，以首个稳定配对为事件覆盖起点，基础快照保留此前已采集的累计。后续同样取得稳定配对，再提交有序事件和水位。真实换局/时钟回退拒绝串局；观察器丢失、来源冲突或序列缺口封存事件覆盖，正常采集入口仍可继续原生累计。未知护盾机制关闭覆盖。自然结束只有最终水位已到结束时间时才保持覆盖完整，接敌尾部按结束时间截断。
@@ -215,6 +217,14 @@ MuMu 连接先校验进程身份与游戏版本，通过只读通道确认已登
 两次对照在只跟踪目标进程及其线程的独立内核跟踪实例中捕获到整组退出。正常加载路径和停在脚本创建前的路径中，调用 `exit_group` 的都是挂载前已有的 `pool-3-thread-1`。Android 各次均报告 `EXIT_SELF`，退出码为零。只建立原生会话、不加载 ARM 代理也出现相同退出。另一次用官方 17.32.3 客户端及服务端对照仍然退出。线程名称和最后到达的采集步骤均不足以确定调用方所属组件或退出原因。尚无证据表明调整脚本、切换版本或重复挂载能恢复逐次统计。此现象与 Android 12 重复挂载时的原生信号退出分开记录。
 
 本机验收目录 `mumu-android15-20261229/` 中的 `exit-replay.json` 保存了逐轮核验结果，`first-i/steps.jsonl` 和 `first-j/steps.jsonl` 保存了两次内核归类。内核跟踪只用于专项实验。本次诊断补丁按进程身份和时间窗核对 Android 退出记录，缺证时在原有超时预算内补查一次。反馈中的 `mumu_attach_step` 表示宿主最后到达的步骤。仅有明确的自行退出码时才区分零和非零。诊断不改变统计模式、首次接入条件或重连策略。
+
+### 2026-12-29 根因定位与线程名兼容保护
+
+同一环境（MuMu 6.8.8.0、Android 15 API 35、官服 2.8.01、Frida 17.26.1）的后续只读实验取得根因证据：Android 15 的游戏进程内存在一个每约 4 秒运行一次的既有线程 `pool-3-thread-1`，它逐个打开 `/proc/self/task/<tid>/status`，每字节读取一次直到读到 `Name:` 行。关键时刻的独立内核跟踪显示，它读到 Frida 线程 `gmain` 的 `status` 后没有继续读完该文件，紧接着调用 `sys_exit_group(error_code: 0)`（绕过 libc 退出函数），随后全部线程 `sched_process_exit`。同名等待线程有 2 秒与 4 秒两种周期，只有 4 秒的在 `/proc/self/task` 上触发退出。Android 12 实例没有这个 `pool-3-thread-1` 扫描线程，因此原有挂载在 Android 12 上存活。游戏安全库 `libtersafe2.so` 静态字符串包含 `/proc/%d/task/%d/status`、`TracerPid` 和 `safe_ptrace` 等路径；没有取得动态调用栈，不能确认该线程属于哪一个保护组件。
+
+复现与对照覆盖了只建立会话、只加载 native 代理、官方 Frida 17.32.3、不同脚本内容等路径，均在下一扫描周期退出；在进程外用 `adb shell` 写 `/proc/<tid>/comm` 被拒绝，而在本进程 Frida 内用 `File.writeAllText('/proc/self/task/<tid>/comm', ...)` 可将本进程其他线程改名并回读确认。基于此新增 `mumu_thread_guard.py`：`FridaEventObserver` 对 Android ≥ 15 先通过 `schedstat` 等扫描线程完成一次周期，再建立 native realm 辅助会话；辅助脚本用 libc `opendir`/`readdir` 枚举 `/proc/self/task`，将 `gmain`、`gdbus`、`gum-js-loop`、`pool-spawner`、`pool-0`/`pool-N`、`frida-agent-emu` 等 Frida 线程名重命名为普通短名，并在 50ms 周期内复查新线程。它不调用 `Process.enumerateThreads()`（在 emulated realm 会触发 ARM 代理 SIGABRT，见上文 Android 12 记录），仅修改本进程内的线程显示名。辅助会话失败、非 Android 15 或设备命令不可用时自动跳过，保持原接入路径。
+
+2026-12-29 实机验证：真实 `CollectionSession`、观察者租约和完整事件探针在该 Android 15 实例的大厅 9.30 秒内到达 `ready`（`mumu_attach_step=ready`），8 秒观察窗口内游戏进程存活并跨越约两轮 4 秒扫描，11 个 Frida 线程已改名；映射仍只有一组 ARM 代理（inode 3932279）和一份 native memfd（inode 20043），租约归属校验通过。关闭采集器后游戏继续存活。同一进程再次连接时租约复核为 `reuse`，观察者再次 `ready` 且存活，关闭后仍存活。验证不包括战斗内事件对账、长时间运行、Android 16+ 或其他游戏的保护变化；本段验证时游戏在大厅，未进入关卡。证据归档在 [runtime/mumu-android15-thread-guard-20261229/](../runtime/mumu-android15-thread-guard-20261229/)（含内核跟踪片段、两次实机探针日志、设备属性和脚本）；前序诊断报告见本机 `.codex/visualizations/2026/12/28/01a2bd2f-7d69-7cd3-bc57-7dc4a4437703/mumu-android15-20261229/Android15首次挂载实机诊断.md`。代码候选提交为 `dad9178`（基于 `dcbfdeb` 的 `codex/fix-issue-113` 分支）。
 
 ## 宿主机实机操作
 
