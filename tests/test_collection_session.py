@@ -94,6 +94,123 @@ def test_shared_entry_attaches_before_locating_and_publishes_core_result():
     assert calls[-2:] == ['detach', 'collector_close']
 
 
+def test_observer_waits_for_its_lifecycle_dependency_before_preparation(monkeypatch):
+    current, collector, calls = session()
+    collector.observer_requires_lifecycle = True
+    now = 0.
+    monkeypatch.setattr('collection_session.time.monotonic', lambda: now)
+
+    def locate():
+        calls.append('locate')
+        if now < 5:
+            raise SampleUnavailable('loading')
+
+    collector.locate_lifecycle = locate
+    collector.observer_lifecycle_ready = lambda: calls.append('confirm') or True
+    current.prepare_observer = lambda: (calls.append('prepare') is None, '')
+    try:
+        current.connect()
+        assert current.event_status == 'waiting_game_init'
+        for now in (.5, 1., 2., 4.):
+            with pytest.raises(CaptureRetry):
+                current.read()
+        assert calls == ['transport', 'locate']
+        now = 5.
+        current.wait_for_game_init(wait_seconds=0)
+        assert calls == ['transport', 'locate', 'locate', 'prepare', 'confirm', 'attach']
+        assert current.capture.observer is current.observer is not None
+        assert current.read()['state'] == 2
+    finally:
+        current.close()
+
+
+def test_preparation_cannot_carry_scene_readiness_across_a_transition(monkeypatch):
+    from collector import Collector as AndroidCollector
+
+    current, collector, calls = session()
+    collector.observer_requires_lifecycle = AndroidCollector.observer_requires_lifecycle
+    now = 0.
+    monkeypatch.setattr('collection_session.time.monotonic', lambda: now)
+    ready = iter((False, True))
+    current.prepare_observer = lambda: (calls.append('prepare') is None, '')
+    collector.observer_lifecycle_ready = lambda: calls.append('confirm') or next(ready)
+    try:
+        current.connect()
+        assert calls == ['transport', 'lifecycle', 'prepare', 'confirm']
+        assert current.observer is None
+        first = current.read()
+        assert first['event_status'] == 'waiting_game_init'
+        now = 1.
+        collector.frame, collector.game_time, collector.damage = 2, 1, 120
+        second = current.read()
+        assert second['battle_id'] == first['battle_id']
+        assert second['statistics']['rows']['char_a']['damage'] == 120
+        assert calls.count('attach') == calls.count('lifecycle') == 1
+        assert calls[-2:] == ['confirm', 'attach']
+    finally:
+        current.close()
+
+
+@pytest.mark.parametrize('failure', [ProcessChanged, UnsupportedVersion])
+def test_source_invalidated_during_observer_recovery_stops_publication(failure):
+    current, collector, calls = session()
+    collector.observer_requires_lifecycle = True
+    collector.observer_lifecycle_ready = lambda: True
+    original = collector.read_lifecycle
+    stage = 'level_a'
+    collector.read_lifecycle = lambda: dict(original(), metadata=dict(stage_id=stage, evidence='fixture'))
+    try:
+        current.connect()
+        first = current.read()
+        current.observer.status = ObserverStatus.FAILED
+        stage = 'level_b'
+        collector.damage = 0
+
+        def invalid():
+            raise failure('invalidated')
+
+        collector.observer_lifecycle_ready = invalid
+        with pytest.raises(failure, match='invalidated'):
+            current.read()
+        assert calls.count('attach') == calls.count('detach') == 1
+        assert current.runtime.display_sample()['battle_id'] == first['battle_id']
+    finally:
+        current.close()
+
+
+@pytest.mark.parametrize('failure', [ProcessChanged, UnsupportedVersion])
+@pytest.mark.parametrize('phase', ['locate', 'prepare', 'confirm', 'start'])
+def test_source_invalidated_during_connection_cannot_degrade_to_snapshots(phase, failure):
+    current, collector, calls = session()
+    collector.observer_requires_lifecycle = True
+    records = []
+    current.audit = lambda kind, data: records.append(kind)
+
+    def invalid():
+        raise failure('invalidated')
+
+    collector.observer_lifecycle_ready = lambda: True
+    if phase == 'locate':
+        collector.locate_lifecycle = invalid
+    elif phase == 'prepare':
+        current.prepare_observer = invalid
+    elif phase == 'confirm':
+        collector.observer_lifecycle_ready = invalid
+    else:
+        class InvalidObserver(LiveObserver):
+            def start(self):
+                invalid()
+        current.observer_factory = InvalidObserver
+    try:
+        with pytest.raises(failure, match='invalidated'):
+            current.connect()
+        assert current.observer is None
+        assert 'attach' not in calls and 'observer_ready' not in records
+        assert calls.count('detach') == (1 if phase == 'start' else 0)
+    finally:
+        current.close()
+
+
 @pytest.mark.parametrize('audit_error', [OSError('journal unavailable'), PermissionError('journal denied')])
 def test_observer_ready_diagnostic_failure_preserves_healthy_source_and_event_reads(audit_error):
     current, collector, calls = session()

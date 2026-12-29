@@ -3468,7 +3468,7 @@ class BattleRuntime:
 
     def poll(self, collector, observer=None, *, prepare_observer=None):
         """Prepare event recovery only after the feed confirms a new battle."""
-        from collector import SampleUnavailable, BattleChanged, ProcessChanged, SnapshotGap
+        from collector import SampleUnavailable, BattleChanged, ProcessChanged, SnapshotGap, UnsupportedVersion
         from roster import RosterUnavailable
         from tools.stage_global_state.memory import ReadFailure
         stage = 'acknowledge'
@@ -3515,6 +3515,8 @@ class BattleRuntime:
             raise
         except ObserverReadRetry as error:
             raise CaptureRetry(str(error)) from error
+        except UnsupportedVersion:
+            raise
         except (SampleUnavailable, RosterUnavailable, FrameMismatch, ReadFailure) as exc:
             if isinstance(exc, ProcessChanged):
                 self.process_changed()

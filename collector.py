@@ -152,6 +152,10 @@ def decode_character(key, summary, type_head, types, names):
 
 
 class Collector:
+    # A boot probe only checks the scene. The persistent reader also verifies
+    # the loaded build and must be usable before starting an event source.
+    observer_requires_lifecycle = True
+
     def __init__(self, adb=DEFAULT_ADB, serial=DEFAULT_SERIAL, log=print, *, state_dir=None):
         self.log = log
         runtime = Path(state_dir) if state_dir is not None else ROOT / 'runtime'

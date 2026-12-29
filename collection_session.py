@@ -73,6 +73,7 @@ class CollectionSession:
         self.event_error = None
         self._next_boot_check = float('-inf')
         self._next_lifecycle_locate = float('-inf')
+        self._lifecycle_bound = False
         self._last_boot_probe = None
         self._enemy_session = None
         self._enemy_last_poll = float('-inf')
@@ -134,6 +135,7 @@ class CollectionSession:
         if self.runtime is None:
             self.enable_lifecycle()
         self.collector.connect(locate=False)
+        self._lifecycle_bound = False
         process = collector_process(self.collector)
         self.audit('connected', {'diagnostics': vars(self.collector.diagnostics),
                                  'pid': process.pid,
@@ -171,7 +173,7 @@ class CollectionSession:
         source = 'build_metadata'
         if not self.collector.observer_boot_ready():
             fast_reason = getattr(self.collector, 'observer_boot_reason', None)
-            lifecycle_bound = self.runtime is not None and self.capture is not None
+            lifecycle_bound = self._lifecycle_bound
             lifecycle_ready = getattr(self.collector, 'observer_lifecycle_ready', None)
             # A provider must explicitly supply this readiness proof. Native
             # PC keeps its VM initialization gate; scene presence cannot replace it.
@@ -187,9 +189,14 @@ class CollectionSession:
             if not fallback_ready:
                 return False
             source = 'lifecycle'
+        if getattr(self.collector, 'observer_requires_lifecycle', False) and not self._lifecycle_bound:
+            try:
+                self._locate_pending_lifecycle()
+            except CaptureRetry:
+                return False
         self._audit_diagnostic('observer_game_init_ready', {'pid': pid, 'source': source})
         self._finish_connect()
-        return True
+        return self.event_status != WAITING_GAME_INIT
 
     def _finish_connect(self):
         if self._observer_requested():
@@ -199,19 +206,23 @@ class CollectionSession:
     def _start_capture(self):
         if self.runtime is not None:
             self.collector.event_capability = dict(status=self.event_status, error=self.event_error)
-            if self.capture is None:
-                self.collector.locate_lifecycle()
-                self.audit('lifecycle_header', {'feed': self.runtime.feed.id})
+            self._bind_lifecycle()
         if self.capture is None:
             self.capture = LiveEventCapture(self.collector, self.observer, audit=self.audit)
 
-    def _start_pending_lifecycle(self):
+    def _bind_lifecycle(self):
+        if not self._lifecycle_bound:
+            self.collector.locate_lifecycle()
+            self._lifecycle_bound = True
+            self.audit('lifecycle_header', {'feed': self.runtime.feed.id})
+
+    def _locate_pending_lifecycle(self):
         if (self._is_native_pc() or self.runtime is None
                 or not callable(getattr(self.collector, 'observer_lifecycle_ready', None))
                 or time.monotonic() < self._next_lifecycle_locate):
             raise CaptureRetry('等待游戏初始化')
         try:
-            self._start_capture()
+            self._bind_lifecycle()
         except (BattleChanged, UnsupportedVersion):
             raise
         except (OSError, RuntimeError, UnicodeError) as exc:
@@ -269,6 +280,13 @@ class CollectionSession:
                 ok, detail = self.prepare_observer()
                 if not ok:
                     raise RuntimeError(detail)
+            # Endpoint preparation can outlive the scene or process checked
+            # at boot. Require a new proof from the bound read-only source.
+            if (getattr(self.collector, 'observer_requires_lifecycle', False)
+                    and not self.collector.observer_lifecycle_ready()):
+                self.event_status = WAITING_GAME_INIT
+                self._next_boot_check = time.monotonic() + _BOOT_POLL_PERIOD
+                return False
             if self.observer_factory is None:
                 from event_observer import FridaEventObserver, NativePcFridaObserver
                 self.observer_factory = NativePcFridaObserver if self._is_native_pc() else FridaEventObserver
@@ -296,6 +314,10 @@ class CollectionSession:
                 'remote': self.frida_remote, **getattr(self.observer, 'probe_modes', {}),
             })
             return True
+        except (BattleChanged, UnsupportedVersion):
+            # The snapshot source is invalid too. Never report a usable fallback.
+            self._retire_observer()
+            raise
         except Exception as exc:
             self.event_status, self.event_error = 'failed', str(exc)
             failure = {'reason': str(exc), 'error_type': type(exc).__name__}
@@ -458,7 +480,8 @@ class CollectionSession:
     def read(self):
         try:
             if not self._finish_when_game_ready() and self.capture is None:
-                self._start_pending_lifecycle()
+                self._locate_pending_lifecycle()
+                self._start_capture()
         except ProcessChanged:
             if self.runtime is not None and self.capture is not None:
                 self.runtime.process_changed()
@@ -552,6 +575,8 @@ class CollectionSession:
                 without_events = self.events_paused or snapshot_fallback
                 observation = self.runtime.poll(self.collector, None if without_events else self.observer,
                     prepare_observer=None if without_events else self._prepare_battle_observer)
+        except UnsupportedVersion:
+            raise
         except (CaptureRetry, ObserverReadRetry, FrameMismatch, RosterUnavailable, SampleUnavailable) as exc:
             if not isinstance(exc, BattleChanged):
                 self._enter_native_snapshot_fallback()
