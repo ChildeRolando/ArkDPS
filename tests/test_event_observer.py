@@ -180,6 +180,9 @@ def test_android_live_transport_loss_reconnects_but_cannot_ack_the_old_cursor(mo
     old, script = observer.session, observer.script
     old.detach(reason)
     assert observer.should_reconnect_android()
+    assert observer.detach_reason == reason
+    with pytest.raises(ObserverReadRetry):
+        observer.mark()
     assert observer.retry_accepted_ack(1, receipt) is None
     assert observer._acknowledged_sequence == 0
     observer.stop()

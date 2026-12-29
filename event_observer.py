@@ -79,6 +79,7 @@ class FridaEventObserver:
         self._request_id = 0
         self._pending_request = None
         self._reconnect_session = None
+        self.detach_reason = None
         self._accepted_ack_receipt = None
         self._verified_terminal_read = None
         reset_probe_cursor(self)
@@ -156,6 +157,7 @@ class FridaEventObserver:
                     and crash is None and self._ack_error is None
                     and reason in ('application-requested', 'connection-terminated', 'device-lost')):
                 self._reconnect_session = self.session
+                self.detach_reason = reason
             else:
                 self._reconnect_session = None
             self.target_detached = reason != 'application-requested'
@@ -245,6 +247,8 @@ class FridaEventObserver:
     def _request(self, operation, *, timeout=None, **arguments):
         script = self.script
         if self.status != ObserverStatus.READY or script is None:
+            if self.should_reconnect_android():
+                raise ObserverReadRetry('observer detached before request')
             raise RuntimeError(self.error or f'observer is {self.status.value}')
         if _android_session_closed(self):
             raise ObserverReadRetry('waiting for observer detach notification')
@@ -261,7 +265,8 @@ class FridaEventObserver:
                 script.post(dict(type='arkdps-event-request', id=pending.id,
                                  operation=operation, **arguments))
             except Exception as exc:
-                if self.status == ObserverStatus.READY and _android_session_closed(self):
+                if self.should_reconnect_android() or (
+                        self.status == ObserverStatus.READY and _android_session_closed(self)):
                     # The callback may lag the local transport state. An ACK
                     # interrupted here is unknown, not a protocol rejection.
                     raise ObserverReadRetry('observer detached during request') from exc
@@ -427,6 +432,7 @@ class FridaEventObserver:
 
     def _release(self):
         self._reconnect_session = None
+        self.detach_reason = None
         self._verified_terminal_read = None
         self._accepted_ack_receipt = None
         # Both releases must be attempted. Keep failed handles available for a

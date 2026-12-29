@@ -367,3 +367,24 @@ def test_numeric_sampling_context_journal_has_bounded_schema(tmp_path, debug, fa
     else:
         assert 'code' not in row and 'replay_ticket' not in row and 'replay_reason_codes' not in row
     assert 'PRIVATE' not in repr(row)
+
+
+def test_mumu_observer_recovery_in_normal_logs_is_traceable_without_device_details(tmp_path):
+    events = [
+        ('observer_disconnected', dict(iteration=1, generation=3, code='connection-terminated')),
+        ('observer_waiting', dict(code='inspection_failed')),
+        ('observer_starting', dict(agent='reuse')),
+        ('observer_ready', dict(iteration=1)),
+        ('observer_recovered', dict(iteration=1, frame=228, sequence=5)),
+        ('observer_disconnected', dict(iteration=2, generation=1, code='device-lost')),
+        ('observer_recovery_failed', dict(iteration=2, code='invalid_baseline')),
+    ]
+    with DesktopCaptureJournal(tmp_path, encoder=json_value, warn=pytest.fail,
+                               header=_test_header) as journal:
+        for kind, value in events:
+            journal.write(kind, dict(value, remote='private', message='private'))
+    log, = tmp_path.glob('wpf-*.jsonl')
+    rows = _records(log)[1:]
+    for row in rows:
+        assert row['data'].pop('utc')
+    assert [(r['kind'], r['data']) for r in rows] == events

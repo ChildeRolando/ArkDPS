@@ -8,7 +8,7 @@ from capture_cli import json_value
 from collection_session import WAITING_OBSERVER
 from collector import ProcessChanged
 from event_capture import CaptureRetry
-from event_observer import ObserverStatus
+from event_observer import ObserverReadRetry, ObserverStatus
 from test_collection_session import LiveObserver, event
 from test_mumu_observer_residency import guarded, SERVER
 
@@ -127,6 +127,120 @@ def test_detached_process_change_does_not_grant_hot_reconnect():
         collector._check_process_identity = changed
         with pytest.raises(ProcessChanged):
             session.read()
-        assert calls.count('attach') == 1 and not any(r['kind']=='observer_recovered' for r in records)
+        assert calls.count('attach') == 1 and not any(r['kind'] == 'observer_recovered' for r in records)
+    finally:
+        session.close()
+
+
+def test_detach_before_first_watermark_backs_off_and_discards_old_ack():
+    class BeforeMark(Detachable):
+        def mark(self):
+            if self.calls.count('attach') == 2:
+                self.disconnect()
+                raise ObserverReadRetry('detached between marks')
+            return super().mark()
+
+    session, collector, calls, records = open_session(BeforeMark)
+    try:
+        session.read()
+        hit(session, collector, 8)
+        session.runtime._pending_event_ack = (session.observer, 1, object())
+        session.observer.disconnect()
+        step(collector, 1)
+        for _ in range(3):
+            with pytest.raises(CaptureRetry):
+                session.read()
+        assert session.runtime._pending_event_ack is None
+        assert session.android_recovering and calls.count('attach') == 2
+        session._next_boot_check = 0
+        assert session.read()['event_watermark']['sequence'] == 0
+        assert hit(session, collector, 12)['statistics']['rows']['char_a']['observed_damage'] == 12
+        assert calls.count('attach') == 3
+        assert [r['data']['iteration'] for r in records if r['kind'] == 'observer_disconnected'] == [1, 2]
+        assert [r['data']['iteration'] for r in records if r['kind'] == 'observer_recovered'] == [2]
+        assert sum(r['kind'] == 'event_capture_segment' for r in records) == 1
+    finally:
+        session.close()
+
+
+def test_lobby_after_detach_is_ready_without_claiming_a_battle_watermark():
+    session, collector, calls, records = open_session()
+    try:
+        session.read()
+        session.observer.disconnect()
+        collector.read_lifecycle = lambda: dict(battle=None, state=0, ready=False, transiting=False,
+                                                source='home', target='')
+        for _ in range(3):
+            with pytest.raises(CaptureRetry):
+                session.read()
+        assert session.event_status == 'ready' and not session.android_recovering
+        assert session.runtime.sessions.state == 'waiting'
+        assert calls.count('attach') == 2
+        assert not any(r['kind'] == 'observer_recovered' for r in records)
+        del collector.read_lifecycle
+        step(collector, 0)
+        assert session.read()['event_status'] == 'recording'
+        assert not any(r['kind'] == 'observer_recovered' for r in records)
+    finally:
+        session.close()
+
+
+def test_pause_receipt_retries_in_place_on_new_producer():
+    class Pausable(Detachable):
+        capture_pause_supported = True
+        capture_paused = False
+        generation = 0
+
+        def set_capture_paused(self, paused, revision):
+            if self.calls.count('attach') == 2 and not getattr(self, 'busy_seen', False):
+                self.busy_seen = True
+                raise ObserverReadRetry('busy')
+            if paused != self.capture_paused:
+                self.generation += 1
+            self.capture_paused = paused
+            return dict(revision=revision, paused=paused, sequence=self.sequence,
+                        capture_generation=self.generation)
+
+    session, collector, calls, records = open_session(Pausable)
+    try:
+        session.read()
+        session.set_events_paused(True, 1)
+        session.observer.disconnect()
+        step(collector, 4)
+        with pytest.raises(CaptureRetry):
+            session.read()
+        replacement = session.observer
+        assert session.android_recovering and replacement is not None
+        assert session.read()['event_status'] == 'paused'
+        assert session.observer is replacement and replacement.capture_paused
+        assert not session.android_recovering
+        session.set_events_paused(False, 2)
+        assert session.read()['event_status'] == 'recording'
+        assert hit(session, collector, 12)['statistics']['rows']['char_a']['observed_damage'] == 12
+        assert calls.count('attach') == 2
+        assert [r['data']['reason'] for r in records if r['kind'] == 'event_capture_segment'] == [
+            'event_capture_paused', 'event_capture_resumed']
+    finally:
+        session.close()
+
+
+def test_invalid_producer_baseline_is_not_an_endless_recovery_wait():
+    class BadMark(Detachable):
+        def mark(self):
+            if self.calls.count('attach') == 2:
+                raise RuntimeError('invalid observer mark')
+            return super().mark()
+
+    session, collector, calls, records = open_session(BadMark)
+    try:
+        session.read()
+        session.observer.disconnect()
+        step(collector, 5)
+        with pytest.raises(RuntimeError, match='invalid observer mark'):
+            session.read()
+        assert not session.android_recovering
+        assert any(r['kind'] == 'observer_recovery_failed' for r in records)
+        assert not any(r['kind'] == 'observer_recovered' for r in records)
+        assert calls.count('attach') == 2
     finally:
         session.close()

@@ -356,14 +356,10 @@ class CollectionSession:
             self.observer.start()
             if self._observer_lease:
                 self._observer_lease.confirm()
-            if reconnect and self.events_paused:
-                reply = self.observer.set_capture_paused(True, self._pause_revision)
-                if reply.get('paused') is not True or reply.get('revision') != self._pause_revision:
-                    raise ObserverPending('inspection_failed', '等待恢复事件暂停状态。')
-                self._event_capture_generation = reply['capture_generation']
             self.event_status = 'ready'
             self._audit_diagnostic('observer_ready', {
                 'remote': self.frida_remote, **getattr(self.observer, 'probe_modes', {}),
+                **({'iteration': self._recovery_iteration} if reconnect else {}),
             })
             return True
         except ObserverPending as exc:
@@ -429,7 +425,9 @@ class CollectionSession:
 
     @property
     def android_recovering(self):
-        return self._android_recovery is not None
+        # A ready endpoint awaiting a battle sample can serve controls and
+        # diagnostics already. In the lobby that sample may never arrive.
+        return self._android_recovery in ('attach', 'pause')
 
     def _android_detached(self):
         # Only an admitted MuMu provider may signal physical session loss.
@@ -441,28 +439,51 @@ class CollectionSession:
 
     def _recover_android_observer(self):
         if self._android_detached():
+            repeated = self._android_recovery in ('baseline', 'pause')
             self._android_recovery = 'attach'
+            self._recovery_iteration += 1
             self._next_boot_check = float('-inf')
             self._audit_diagnostic('observer_disconnected', {
-                'iteration': self._recovery_iteration + 1,
+                'iteration': self._recovery_iteration,
+                'code': getattr(self.observer, 'detach_reason', None),
                 'generation': self.runtime.sessions.generation,
             })
-        if self._android_recovery != 'attach':
+            if repeated:
+                self._retire_observer(keep_lease=True)
+                self._wait_for_observer(ObserverPending(
+                    'endpoint_unavailable', '事件会话反复断开，稍后自动重试。'))
+        if not self.android_recovering:
             return
-        if time.monotonic() < self._next_boot_check or not self._attach_observer(reconnect=True):
-            raise CaptureRetry(self.event_error)
+        if self._android_recovery == 'attach':
+            if time.monotonic() < self._next_boot_check or not self._attach_observer(reconnect=True):
+                raise CaptureRetry(self.event_error)
+        if self.events_paused:
+            # A busy pause barrier owns this new script. Retry its receipt
+            # in place, without installing a second producer or a new segment.
+            self._android_recovery = 'pause'
+            try:
+                reply = self.observer.set_capture_paused(True, self._pause_revision)
+            except ObserverReadRetry as exc:
+                raise CaptureRetry(str(exc)) from exc
+            if (reply.get('paused') is not True or reply.get('revision') != self._pause_revision
+                    or type(reply.get('capture_generation')) is not int):
+                raise RuntimeError('事件暂停确认与请求不匹配')
+            self._event_capture_generation = reply['capture_generation']
+            self.event_status = 'paused'
+            self.collector.event_capability = dict(status='paused', error=None)
+            self._android_recovery = self._observer_generation = None
+            return
         # The replacement script starts an independent sequence. Do not give
         # it the previous queue's cursor, pending ACK or control tail.
         sessions = self.runtime.sessions
-        if (not self.events_paused and sessions.latest_sample is not None
-                and sessions.state in ('playing', 'frozen')):
+        if sessions.latest_sample is not None and sessions.state in ('playing', 'frozen'):
             boundary = self.runtime.begin_observer_recovery_segment()
             self.capture = LiveEventCapture(self.collector, self.observer, audit=self.audit)
             self.audit('event_capture_segment', boundary)
             self._drain_archives()
         self._observer_generation = None
         self.collector.event_capability = dict(status='ready', error=None)
-        self._android_recovery = 'baseline' if not self.events_paused else None
+        self._android_recovery = 'baseline'
 
     def _prepare_battle_observer(self, observation):
         generation = observation.generation
@@ -558,6 +579,8 @@ class CollectionSession:
             if not self.runtime.control_tail_ready(sequence):
                 raise ObserverReadRetry('等待暂停前已采集尾部接纳和确认')
         self.events_paused = paused
+        if paused and self._android_recovery == 'baseline':
+            self._android_recovery = None
         self._pause_revision = revision
         if hasattr(self.collector, 'event_identity_only'):
             self.collector.event_identity_only = False if paused else self._event_identity_only
@@ -710,6 +733,8 @@ class CollectionSession:
             raise CaptureRetry('事件源失效，切换独立累计采样')
         if self.runtime.sessions.capture is not None:
             self.capture = self.runtime.sessions.capture
+        if self._android_recovery == 'baseline' and observation.kind in ('waiting', 'end'):
+            self._android_recovery = None
         if (observation.kind not in ('sample', 'terminal') or observation.sample is None
                 or observation.generation != self.runtime.sessions.generation):
             raise CaptureRetry(f'lifecycle: {observation.kind}/{observation.reason}')
@@ -730,10 +755,14 @@ class CollectionSession:
         if snapshot_fallback:
             sample['event_recovery'] = 'restart_game'
         if self._android_recovery == 'baseline':
+            if status == 'gap' and not self._android_detached():
+                self._android_recovery = None
+                self._audit_diagnostic('observer_recovery_failed', {
+                    'iteration': self._recovery_iteration, 'code': 'invalid_baseline'})
+                raise RuntimeError(sample.get('event_error') or '新观察器的首个事件水位无效')
             if status != 'recording' or sample.get('event_watermark') is None:
                 raise CaptureRetry('等待新观察器的首个可靠事件水位')
             self._android_recovery = None
-            self._recovery_iteration += 1
             self._audit_diagnostic('observer_recovered', {
                 'iteration': self._recovery_iteration, 'frame': sample['frame'],
                 'sequence': sample['event_watermark']['sequence'],
