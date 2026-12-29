@@ -21,7 +21,8 @@ from autochess_context import (NATIVE_AUTOCHESS_CHARACTER_COUNTERS, native_autoc
                                native_autochess_event_identity)
 from snapshot_adapter import BattleStatisticsAdapter, FrameMismatch, PairMismatch, AdapterError, MappingUnavailable
 from terminal_counters import terminal_counter_resolution
-from collector import BattleBindingChanged, read_counter_roster
+from collector import (BattleBindingChanged, BattleChanged, ProcessChanged, SampleUnavailable,
+                       SnapshotGap, UnsupportedVersion, read_counter_roster)
 from event_capture import (LiveEventCapture, CaptureRetry, read_event_batch,
                            acknowledge_event_batch, read_terminal_mark, source_attribution_batch,
                            read_pending_scope_prefix, read_partial_scope_prefix, confirm_sampling_mark)
@@ -44,12 +45,14 @@ from event_probe import (CallbackBusyMark, PublicationPending, MuMuAutoChessProb
                          fresh_terminal_counter_tail)
 from event_stream import StreamGap, BarrierBusy, baseline_barrier
 from panel_model import team_status
-from roster import RosterSnapshot
+from roster import RosterSnapshot, RosterUnavailable
+from tools.stage_global_state.memory import ReadFailure
 
 
 NATIVE_PC_AUTOCHESS_SCOPE_UNVERIFIED = 'native_pc_autochess_scope_unverified'
 ANDROID_PRESENCE_INTERVAL = 1.
 ANDROID_PRESENCE_UNIT_LIMIT = 128
+_PAIR_REJECTIONS = (SampleUnavailable, RosterUnavailable, FrameMismatch, ReadFailure)
 
 
 @dataclass(frozen=True)
@@ -755,6 +758,7 @@ class BattleFeed:
         self.retired_session = None
         self.native_session = None
         self.terminal = False
+        self._finishing_generation = None
         self._terminal_retry_started = None
         self._terminal_retry_attempts = 0
         self.current_lifecycle = None
@@ -812,6 +816,45 @@ class BattleFeed:
         if detail is not None and isinstance(diagnostic, dict) and diagnostic:
             detail['diagnostic'] = deepcopy(diagnostic)
         return self._emit('gap', reason=reason, read_error=detail)
+
+    @staticmethod
+    def _leaving_level(scene):
+        return (scene.get('transiting') and scene.get('source', '').startswith('level_')
+                and scene.get('target') == 'battle_finish')
+
+    def _closing_boundary(self, before, error, *, same_battle, observer, capture):
+        """Keep independent lifecycle evidence even when the counters were rejected."""
+        after = self.current_lifecycle
+        if not after or after is before or 'battle' not in after or self._pending_scope is not None:
+            return None
+        if after['battle'] is None:
+            return self._end_before_reuse('battle_absent', observer=observer, capture=capture)
+        if after.get('state') in (0, 1) and after.get('ready') is False:
+            return self._end_before_reuse('battle_initializing')
+        if not same_battle:
+            return None
+        if after['battle'] != before['battle']:
+            # A changed address alone can be an unstable bracket. Independent
+            # ownership loss plus a ready successor confirms displacement.
+            if isinstance(error, BattleBindingChanged) and after.get('ready') is True:
+                return self._end_before_reuse('replaced')
+            return None
+        metadata = after.get('metadata') or {}
+        if metadata.get('evidence') and metadata.get('stage_id', self.stage) != self.stage:
+            return None
+        if metadata.get('outcome') == 'abandoned' and metadata.get('evidence'):
+            return self._end('finished', observer=observer, capture=capture)
+        if after.get('state') == 3:
+            return self._finish_without_sample()
+        if self._leaving_level(after):
+            return self._end('finished', observer=observer, capture=capture)
+        return None
+
+    def _finish_without_sample(self):
+        # Freeze ordinary publication but keep the first reliable terminal
+        # counter/observer window eligible for settlement.
+        self._finishing_generation = self.generation
+        return self._emit('terminal', reason='finished_snapshot_unavailable')
 
     def _end_before_reuse(self, reason, *, observer=None, capture=None):
         # An observed absence or initialization permits full address/clock
@@ -1103,13 +1146,14 @@ class BattleFeed:
                     sample, roster, events = self._read_marked_snapshot(
                         collector, observer, before=before, capture=capture)
                     break
-                except (BattleBindingChanged, FrameMismatch) as exc:
+                except _PAIR_REJECTIONS as exc:
+                    if (isinstance(exc, (BattleChanged, UnsupportedVersion))
+                            and not isinstance(exc, BattleBindingChanged)):
+                        raise
                     # The device can reject a pair before returning either half.
                     # Close the bracket even then: only the lifecycle reader can
                     # confirm a departure or a process replacement.
                     self.current_lifecycle = collector.read_lifecycle()
-                    if isinstance(exc, BattleBindingChanged):
-                        raise FrameMismatch(str(exc)) from exc
                     raise
                 except BarrierBusy as exc:
                     if attempt == 2 or time.monotonic() >= deadline:
@@ -1421,8 +1465,7 @@ class BattleFeed:
         from collector import collector_process
         process = collector_process(collector)
         identity = (*process.process_instance, process.pid, *battle)
-        exiting = (before['transiting'] and before['source'].startswith('level_')
-                   and before['target'] == 'battle_finish')
+        exiting = self._leaving_level(before)
         if before.get('state') == 3 or exiting:
             if self.generation == preparing_generation:
                 return self._end('finished')
@@ -1431,23 +1474,24 @@ class BattleFeed:
                 exiting and metadata.get('platform') == 'native_pc'
                 and metadata.get('outcome') == 'abandoned')
             if self.identity == identity and not stage_changed and final_pair:
-                from collector import SampleUnavailable, ProcessChanged
-                from roster import RosterUnavailable
-                from tools.stage_global_state.memory import ReadFailure
                 try:
                     if continuing:
                         # Preserve the observed finish but leave the final
                         # prefix open for its own terminal proof.
                         collector.discard_guarded_pair(before)
-                        return self._emit('terminal', reason='finished_snapshot_unavailable')
+                        return self._finish_without_sample()
                     sample, roster, events = self._read_pair(
                         collector, before, observer if not self.terminal else None, opening)
                     check_limit(events)
-                except ProcessChanged:
+                except (ProcessChanged, UnsupportedVersion):
                     raise
-                except (SampleUnavailable, RosterUnavailable, AdapterError, ReadFailure):
+                except (SampleUnavailable, RosterUnavailable, AdapterError, ReadFailure) as exc:
+                    boundary = self._closing_boundary(before, exc, same_battle=True,
+                                                      observer=observer, capture=published_capture)
+                    if boundary is not None:
+                        return boundary
                     self.current_lifecycle = before
-                    return self._emit('terminal', reason='finished_snapshot_unavailable')
+                    return self._finish_without_sample()
                 if sample['session'] == self.native_session and sample['game_time'] >= self.clock:
                     if _native_pc_autochess_scope_unavailable(metadata, stage or self.stage, sample, observer):
                         if self.terminal and self.autochess_identity is not None:
@@ -1495,25 +1539,17 @@ class BattleFeed:
             capture = published_capture if published_generation == self.generation else None
             sample, roster, events = self._read_pair(collector, before, observer, opening, capture=capture)
             check_limit(events)
-        except FrameMismatch:
-            after = self.current_lifecycle
-            # Discard both snapshots, but keep a definitive boundary seen by
-            # the closing lifecycle read. An unknown/failed read cannot end a battle.
-            if (self._pending_scope is None and after is not before
-                    and after and 'battle' in after):
-                if after['battle'] is None:
-                    return self._end_before_reuse('battle_absent', observer=observer, capture=published_capture)
-                if after.get('state') in (0, 1) and after.get('ready') is False:
-                    return self._end_before_reuse('battle_initializing')
-            exit_metadata = (after.get('metadata') or {}) if after else {}
-            if (self.identity == identity and after and after.get('battle') == battle
-                    and exit_metadata.get('outcome') == 'abandoned'
-                    and exit_metadata.get('evidence')
-                    and exit_metadata.get('stage_id', self.stage) == self.stage):
-                return self._end('finished', observer=observer, capture=published_capture)
+        except _PAIR_REJECTIONS as exc:
+            boundary = self._closing_boundary(before, exc, same_battle=self.identity == identity and not stage_changed,
+                                              observer=observer, capture=published_capture)
+            if boundary is not None:
+                return boundary
+            if isinstance(exc, BattleBindingChanged):
+                raise FrameMismatch(str(exc)) from exc
             raise
         now = sample['game_time']
-        if (self.terminal and not stage_changed and identity == self.identity and
+        if ((self.terminal or self._finishing_generation == self.generation)
+                and not stage_changed and identity == self.identity and
                 sample['session'] == self.native_session and now >= self.clock):
             return self._emit('waiting', reason='terminal_battle')
         if (self.identity is None and identity == self.retired
@@ -3468,9 +3504,6 @@ class BattleRuntime:
 
     def poll(self, collector, observer=None, *, prepare_observer=None):
         """Prepare event recovery only after the feed confirms a new battle."""
-        from collector import SampleUnavailable, BattleChanged, ProcessChanged, SnapshotGap, UnsupportedVersion
-        from roster import RosterUnavailable
-        from tools.stage_global_state.memory import ReadFailure
         stage = 'acknowledge'
         try:
             retried = self._retry_accepted_event_ack(observer)

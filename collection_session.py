@@ -162,6 +162,16 @@ class CollectionSession:
         if not self._finish_when_game_ready():
             self._audit_diagnostic('observer_waiting_game_init', {'pid': collector_process(self.collector).pid})
 
+    @staticmethod
+    def _probe_ready(probe):
+        try:
+            return probe()
+        except (BattleChanged, UnsupportedVersion):
+            raise
+        except SampleUnavailable:
+            # A partial identity read proves neither readiness nor replacement.
+            return False
+
     def _finish_when_game_ready(self):
         if self.event_status != WAITING_GAME_INIT:
             return True
@@ -171,14 +181,14 @@ class CollectionSession:
         self._next_boot_check = now + _BOOT_POLL_PERIOD
         pid = collector_process(self.collector).pid
         source = 'build_metadata'
-        if not self.collector.observer_boot_ready():
+        if not self._probe_ready(self.collector.observer_boot_ready):
             fast_reason = getattr(self.collector, 'observer_boot_reason', None)
             lifecycle_bound = self._lifecycle_bound
             lifecycle_ready = getattr(self.collector, 'observer_lifecycle_ready', None)
             # A provider must explicitly supply this readiness proof. Native
             # PC keeps its VM initialization gate; scene presence cannot replace it.
             fallback_ready = (not self._is_native_pc() and lifecycle_bound
-                              and callable(lifecycle_ready) and lifecycle_ready())
+                              and callable(lifecycle_ready) and self._probe_ready(lifecycle_ready))
             probe = dict(pid=pid, fast_reason=fast_reason,
                          lifecycle_reason=(getattr(self.collector, 'observer_boot_reason', None)
                                            if lifecycle_bound else 'lifecycle_unbound'),
@@ -283,7 +293,7 @@ class CollectionSession:
             # Endpoint preparation can outlive the scene or process checked
             # at boot. Require a new proof from the bound read-only source.
             if (getattr(self.collector, 'observer_requires_lifecycle', False)
-                    and not self.collector.observer_lifecycle_ready()):
+                    and not self._probe_ready(self.collector.observer_lifecycle_ready)):
                 self.event_status = WAITING_GAME_INIT
                 self._next_boot_check = time.monotonic() + _BOOT_POLL_PERIOD
                 return False

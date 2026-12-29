@@ -602,6 +602,61 @@ def test_lost_battle_binding_does_not_imply_process_loss(monkeypatch, closing):
         session.close()
 
 
+@pytest.mark.parametrize('closing', ['replacement', 'finish_flow', 'finished'])
+def test_rejected_read_preserves_replacement_and_finish_evidence(monkeypatch, closing):
+    from collector import check_battle_ownership
+
+    session, collector, calls, records = connected()
+    try:
+        first = session.read()
+        advance(session, collector)
+        opening = collector.read_lifecycle()
+        after = dict(opening)
+        if closing == 'replacement':
+            after.update(battle=(300, 400))
+        elif closing == 'finish_flow':
+            after.update(transiting=True, target='battle_finish')
+        else:
+            after.update(state=3, ready=False)
+        bracket = iter((opening, after))
+        with monkeypatch.context() as patch:
+            patch.setattr(collector, 'read_lifecycle', lambda: next(bracket))
+            patch.setattr(collector, 'read', lambda: check_battle_ownership(100, 200, 100, 101))
+            with pytest.raises(CaptureRetry, match='lifecycle: '):
+                session.read()
+        assert session.observer.events == [event(1)]
+        if closing == 'finished':
+            assert session.runtime.sessions.state == 'finalizing'
+            assert not any(kind == 'archive_ready' for kind, _ in records)
+            # A PLAYING echo cannot reopen the finished battle or drain its
+            # prefix. A later valid FINISHED reading can still settle it.
+            with pytest.raises(CaptureRetry, match='terminal_battle'):
+                session.read()
+            assert session.observer.events == [event(1)]
+            collector.state = 3
+            final = session.read()
+            assert final['battle_id'] == first['battle_id']
+            assert final['statistics']['rows']['char_a']['damage'] == 120
+            collector.state = 1
+            with pytest.raises(CaptureRetry):
+                session.read()
+            collector.state = 2
+        elif closing == 'finish_flow':
+            with pytest.raises(CaptureRetry, match='retired_battle'):
+                session.read()
+            assert session.observer.events == [event(1)]
+            collector.session = 'new_stats'
+        archive, = [data for kind, data in records if kind == 'archive_ready']
+        assert archive['battle_id'] == first['battle_id']
+        assert archive['statistics']['rows']['char_a']['damage'] == (120 if closing == 'finished' else 100)
+        second = session.read()
+        assert second['battle_id'] != first['battle_id']
+        assert second['statistics']['rows']['char_a']['observed_damage'] == 0
+        assert calls.count('attach') == 1
+    finally:
+        session.close()
+
+
 def test_transient_frame_failure_preserves_events_until_a_reliable_pair(monkeypatch):
     session, collector, _, _ = connected()
     try:

@@ -587,6 +587,22 @@ def test_initialization_boundary_detects_complete_address_clock_and_frame_reuse(
     assert len(r.sessions.pop_archives()) == 1
 
 
+@pytest.mark.parametrize('boundary', [dict(battle=None, state=None), dict(state=1)])
+def test_rejected_terminal_pair_keeps_confirmed_departure_before_address_reuse(boundary):
+    c, runtime, first = begin()
+    c.lifecycle.update(state=3, ready=False)
+    c.after = dict(c.lifecycle, **boundary)
+    c.advance(time=11., frame=11, damage=900.)
+    assert runtime.poll(c).kind == 'end'
+    archived, = runtime.sessions.pop_archives()
+    assert archived['statistics']['rows']['a']['damage'] == 100.
+    c.lifecycle.update(state=2, ready=True)
+    c.after = None
+    c.advance(time=12., frame=12, damage=125.)
+    assert runtime.poll(c).generation == first.generation + 1
+    assert total(runtime) == 125.
+
+
 def test_unreadable_final_snapshot_still_archives_last_reliable_data_once():
     from roster import RosterUnavailable
     c, r, _ = begin()

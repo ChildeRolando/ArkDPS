@@ -124,7 +124,8 @@ def test_observer_waits_for_its_lifecycle_dependency_before_preparation(monkeypa
         current.close()
 
 
-def test_preparation_cannot_carry_scene_readiness_across_a_transition(monkeypatch):
+@pytest.mark.parametrize('unready', ['scene_change', 'identity_unreadable'])
+def test_preparation_cannot_carry_scene_readiness_across_a_transition(monkeypatch, unready):
     from collector import Collector as AndroidCollector
 
     current, collector, calls = session()
@@ -133,7 +134,14 @@ def test_preparation_cannot_carry_scene_readiness_across_a_transition(monkeypatc
     monkeypatch.setattr('collection_session.time.monotonic', lambda: now)
     ready = iter((False, True))
     current.prepare_observer = lambda: (calls.append('prepare') is None, '')
-    collector.observer_lifecycle_ready = lambda: calls.append('confirm') or next(ready)
+    def confirm():
+        calls.append('confirm')
+        result = next(ready)
+        if not result and unready == 'identity_unreadable':
+            raise SampleUnavailable('incomplete identity read')
+        return result
+
+    collector.observer_lifecycle_ready = confirm
     try:
         current.connect()
         assert calls == ['transport', 'lifecycle', 'prepare', 'confirm']

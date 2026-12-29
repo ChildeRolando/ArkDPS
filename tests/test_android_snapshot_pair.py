@@ -145,7 +145,7 @@ def test_android_common_guard_still_checks_closing_lifecycle(android):
     assert runtime.sessions.latest_sample == baseline.sample
 
 
-@pytest.mark.parametrize('fault', ['rebound', 'torn'])
+@pytest.mark.parametrize('fault', ['rebound', 'torn', 'wrong_clock', 'owner', 'state', 'unread_counter', 'unread_roster'])
 def test_rejected_transaction_checks_for_departure_before_address_reuse(android, fault):
     collector, channel = android
     runtime = BattleRuntime()
