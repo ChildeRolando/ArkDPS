@@ -18,6 +18,59 @@ finally:
 Q = audit.native.Q
 
 
+@pytest.fixture(scope='module')
+def unbound():
+    from test_atomic_accumulator import node
+    return node("""
+const {run}=require('./tests/ledger_resource_identity_fixture');
+console.log(JSON.stringify(run('trap_arbitrary',{move:27}).events));
+""")
+
+
+@pytest.mark.parametrize('change, amount, owner', [
+    ({}, 'observed', 'instance'),
+    ({'actor': 12}, 'observed', 'conflict'),
+    ({'hp': 74}, 'different', 'instance'),
+    ({'frame_id': 2}, 'missing', 'unknown'),
+    ({'frame_id': None}, 'missing', 'unknown'),
+    ({'frame': 31}, 'unlinked', 'unknown'),
+    ({'uid': 802}, 'unlinked', 'unknown'),
+])
+def test_unregistered_execution_compares_writes_without_creating_an_original(unbound, change, amount, owner):
+    events = deepcopy(unbound)
+    rows = call(uid=change.get('uid', 801), hp=change.get('hp', 73))
+    rows[0].update(frame=change.get('frame', 30), frame_id=change.get('frame_id', 1))
+    actor = change.get('actor', 11)
+    for row in rows:
+        for side in (row['enter'], row['exit']):
+            if row['role'] == 'apply':
+                side[8] = actor
+            else:
+                side['values'][8] = actor
+                side['source'] = ['ok', actor, 2, 0]
+    result = audit.compare(events, rows)
+    assert result['hits'] == 0 and result['counts'] == {} and result['exceptions'] == []
+    assert result['unregistered_positive'] == 1
+    entry, = result['unregistered']
+    assert entry['hp_status'] == amount and entry['source_status'] == owner
+    assert entry.get('source_key') == ('trap_arbitrary' if owner == 'instance' else None)
+    assert events == unbound
+
+
+@pytest.mark.parametrize('opening, expected', [('empty', 'explicit_null'), ('stale', 'conflict')])
+def test_unregistered_empty_is_different_from_a_broken_reference(opening, expected):
+    from test_atomic_accumulator import node
+    events = node("""
+const {run}=require('./tests/ledger_resource_identity_fixture');
+console.log(JSON.stringify(run('other_fixture',{actor:'ACTOR',move:27,type:71}).events));
+""".replace('ACTOR', opening))
+    notes = call(uid=801)
+    notes[0]['frame'] = 30
+    entry, = audit.compare(events, notes)['unregistered']
+    assert entry['hp_status'] == 'observed' and entry['observed_hp'] == 27
+    assert entry['source_status'] == expected and 'source_key' not in entry
+
+
 def call(uid=9, hp=73, es=0, *, thread=1, start=1):
     raw = [str(120 * Q), '0', 0, 2, 999, 0, 0, 0, 0, uid, 0]
     result = raw[:]

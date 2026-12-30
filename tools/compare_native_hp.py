@@ -102,6 +102,54 @@ def resolve(hp, proof):
     return 'agree', hp
 
 
+def _unregistered(events, proofs, used):
+    """Compare native executions to observed transfers, never to claimed frame totals.
+
+    A matching debit is not a registered hit. Instance checks cannot authorize it,
+    and a conflicting source does not erase the target's observed loss.
+    """
+    from atomic_resources import replay_resources, resource_journal
+
+    rows = {k: dict(native=v, hp_status='missing', source_status='unknown')
+            for k, v in proofs.items() if k not in used and v['signed_bits'] < 0}
+    wanted = {r['native']['frame_id']: r for r in rows.values() if r['native']['frame_id'] is not None}
+    if not wanted:
+        return list(rows.values())
+    for event in events:
+        if event['kind'] != 'atomic_hp_commit':
+            continue
+        body = event['proof']['atomic_hp_commit']
+        matches = [f for f in body['frames'] if f['frame_id'] in wanted]
+        if not matches:
+            continue
+        trace = replay_resources(resource_journal(body))
+        inputs = {o['frame_id']: o for o in body.get('observations', ())}
+        for frame in matches:
+            key = frame['frame_id']
+            row = wanted[key]
+            native.require('commit' not in row, 'ambiguous unregistered frame')
+            row['commit'] = event['sequence']
+            proof = row['native']
+            if (frame['event_sequence'] is not None or event['frame'] != proof['frame']
+                    or frame['target_uid'] != str(proof['target_uid'])):
+                row['hp_status'] = 'unlinked'
+                continue
+            observed = trace.debits.get(key)
+            row['observed_hp'] = observed
+            if observed is not None:
+                row['hp_status'] = 'observed' if observed == -proof['signed_bits'] / native.Q else 'different'
+            item = inputs.get(key, {})
+            actor = item.get('source_identity')
+            if proof['source_state'] == 'ok' and actor and actor['instance_uid'] == proof['source_uid']:
+                row.update(source_status='instance', source_key=actor['key'])
+            elif proof['source_state'] == 'empty' and item.get('source_status') == 'explicit_null':
+                row['source_status'] = 'explicit_null'
+            elif (proof['source_state'] == 'conflict' or item.get('source_status') == 'conflict' or
+                  proof['source_state'] in ('ok', 'empty') and (actor or item.get('source_status') == 'explicit_null')):
+                row['source_status'] = 'conflict'
+    return list(rows.values())
+
+
 def compare(events, notes):
     from atomic_hp import preflight_settlements
     settled = preflight_settlements(events, 8, 8)
@@ -132,8 +180,9 @@ def compare(events, notes):
         if hp is None or decision == 'conflict':
             result.append(dict(sequence=seq, frame_id=frame, status=decision, ledger_hp=hp, compared_hp=value,
                                event_source_uid=event.get('source_instance_uid'), native=proof))
+    extra = _unregistered(events, proofs, used)
     return dict(counts=dict(counts), hits=len(settled.hp), exceptions=result,
-                unregistered_positive=sum(k not in used and v['signed_bits'] < 0 for k, v in proofs.items()))
+                unregistered_positive=len(extra), unregistered=extra)
 
 
 def sealed(folder):
