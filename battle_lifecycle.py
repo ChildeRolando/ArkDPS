@@ -29,6 +29,7 @@ from event_capture import (LiveEventCapture, CaptureRetry, read_event_batch,
                            read_pending_scope_prefix, read_partial_scope_prefix, confirm_sampling_mark)
 from event_probe import ObserverReadRetry
 from event_probe import (CallbackBusyMark, PublicationPending, MuMuAutoChessProbeContract, NativePcProbeContract,
+                         MUMU_CONTRACT,
                          android_autochess_event_window, android_autochess_mark_context,
                          atomic_hp_declared, atomic_hp_settlement_capability,
                          annotate_barrier_busy, annotate_pending_handoff_failure, stream_gap_failure_context,
@@ -533,16 +534,205 @@ def _android_scoped_presence(sample, closing_mark, sample_seq):
     return point
 
 
-def _event_barrier(before, sample, after, *, contract=None, capture=None):
+_ORDINARY_EVENT_WINDOW_VERSION = 1
+_ORDINARY_EVENT_WINDOW_LIMIT = 1024
+
+
+def _ordinary_event_window_scope(sample, contract):
+    if contract is not MUMU_CONTRACT or not isinstance(sample, dict):
+        return False
+    metadata = sample.get('battle_metadata') or {}
+    if not isinstance(metadata, dict) or metadata.get('platform') != 'android':
+        return False
+    stage = metadata.get('stage_id')
+    if not isinstance(stage, str) or not stage or 'AUTOCHESS' in stage.upper():
+        return False
+    if sample.get('state') != 2 or sample.get('native_counter_scope') == 'events_only':
+        return False
+    if 'autochess_snapshot_anchor' in sample:
+        return False
+    frame, guard = sample.get('frame'), sample.get('guard')
+    return bool(type(frame) is int and frame >= 0 and isinstance(guard, dict)
+                and guard.get('complete') is True and type(guard.get('start')) is int
+                and guard.get('start') == frame and guard.get('end') == frame)
+
+
+def _ordinary_event_mark_valid(mark, sample, contract):
+    if (not isinstance(mark, dict) or mark.get('error') or mark.get('stopped')
+            or mark.get('retry') is True):
+        raise StreamGap('ordinary event window mark is unavailable')
+    frame, when = mark.get('frame'), mark.get('game_time')
+    if (type(frame) is not int or isinstance(frame, bool) or frame < 0
+            or type(when) not in (int, float) or isinstance(when, bool)
+            or not math.isfinite(when) or when < 0):
+        raise StreamGap('ordinary event window mark clock is invalid')
+    projected = dict(sample, frame=frame, game_time=when)
+    baseline_barrier(mark, projected, mark, contract=contract)
+
+
+def _ordinary_event_window_bounds_ok(before, sample, after):
+    scope = before.get('damage_settlement_scope')
+    return bool(
+        type(before.get('sequence')) is int and before['sequence'] >= 0
+        and type(after.get('sequence')) is int and after['sequence'] >= 0
+        and type(before.get('epoch')) is int and before['epoch'] >= 0
+        and type(after.get('epoch')) is int and after['epoch'] >= 0
+        and before['sequence'] <= after['sequence']
+        and before['frame'] <= sample['frame'] <= after['frame']
+        and before['game_time'] <= sample['game_time'] <= after['game_time']
+        and type(scope) is int and not isinstance(scope, bool) and scope >= 0
+        and type(after.get('damage_settlement_scope')) is int
+        and not isinstance(after.get('damage_settlement_scope'), bool)
+        and after['damage_settlement_scope'] == scope
+        and before['epoch'] <= after['epoch']
+        and (after['sequence'] == before['sequence'] or after['epoch'] > before['epoch']))
+
+
+def _ordinary_event_window_ready(before, sample, after, contract):
+    if not _ordinary_event_window_scope(sample, contract):
+        return False
     try:
-        return _event_barrier_checked(before, sample, after, contract=contract, capture=capture)
+        _ordinary_event_mark_valid(before, sample, contract)
+        if after is None:
+            return before['frame'] <= sample['frame'] and before['game_time'] <= sample['game_time']
+        _ordinary_event_mark_valid(after, sample, contract)
+    except (BarrierBusy, StreamGap):
+        return False
+    return _ordinary_event_window_bounds_ok(before, sample, after)
+
+
+def _read_ordinary_event_window(observer, before, sample, after):
+    count = after['sequence'] - before['sequence']
+    if count > _ORDINARY_EVENT_WINDOW_LIMIT:
+        error = BarrierBusy('ordinary event window exceeds its bounded prefix')
+        annotate_barrier_busy(error, 'ordinary_event_window', sample=sample, before=before, after=after)
+        raise error
+    reader = getattr(observer, 'read_event_window', None)
+    try:
+        batch = (reader(before['sequence'], after['sequence']) if callable(reader)
+                 else observer.read_through(after['sequence']))
+    except ObserverReadRetry as exc:
+        raise CaptureRetry(str(exc)) from exc
+    if not isinstance(batch, dict):
+        raise StreamGap('invalid ordinary event window reply')
+    if batch.get('error'):
+        raise StreamGap(f"observer callback error: {batch['error']}")
+    if batch.get('stopped'):
+        raise StreamGap('observer stopped')
+    if batch.get('retry') is True:
+        error = BarrierBusy('ordinary event window read requires retry')
+        annotate_barrier_busy(error, 'ordinary_event_window', sample=sample, before=before, after=after)
+        raise error
+    events = batch.get('events')
+    if not isinstance(events, list):
+        raise StreamGap('ordinary event window records are missing')
+    chosen = {}
+    for event in events:
+        if not isinstance(event, dict) or type(event.get('sequence')) is not int:
+            raise StreamGap('ordinary event window record is invalid')
+        sequence = event['sequence']
+        if before['sequence'] < sequence <= after['sequence']:
+            if sequence in chosen:
+                raise StreamGap('ordinary event window has a duplicate sequence')
+            chosen[sequence] = event
+    if len(chosen) != count:
+        raise StreamGap('ordinary event window range is incomplete')
+    snapshot_frame = sample['frame']
+    baseline, deferred, proof = before['sequence'], False, []
+    for sequence in range(before['sequence'] + 1, after['sequence'] + 1):
+        event = chosen[sequence]
+        frame, when = event.get('frame'), event.get('game_time')
+        if (type(frame) is not int or isinstance(frame, bool) or frame < 0
+                or type(when) not in (int, float) or isinstance(when, bool)
+                or not math.isfinite(when) or when < 0):
+            raise StreamGap('ordinary event window record has an invalid clock')
+        if not (before['frame'] <= frame <= after['frame']
+                and before['game_time'] <= when <= after['game_time']):
+            raise StreamGap('ordinary event window record is outside its marks')
+        if frame == snapshot_frame:
+            error = BarrierBusy('event callback occurred in the snapshot frame')
+            annotate_barrier_busy(error, 'ordinary_event_window', sample=sample,
+                                  before=before, after=after)
+            raise error
+        if frame < snapshot_frame:
+            if deferred:
+                raise StreamGap('ordinary event window record order regressed')
+            baseline = sequence
+        else:
+            deferred = True
+        proof.append([sequence, frame, when])
+    return baseline, dict(version=_ORDINARY_EVENT_WINDOW_VERSION, events=proof)
+
+
+def _verify_ordinary_event_window(before, sample, after, proof, *, minimum_sequence=0):
+    if (not isinstance(proof, dict) or set(proof) != {'version', 'events'}
+            or type(proof.get('version')) is not int or proof['version'] != _ORDINARY_EVENT_WINDOW_VERSION
+            or not isinstance(proof.get('events'), list)):
+        raise StreamGap('ordinary event window proof is invalid')
+    if (type(minimum_sequence) is not int or isinstance(minimum_sequence, bool)
+            or minimum_sequence < 0):
+        raise StreamGap('ordinary event window baseline bound is invalid')
+    if not _ordinary_event_window_ready(before, sample, after, MUMU_CONTRACT):
+        raise StreamGap('ordinary event window marks are invalid')
+    records = proof['events']
+    if (len(records) > _ORDINARY_EVENT_WINDOW_LIMIT
+            or len(records) != after['sequence'] - before['sequence']):
+        raise StreamGap('ordinary event window prefix length is invalid')
+    snapshot_frame = sample['frame']
+    baseline, deferred = before['sequence'], False
+    for index, record in enumerate(records, 1):
+        if not (isinstance(record, list) and len(record) == 3):
+            raise StreamGap('ordinary event window proof record is invalid')
+        sequence, frame, when = record
+        if (type(sequence) is not int or sequence != before['sequence'] + index
+                or type(frame) is not int or isinstance(frame, bool) or frame < 0
+                or type(when) not in (int, float) or isinstance(when, bool)
+                or not math.isfinite(when) or when < 0):
+            raise StreamGap('ordinary event window proof record is invalid')
+        if not (before['frame'] <= frame <= after['frame']
+                and before['game_time'] <= when <= after['game_time']):
+            raise StreamGap('ordinary event window proof record is outside its marks')
+        if frame == snapshot_frame:
+            raise StreamGap('ordinary event window proof contains a snapshot-frame callback')
+        if frame < snapshot_frame:
+            if deferred:
+                raise StreamGap('ordinary event window proof order regressed')
+            baseline = sequence
+        else:
+            deferred = True
+    if baseline < minimum_sequence:
+        raise StreamGap('ordinary event window baseline regressed')
+    return baseline
+
+
+def _event_barrier(before, sample, after, *, contract=None, capture=None, evidence_window=None):
+    try:
+        return _event_barrier_checked(before, sample, after, contract=contract, capture=capture,
+                                      evidence_window=evidence_window)
     except BarrierBusy as error:
         annotate_barrier_busy(error, 'event_barrier', sample=sample, before=before, after=after,
                               anchor=sample.get('autochess_snapshot_anchor') if isinstance(sample, dict) else None)
         raise
 
 
-def _event_barrier_checked(before, sample, after, *, contract=None, capture=None):
+def _event_barrier_with_window(before, sample, after, *, contract=None, capture=None, observer=None):
+    try:
+        return _event_barrier(before, sample, after, contract=contract, capture=capture), None
+    except BarrierBusy:
+        if observer is None:
+            raise
+        resolved = contract or contract_for(observer, sample)
+        if not _ordinary_event_window_ready(before, sample, after, resolved):
+            raise
+        sequence, proof = _read_ordinary_event_window(observer, before, sample, after)
+        stream = (capture.adapter.event_stream
+                  if capture is not None and not capture.closed else None)
+        if stream is not None and not stream.closed and sequence < stream.sequence:
+            raise StreamGap('ordinary event window baseline regressed')
+        return sequence, proof
+
+
+def _event_barrier_checked(before, sample, after, *, contract=None, capture=None, evidence_window=None):
     """Keep counter baselines quiescent; bound an established event-only prefix.
 
     Event-only paths use sequence and ownership proof from their original
@@ -569,11 +759,22 @@ def _event_barrier_checked(before, sample, after, *, contract=None, capture=None
     except BarrierBusy:
         previous = capture.last_sample if capture is not None else None
         stream = capture.adapter.event_stream if capture is not None else None
-        if (not isinstance(contract, (NativePcProbeContract, MuMuAutoChessProbeContract)) or capture is None
-                or capture.closed or capture.baseline_sequence is None
-                or not capture.adapter._events_only or stream is None or stream.closed
-                or not isinstance(previous, dict) or sample.get('state') != 2
-                or previous.get('state') != 2):
+        eligible = (isinstance(contract, (NativePcProbeContract, MuMuAutoChessProbeContract))
+                    and capture is not None and not capture.closed
+                    and capture.baseline_sequence is not None
+                    and capture.adapter._events_only and stream is not None and not stream.closed
+                    and isinstance(previous, dict) and sample.get('state') == 2
+                    and previous.get('state') == 2)
+        if not eligible:
+            if evidence_window is not None:
+                minimum = 0
+                if (capture is not None and not capture.closed
+                        and capture.baseline_sequence is not None):
+                    stream = capture.adapter.event_stream
+                    if stream is not None and not stream.closed:
+                        minimum = stream.sequence
+                return _verify_ordinary_event_window(
+                    before, sample, after, evidence_window, minimum_sequence=minimum)
             raise
         # Each original mark independently has all the canonical active/clock/
         # binding checks. Neither mark is rewritten to imitate quiescence.
@@ -1003,7 +1204,8 @@ class BattleFeed:
                 # Reject before closing the window or issuing a deferred read.
                 baseline_barrier(mark, sample, mark, contract=contract_for(observer, sample))
             except BarrierBusy:
-                raise
+                if not _ordinary_event_window_ready(mark, sample, None, contract_for(observer, sample)):
+                    raise
             except StreamGap as exc:
                 events = {'error': str(exc)}
         if roster is None:
@@ -1014,9 +1216,12 @@ class BattleFeed:
                 if end_mark.get('retry'):
                     raise CaptureRetry(autochess_root_failure(end_mark) or 'observer clock advanced')
                 bind_native_autochess_pair(sample, mark, end_mark)
-                sequence = _event_barrier(mark, sample, end_mark,
-                                          contract=contract_for(observer, sample), capture=capture)
+                sequence, window = _event_barrier_with_window(
+                    mark, sample, end_mark, contract=contract_for(observer, sample),
+                    capture=capture, observer=observer)
                 events = dict(before=mark, after=end_mark, sequence=sequence)
+                if window is not None:
+                    events['ordinary_event_window'] = window
             except BarrierBusy:
                 raise
             except (CaptureRetry, ObserverReadRetry) as exc:
@@ -1042,12 +1247,16 @@ class BattleFeed:
                 BattleFeed._project_event_window(sample, mark, end_mark)
             if not isinstance(contract_for(observer), NativePcProbeContract):
                 capture = None
-            sequence = _event_barrier(mark, sample, end_mark,
-                                     contract=contract_for(observer, sample), capture=capture)
+            sequence, window = _event_barrier_with_window(
+                mark, sample, end_mark, contract=contract_for(observer, sample),
+                capture=capture, observer=observer)
             accept = getattr(observer, 'accept_verified_frame', None)
             if callable(accept):
                 accept()
-            return dict(before=mark, after=end_mark, sequence=sequence)
+            result = dict(before=mark, after=end_mark, sequence=sequence)
+            if window is not None:
+                result['ordinary_event_window'] = window
+            return result
         except (BarrierBusy, CaptureRetry, ObserverReadRetry) as exc:
             annotate_barrier_busy(exc, 'guarded_events', sample=sample, before=mark,
                                   after=locals().get('end_mark'),
@@ -1901,7 +2110,8 @@ class BattleSessions:
             if evidence.get('error'):
                 raise StreamGap(evidence['error'])
             sequence = _event_barrier(evidence['before'], observation.sample, evidence['after'],
-                                      capture=self.capture if observation.kind == 'sample' else None)
+                                      capture=self.capture if observation.kind == 'sample' else None,
+                                      evidence_window=evidence.get('ordinary_event_window'))
             if sequence != evidence['sequence']:
                 raise StreamGap('event observation barrier was altered')
             self.capture.ingest(observation.sample, observation.roster, sequence, evidence['drain'],
@@ -2552,7 +2762,8 @@ class BattleSessions:
         if contract.bounded_reads_required:
             try:
                 if _event_barrier(evidence['before'], sample, evidence['after'],
-                                  contract=contract, capture=capture) != through:
+                                  contract=contract, capture=capture,
+                                  evidence_window=evidence.get('ordinary_event_window')) != through:
                     return {}
                 contract.validate_batch(sample, through, drained, stream=stream)
             except BarrierBusy:
@@ -2568,7 +2779,8 @@ class BattleSessions:
             return
         try:
             _event_barrier(evidence['before'], observation.sample, evidence['after'],
-                           capture=self.capture if observation.generation == self.generation else None)
+                           capture=self.capture if observation.generation == self.generation else None,
+                           evidence_window=evidence.get('ordinary_event_window'))
         except BarrierBusy as error:
             annotate_barrier_busy(error, 'consume_preflight', sample=observation.sample,
                                   before=evidence['before'], after=evidence['after'],

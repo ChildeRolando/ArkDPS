@@ -16,6 +16,19 @@ MAX_FRAME_RECORDS = 128
 _SEPARATOR = '\narkdps-surface-fps\n'
 _PACKAGE_NAME = re.compile(r'[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+')
 _PID = re.compile(r'[1-9][0-9]{0,9}')
+_REQUESTED_LAYER = re.compile(r'^RequestedLayerState\{(?P<name>.*?)(?: (?:parentId|relativeParentId|z)=.*)?\}$')
+
+
+def _listed_layer_names(output):
+    """Normalize both legacy raw names and Android 15 RequestedLayerState rows."""
+    for raw in output.splitlines():
+        name = raw.strip()
+        if len(name) >= 256:
+            continue
+        match = _REQUESTED_LAYER.fullmatch(name)
+        if match:
+            name = match['name']
+        yield name
 
 
 @dataclass(frozen=True)
@@ -31,11 +44,12 @@ class AndroidFpsSample:
 def _select_game_layer(output, package):
     component = rf'{re.escape(package)}/(?P<activity>[A-Za-z0-9_.$]+)'
     game_layer = re.compile(
+        r'(?:[0-9A-Fa-f]{1,16} )?'
         rf'(?:SurfaceView\[{component}\]|SurfaceView - {re.escape(package)}/'
         r'(?P<legacy_activity>[A-Za-z0-9_.$]+))'
         r'(?:#[0-9]{1,10})?(?P<blast> ?\(BLAST\))?(?:#[0-9]{1,10})?'
     )
-    candidates = [(name, game_layer.fullmatch(name)) for name in output.splitlines() if len(name) < 256]
+    candidates = [(name, game_layer.fullmatch(name)) for name in _listed_layer_names(output)]
     layers = [(name, match['activity'] or match['legacy_activity'], bool(match['blast']))
               for name, match in candidates if match]
     if len(layers) == 1:
