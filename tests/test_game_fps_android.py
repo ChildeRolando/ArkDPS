@@ -139,3 +139,29 @@ def test_each_poll_shares_one_bounded_timeout():
     fps = AndroidGameFps('adb.exe', 'emulator-402', runner=run, clock=lambda: adb.now)
     assert fps.poll().reason == 'adb_unavailable'
     assert len(adb.calls) == 1
+
+
+def test_android15_requested_layer_state_rows_select_the_blast_buffer():
+    adb = Adb()
+    component = f'{PACKAGE}/com.u8.sdk.U8UnityContext'
+    adb.layers = [
+        'RequestedLayerState{712a6b2 ActivityRecordInputSink ' + component + '#84 parentId=79 z=1}',
+        f'RequestedLayerState{{3ecfdd5 SurfaceView[{component}]#89 parentId=88 relativeParentId=86 z=-2}}',
+        f'RequestedLayerState{{Background for 3ecfdd5 SurfaceView[{component}]#91 parentId=89 z=1}}',
+        f'RequestedLayerState{{3ecfdd5 SurfaceView[{component}](BLAST)#90 parentId=89}}',
+    ]
+    fps = adb.monitor()
+    adb.reply(0, 2 * NS)
+    assert fps.poll().reason == 'warming_up'
+    layer = f'3ecfdd5 SurfaceView[{component}](BLAST)#90'
+    assert f"--latency '{layer}'" in adb.calls[1][0][-1]
+
+
+def test_android15_requested_layer_rows_still_reject_ambiguous_game_surfaces():
+    adb = Adb()
+    component = f'{PACKAGE}/com.u8.sdk.U8UnityContext'
+    adb.layers = [
+        f'RequestedLayerState{{3ecfdd5 SurfaceView[{component}](BLAST)#90 parentId=89}}',
+        f'RequestedLayerState{{4ecfdd5 SurfaceView[{component}](BLAST)#92 parentId=89}}',
+    ]
+    assert adb.monitor().poll().reason == 'surface_ambiguous'
