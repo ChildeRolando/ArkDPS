@@ -118,7 +118,16 @@ function sampled({phase=5,count=2,enemies=0,fault=null,platform='mumu',profile=n
     return {opening,closing,drain:f.messages.at(-1).result};
    });
   }
-  const marked=request(true);
+ // Only MuMu accepts a presence request. The PC worker has no direct
+ // request channel. Inspect the same owned memory via its test oracle.
+ let pcReads=0;
+ if(platform==='native_pc'){
+  assert.equal(f.requests.has('arkdps-event-request'),false);
+  const observe=f.context.captureAutoChessPresence;
+  f.context.captureAutoChessPresence=mark=>{pcReads++;return observe(mark);};
+ }
+ const marked=platform==='native_pc'?f.mark():request(true);
+ assert.equal(pcReads,0,'PC mark requested an Android presence scan');
   const check={...marked};delete check.native_autochess_presence;
   assert.equal(JSON.stringify(check),JSON.stringify(original),'optional observation changed core mark or fence');
   if(fault==='callback_sequence')assert.equal(f.mark().sequence,original.sequence+1);

@@ -8,8 +8,9 @@ import subprocess
 import pytest
 
 from event_capture import CaptureRetry
-from event_observer import ObserverReadRetry
+from event_observer import FridaEventObserver, NativePcFridaObserver, ObserverReadRetry
 from event_probe import assemble_probe_source
+from native_pc.native_hook_source import NativeHookEventProbe
 from test_android_autochess_cross_frame_admission import CrossingAndroidBattle
 from test_multiplayer_native_context import member, player, stamp
 from test_multiplayer_native_skill_baseline import activation
@@ -32,6 +33,9 @@ def source(tmp_path_factory):
 
 
 def test_shared_producer_only_reads_android_presence_on_requested_mark(source):
+    assert callable(FridaEventObserver.mark_with_presence)
+    for observer in (NativePcFridaObserver, NativeHookEventProbe):
+        assert not callable(getattr(observer, 'mark_with_presence', None))
     assert source['pc'] is None
     assert source['empty']['status'] == 'available' and source['empty']['units'] == []
     assert [row['data_uid'] for row in source['all']['units']] == [104, 101]
