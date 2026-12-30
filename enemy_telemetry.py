@@ -720,6 +720,7 @@ class EnemyTelemetry:
         self._stream_start_frame = None
         self._last_sequence = -1
         self._snapshot_frame = None
+        self._pending_snapshot = None
         self._seeded = False
         self._row_frames = {}
         self._event_frames = {}
@@ -1081,6 +1082,10 @@ class EnemyTelemetry:
 
     def _record_state_events(self, observation):
         complete = bool(observation and observation['complete'])
+        if (observation is None or complete != self._stream_complete
+                or observation.get('hp_mode') != 'snapshots'
+                or observation['start_frame'] != self._stream_start_frame):
+            self._pending_snapshot = None
         if self._stream_complete and not complete:
             self._seeded = False
             self._spawn_hp_evidence.clear()
@@ -1366,28 +1371,38 @@ class EnemyTelemetry:
         rows = enemy_rows(snapshot)
         for row in rows:
             row['name'] = game_assets().resolve_unit(row['eid'], row['name']).name
-        if self._stream_complete is None:
-            self._rows = rows
-        else:
-            observed_frame = snapshot.get('fixed_frame')
+        observed_frame = snapshot.get('fixed_frame')
+        if self._stream_complete is not None:
             if observed_frame is None:
                 observed_frame = frame if frame is not None else self._stream_start_frame
             if self._snapshot_frame is not None and observed_frame < self._snapshot_frame:
                 return 'stale', '敌人快照帧早于已读取帧'
             if self._stream_complete and not calibration and observed_frame < self._stream_start_frame:
                 return 'stale', '敌人快照早于事件流起点'
+        planned = enemy_rows(snapshot, include_pending=True)
+        for row in planned:
+            row['name'] = game_assets().resolve_unit(row['eid'], row['name']).name
+        # Android reads HP after the counters. Keep a later snapshot separate
+        # from both the visible rows and the timeline until its frame commits.
+        if (self._stream_complete is not None and not self._hp_events
+                and frame is not None and observed_frame > frame):
+            self._pending_snapshot = observed_frame, rows, planned
+            return 'ready', None
+        self._apply_snapshot(observed_frame, rows, planned, calibration=calibration)
+        return 'ready', None
+
+    def _apply_snapshot(self, observed_frame, rows, planned, *, calibration):
+        if self._stream_complete is None:
+            self._rows = rows
+        else:
             self._reconcile_snapshot(rows, observed_frame, calibration=calibration)
             if not calibration:
                 self._snapshot_frame = observed_frame
                 self._seeded = self._stream_complete
-        planned = enemy_rows(snapshot, include_pending=True)
-        for row in planned:
-            row['name'] = game_assets().resolve_unit(row['eid'], row['name']).name
         # Conditional branches only count once observed; scheduled waves form
         # the deterministic stage HP pool even when a poll misses a short life.
         self._cache_plan([row for row in planned if row['lifecycle'] in ENTERED_LIFECYCLES
                           or row['spawn_kind'] == 'scheduled'], calibration=calibration)
-        return 'ready', None
 
     def _update_timeline(self, game_time, our_damage, rows, planned, entered_coverage,
                          enemy_damage):
@@ -1439,20 +1454,30 @@ class EnemyTelemetry:
             self._phase_data = enemy_phases
         self._record_state_events(enemy_state)
         if not self.ready and not self._bootstrap():
-            return self._state(self._status, error=self.error, frame=frame)
+            return self._state(self._status, error=self.error, frame=frame, enemy_damage=enemy_damage)
+        # Even a slow reader may already be due to poll again. Consume the
+        # aligned reading first, so the next future snapshot cannot hide it.
+        publish = False
+        if self._pending_snapshot is not None:
+            if frame is None or frame < self._pending_snapshot[0]:
+                return self._state('ready', frame=frame, enemy_damage=enemy_damage)
+            self._apply_snapshot(*self._pending_snapshot, calibration=False)
+            self._pending_snapshot = None
+            publish = True
         now = self.clock()
+        status, error = self._status, self.error
         calibration = self._hp_events and self._stream_complete and self._seeded
         if calibration:
             if (now - self._last_poll >= self.calibration_interval
                     and self._calibration_pending()):
                 self._last_poll = now
                 self._poll(frame=frame, calibration=True)
+            status, error = 'ready', None
+            publish = True
         elif now - self._last_poll >= self.poll_interval:
             self._last_poll = now
             status, error = self._poll(frame=frame, calibration=False)
-            if status != 'ready':
-                return self._state(status, error=error, frame=frame)
-        else:
-            return self._state(self._status, error=self.error, frame=frame)
-        return self._state('ready', frame=frame, game_time=game_time, our_damage=our_damage,
-                           enemy_damage=enemy_damage)
+            # A failed or future poll cannot revoke an already aligned point.
+            publish = publish or (status == 'ready' and self._pending_snapshot is None)
+        return self._state(status, error=error, frame=frame, game_time=game_time if publish else None,
+                           our_damage=our_damage, enemy_damage=enemy_damage)
