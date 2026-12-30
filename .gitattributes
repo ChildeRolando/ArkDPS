@@ -27,3 +27,6 @@ native_pc/native_event_runtime/* -text
 
 # A C8 capture pins the rank snapshot by its exact content hash.
 vendor/arknights-game-data/enemy-ranks/*.json -text
+
+# Match the installed Windows shared layer across LF and CRLF worktrees.
+vendor/frida/COPYING text eol=crlf
