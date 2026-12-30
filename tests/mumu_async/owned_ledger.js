@@ -13,6 +13,15 @@ function replay(rows) {
   const actors = new Map([[10, source], [11, explicit]]);
   const target = enemy('enemy_owned', rows[0][9]);
   const fixed = n => BigInt(n) << 32n;
+  const frame = rows[0][7];
+  assert(Number.isSafeInteger(frame) && frame > 0 && rows.every(row => row[7] === frame),
+         'owned scene crossed frames');
+  // Only the frame is observed. The synthetic clock advances at 30 frames/s.
+  f.clock(frame, fixed(frame) / 30n);
+  const opening = f.mark();
+  assert(!opening.error && !opening.retry && !opening.stopped);
+  assert.equal(opening.active, 0);
+  assert.equal(opening.sequence, 0);
   const hp = target.add(0x40);
   f.write(hp, fixed(rows[0][13]));
   const held = install(f, [source, explicit, target], {hpWriters: true});
@@ -70,7 +79,12 @@ function replay(rows) {
   assert.deepEqual(tail.terminal_boundary, end.terminal_boundary);
   assert.deepEqual(tail.events, live.events);
   assert.equal(tail.events.length, end.sequence);
-  return {events: tail.events, terminal_sequence: end.sequence, late_live_reads: evidence.late_live_reads};
+  assert(tail.events.every(event => event.frame === frame));
+  const receipt = api.ackEvents(tail.through);
+  assert.equal(receipt.error, null);
+  assert.equal(receipt.acknowledged, end.sequence);
+  return {events: tail.events, terminal_sequence: end.sequence, late_live_reads: evidence.late_live_reads,
+          ack: receipt.acknowledged};
 }
 
 process.stdout.write(JSON.stringify(replay(JSON.parse(fs.readFileSync(0, 'utf8')))));
