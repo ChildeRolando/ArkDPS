@@ -3,7 +3,7 @@
 // Pointer values and unavailable body fields are inert owned stand-ins. This
 // does not validate game callbacks, money or a complete native shield chain.
 const fs=require('node:fs'),vm=require('node:vm');
-const runtime=fs.readFileSync('event_probe_runtime.js','utf8');
+const runtime=require('./legacy_probe_inputs').archivedProbe('event_probe_runtime.js');
 const bridge=fs.readFileSync('native_pc/native_event_runtime/bridge.js','utf8');
 const proxy=bridge.slice(bridge.indexOf('const __deferredArgument='),bridge.indexOf('const Memory='));
 const gap=bridge.slice(bridge.indexOf('function __arkdpsMarkReplayStructural('),bridge.indexOf('function __arkdpsNativeStructuralStatus('));

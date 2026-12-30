@@ -1,4 +1,4 @@
-"""Complete shield certificates require their own explicit development opt-in."""
+"""Legacy shield total settings remain testable but cannot select a live profile."""
 import json
 from pathlib import Path
 import sys
@@ -8,9 +8,8 @@ import pytest
 
 from native_pc import native_hook_source
 from native_pc.legacy_profiles import atomic_shield_total
-from test_atomic_ledger_build_flag import _inputs, package
+from test_atomic_ledger_build_flag import cli_without_profile, embedded_smoke, package, standard_package
 from test_atomic_nominal_result_activation import installed_manifest
-from test_native_hooks_package import fake_build_environment
 
 ROOT = Path(__file__).resolve().parents[1]
 PREFIX = 'globalThis.arkdpsAtomicShieldTotal = true;\n'
@@ -73,7 +72,7 @@ def test_environment_cannot_upgrade_an_installed_public_build(tmp_path, monkeypa
         atomic_shield_total(root)
 
 
-def test_false_keeps_the_existing_native_source_and_frozen_environment_shape(monkeypatch):
+def test_legacy_total_flag_leaves_source_and_environment_unchanged(monkeypatch):
     monkeypatch.setenv('ARKDPS_ATOMIC_HP_MAIN', '1')
     monkeypatch.setenv('ARKDPS_ATOMIC_NOMINAL_RESULT', '1')
     environment = native_hook_source._effective_native_environment()
@@ -83,12 +82,12 @@ def test_false_keeps_the_existing_native_source_and_frozen_environment_shape(mon
     assert off == old and PREFIX not in off
     monkeypatch.setenv('ARKDPS_ATOMIC_SHIELD_TOTAL', '1')
     _, on = native_hook_source._native_source(ROOT, None)
-    assert on.count(PREFIX) == 1 and on.replace(PREFIX, '', 1) == off
+    assert on == off and PREFIX not in on
     assert native_hook_source._effective_native_environment() == environment
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-def test_frida_submits_the_same_total_flag_without_bypassing_game_version(monkeypatch, enabled):
+def test_frida_ignores_total_flag_and_keeps_version_guard(monkeypatch, enabled):
     import event_observer as module
     monkeypatch.setenv('ARKDPS_ATOMIC_HP_MAIN', '1')
     monkeypatch.setenv('ARKDPS_ATOMIC_NOMINAL_RESULT', '1')
@@ -124,10 +123,7 @@ def test_frida_submits_the_same_total_flag_without_bypassing_game_version(monkey
     monkeypatch.setattr(observer, '_attach_session', lambda _: Session())
     monkeypatch.setattr(observer, '_probe_source', lambda: '// owned fixture')
     observer.start()
-    assert seen == ['globalThis.arkdpsAtomicLedgerWire = true;\n'
-                    'globalThis.arkdpsAtomicHpMain = true;\n'
-                    'globalThis.arkdpsAtomicNominalResult = true;\n'
-                    + (PREFIX if enabled else '') + '// owned fixture']
+    assert seen == ['// owned fixture']
 
 
 @pytest.mark.parametrize('options', [
@@ -144,78 +140,24 @@ def test_frida_submits_the_same_total_flag_without_bypassing_game_version(monkey
 ])
 def test_invalid_package_options_fail_before_inputs_or_build(tmp_path, monkeypatch, options):
     monkeypatch.setattr(package, 'candidate_head', lambda _: pytest.fail('build or input reached'))
-    with pytest.raises(ValueError):
+    with pytest.raises(TypeError, match="unexpected keyword argument 'atomic_"):
         package.build(tmp_path / 'out', version='1.0.0', **options)
     assert not (tmp_path / 'out').exists()
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-def test_tiny_standard_dev_package_projects_only_the_requested_total_capability(tmp_path, monkeypatch, enabled):
-    env = fake_build_environment(tmp_path, monkeypatch)
-    wheel, server, license_file = _inputs(tmp_path)
-    (env.root / 'vendor/frida/COPYING').write_text('owned license', encoding='utf-8')
-    monkeypatch.setattr(package, 'pinned_input', lambda path, **kwargs: path)
-    monkeypatch.setattr(package, 'check', lambda *args: None)
-
-    def gadget(destination, **kwargs):
-        destination.mkdir(parents=True)
-        (destination / 'FridaGadget.dll').write_bytes(b'owned-gadget')
-
-    monkeypatch.setattr(package, 'stage_gadget', gadget)
-    seen = {}
-    monkeypatch.setattr(package, 'verify_native_hooks_release', lambda *args, **kwargs: seen.update(kwargs) or {'verified': True})
-    bundle = package.build(tmp_path / 'out', version='1.0.0', dev_label='26', atomic_hp_main=True,
-        atomic_nominal_result=True, atomic_shield_total=enabled, python_zip=env.python_zip, frida_wheel=wheel,
-        frida_server=server, frida_server_license=license_file, native_hook_dll=env.dll)
-    manifest = json.loads((bundle / 'metadata/release.json').read_text(encoding='utf-8'))
-    assert manifest['atomic_hp_main'] is manifest['atomic_nominal_result'] is manifest['atomic_ledger_wire'] is True
-    assert manifest['dev_build_label'] == '26' and 'update_protocol' not in manifest
-    expected = dict(expected_atomic=True, expected_atomic_hp_main=True, expected_atomic_nominal_result=True)
-    if enabled:
-        assert manifest['atomic_shield_total'] is True
-        expected['expected_atomic_shield_total'] = True
-    else:
-        assert 'atomic_shield_total' not in manifest and manifest['atomic_hp_core'] is True
-    assert seen == expected and atomic_shield_total(bundle / 'collector') is enabled
-    assert f'capability {6 if enabled else 5}' in (bundle / 'README.txt').read_text(encoding='utf-8-sig')
+def test_shield_total_profile_absent_from_standard_dev_package(tmp_path, monkeypatch, enabled):
+    standard_package(tmp_path, monkeypatch, '26', atomic_shield_total=enabled, atomic_hp_main=True, atomic_nominal_result=True)
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-def test_offline_startup_projection_adds_no_total_field_when_false(tmp_path, monkeypatch, enabled):
-    calls = []
-
-    def run(args, **kwargs):
-        calls.append(args)
-        replies = [dict(kind='hello', ok=True, result=dict(frida=package.FRIDA_VERSION, native_hook_candidate=None)),
-                   dict(kind='snapshot', ok=True, state=dict(effective_connection_config=dict(
-                       platform='native_pc', native_pc_event_backend='native'))), dict(kind='bye', ok=True)]
-        return SimpleNamespace(stdout='\n'.join(json.dumps(reply) for reply in replies), returncode=0)
-
-    monkeypatch.setattr(package.subprocess, 'run', run)
-    receipt = package.verify_native_hooks_release(tmp_path / 'bundle', tmp_path / 'inputs', {},
-        expected_atomic=True, expected_atomic_hp_main=True, expected_atomic_nominal_result=True,
-        expected_atomic_shield_total=enabled)
-    assert ('from native_pc.internal_entry import atomic_shield_total\n' in calls[0][-1]) is enabled
-    assert ('atomic_shield_total' in receipt) is enabled
-    if enabled:
-        assert receipt['atomic_shield_total'] is True
-    assert receipt['game_connected'] is receipt['desktop_started'] is False
+def test_embedded_smoke_cannot_reactivate_shield_total(tmp_path, monkeypatch, enabled):
+    embedded_smoke(tmp_path, monkeypatch, expected_atomic_shield_total=enabled)
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-def test_cli_default_does_not_add_a_new_build_keyword(tmp_path, monkeypatch, enabled):
-    calls = []
-    monkeypatch.setattr(package, 'build', lambda output, **kwargs: calls.append(kwargs))
-    argv = ['package_windows.py', '--output', str(tmp_path / 'out'), '--version', '1.0.0',
-            '--dev-label', '26', '--atomic-hp-main', '--atomic-nominal-result']
-    if enabled:
-        argv.append('--atomic-shield-total')
-    monkeypatch.setattr(sys, 'argv', argv)
-    package.main()
-    assert calls[0]['atomic_hp_main'] is calls[0]['atomic_nominal_result'] is True
-    assert ('atomic_shield_total' in calls[0]) is enabled
-    if enabled:
-        assert calls[0]['atomic_shield_total'] is True
+def test_cli_does_not_accept_shield_total(tmp_path, monkeypatch, enabled):
+    cli_without_profile(tmp_path, monkeypatch, enabled, '--atomic-shield-total')
 
 
 def test_hp_core_package_does_not_inherit_the_full_native_graph(monkeypatch, tmp_path):
@@ -223,7 +165,7 @@ def test_hp_core_package_does_not_inherit_the_full_native_graph(monkeypatch, tmp
     root = installed_manifest(tmp_path, atomic_hp_main=True, atomic_nominal_result=True,
                               dev_build_label='35', atomic_hp_core=True)
     assert atomic_shield_total(root) is False
-    from native_pc.internal_entry import atomic_diagnostics
+    from native_pc.legacy_profiles import atomic_diagnostics
     monkeypatch.setenv('ARKDPS_ATOMIC_DIAGNOSTICS', '1')
     assert atomic_diagnostics(root) is False
     root = installed_manifest(tmp_path / 'conflict', atomic_hp_main=True, atomic_nominal_result=True,

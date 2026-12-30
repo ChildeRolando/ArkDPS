@@ -1,9 +1,4 @@
-"""Shadow atomic-ledger test package: opt-in by manifest, bounded per-hit log.
-
-A test install declares ``atomic_ledger_wire`` in its release manifest so the
-probe and the debug-mode per-hit journal both run without any environment
-variable. A source checkout with no manifest stays off unless the env opts in.
-"""
+"""Legacy declarations are read-only research inputs. Current builds ignore their switches."""
 import json
 from pathlib import Path
 
@@ -11,7 +6,7 @@ from pathlib import Path
 import pytest
 
 import desktop_bridge
-from native_pc import internal_entry
+from native_pc import legacy_profiles as internal_entry
 
 
 def _install(tmp_path, manifest, name='ArkDPS'):
@@ -50,14 +45,15 @@ def test_env_still_opts_in_a_source_checkout(tmp_path, monkeypatch):
     assert internal_entry.atomic_ledger_wire(root) is False
 
 
-def test_probe_source_carries_the_gate_for_a_test_install(tmp_path, monkeypatch):
+def test_probe_source_does_not_carry_the_retired_gate(tmp_path, monkeypatch):
     from native_pc import native_hook_source
     root = Path(__file__).resolve().parents[1]
     monkeypatch.setenv('ARKDPS_ATOMIC_LEDGER_WIRE', '1')
     _, source = native_hook_source._native_source(root, None)
-    assert source.startswith('globalThis.arkdpsAtomicLedgerWire = true;\n')
+    assert not source.startswith('globalThis.arkdpsAtomicLedgerWire = true;\n')
     monkeypatch.delenv('ARKDPS_ATOMIC_LEDGER_WIRE', raising=False)
     _, off = native_hook_source._native_source(root, None)
+    assert source == off
     assert not off.startswith('globalThis.arkdpsAtomicLedgerWire = true;\n')
 
 

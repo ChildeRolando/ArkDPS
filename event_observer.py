@@ -212,6 +212,12 @@ class FridaEventObserver(ReceiptAckOwner):
     def start(self):
         if self.status != ObserverStatus.STOPPED or self.session is not None:
             raise RuntimeError('observer is already started')
+        root = Path(__file__).resolve().parent
+        if self.contract is NATIVE_PC_CONTRACT or (root.parent / 'metadata' / 'release.json').is_file():
+            # This module ships only in the standard dual-platform package.
+            # Refuse retired experimental installations before attachment.
+            from native_pc.internal_entry import require_pc_ledger
+            require_pc_ledger(root)
         self.mumu_attach_step = None
         diagnostics = self.collector.diagnostics
         if not diagnostics.connection_ok or diagnostics.version_status != VersionStatus.COMPATIBLE:
@@ -555,8 +561,6 @@ class NativePcFridaObserver(FridaEventObserver):
         if not self.collector.process.process_alive():
             raise RuntimeError('PC 游戏进程已退出，请重新连接')
         self.binding.reset()
-        from native_pc.internal_entry import require_pc_ledger
-        require_pc_ledger(Path(__file__).resolve().parent)
         assembled = assemble_probe_source('native_pc')
         self._probe_source_manifest = assembled.audit()
         source = native_pc_event_source(assembled.source, self.collector.diagnostics.version_actual)

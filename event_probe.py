@@ -663,6 +663,7 @@ def barrier_failure_context(error):
 
 
 _STREAM_GAP_REASONS = {
+    'PC 实时账本缺少 C8 版本声明，已拒绝本次采样。': 'pc_ledger_version',
     'pending scope transaction cannot reinitialize an established generation': 'pending_reinitialize',
     'conflicting pending scope handoff transactions': 'pending_conflict',
     'pending scope anchor does not match the accepted source cursor': 'pending_cursor_binding',

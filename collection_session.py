@@ -337,10 +337,15 @@ class CollectionSession:
         try:
             factory = self.observer_factory
             if factory is None:
-                if not android:
-                    raise RuntimeError('PC 账本缺少原生事件源。')
-                from event_observer import FridaEventObserver
-                factory = FridaEventObserver
+                # Standard PC and MuMu have distinct Frida observers. The
+                # native-only package supplies its own factory before here.
+                try:
+                    from event_observer import FridaEventObserver, NativePcFridaObserver
+                except ModuleNotFoundError as exc:
+                    if android or exc.name != 'event_observer':
+                        raise
+                    raise RuntimeError('PC 账本缺少原生事件源。') from exc
+                factory = FridaEventObserver if android else NativePcFridaObserver
             if acquire and not reconnect:
                 self._observer_lease = acquire(self.frida_remote)
             if self.prepare_observer is not None:

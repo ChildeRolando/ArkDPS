@@ -8,7 +8,7 @@ const path = require('node:path');
 // effective Android layout. Production must receive its host-selected values.
 const LEGACY_ANDROID_FIXTURE_LAYOUT=Object.freeze({native:0x10,nativeOwner:0x28,logger:0xd8,
   loggerOwner:0x18,stats:0x30,level:0x158,state:0x220,levelId:0x18,characterData:0x538,enemyTile:0x360});
-function loadProbeSource(sourcePath,researchHp=false,ledgerOnly=true,released=false) {
+function loadProbeSource(sourcePath,researchHp=false,ledgerOnly=true,released=false,researchLedger=false) {
   // Historical callbacks must use the same writer as their HP patch table.
   // Keep explicit temporary input files (including integrity tests) intact.
   const archive = process.env.ARKDPS_PROBE_FIXTURE_ROOT;
@@ -21,7 +21,7 @@ function loadProbeSource(sourcePath,researchHp=false,ledgerOnly=true,released=fa
   const repo = !archive && process.versions?.node && typeof __dirname === 'string' &&
     path.dirname(path.resolve(sourcePath)) === path.resolve(__dirname, '..');
   const android = repo && path.basename(sourcePath) === 'event_probe_android2791.js';
-  const prior = repo && !ledgerOnly && (android ? researchHp : path.basename(sourcePath) === 'event_probe_native_pc.js');
+  const prior = repo && !ledgerOnly && (android ? researchHp||researchLedger : path.basename(sourcePath) === 'event_probe_native_pc.js');
   const read = name => {
     if (prior) return require('./legacy_probe_inputs').archivedProbe(name,released);
     if (android && ['event_probe_runtime.js', 'event_probe_store.js'].includes(name)) name='mumu/'+name;
@@ -379,7 +379,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSo
   Object.assign(context,globals);
   vm.createContext(context);
   const source = loadProbeSource(sourcePath,researchHpReference&&context.arkdpsCollectEnemyHpChanges===true,
-                                 context.arkdpsAtomicHitEvidence===true,released);
+                                 context.arkdpsAtomicHitEvidence===true,released,context.arkdpsAtomicLedgerWire===true);
   if (nativeSourceCallbacks) {
     const statics = alloc();
     write(modifierClass.add(0xb8), statics);

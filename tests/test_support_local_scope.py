@@ -16,7 +16,9 @@ EFFECTS=ROOT/'tests/fixtures/atomic/support-receiver-effects.json'
 def test_effect_white_list_is_bound_to_pinned_source_fields_and_metadata():
     """Runs in normal CI, including machines without the game or disassembler."""
     effect=json.loads(EFFECTS.read_text(encoding='utf-8'))
-    runtime=(ROOT/'event_probe_runtime.js').read_text(encoding='utf-8')
+    runtime=subprocess.check_output(['node','-e',
+        "process.stdout.write(require('./tests/legacy_probe_inputs').archivedProbe('event_probe_runtime.js'))"],
+        cwd=ROOT, encoding='utf-8', timeout=15)
     body=re.search(r'const ATOMIC_SHIELD_RECEIVER_LOCAL=\{(.*?)\n\};',runtime,re.S).group(1)
     actual={role:{key:int(value,0)for key,value in re.findall(r'(\w+):(0x[0-9a-f]+|\d+)',values)}
             for role,values in re.findall(r'(\w+):\{([^}]+)\}',body)}

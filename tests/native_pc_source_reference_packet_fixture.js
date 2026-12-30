@@ -18,7 +18,7 @@ const probe = [
  section(adapter, ' captureAuthorityRead(role,read){', ' captureTraceRead(role,read){'),
  section(adapter, ' captureClassLineage(klass){', ' captureImmutableMetadata(address,size){'),
  '};',
- section(runtime, 'const traceHpContext=', 'const atomicDiagnostics='),
+ section(runtime, 'const traceHpContext=', 'const traceNestedParent='),
  section(runtime, 'function immutableClassParent(', 'function captureInvocationRead('),
  section(runtime, 'let atomicSourceReferenceClasses=', 'function atomicUseSourceReference('),
 ].join('\n');
@@ -107,7 +107,8 @@ for (const leave of [false, true]) {
  assert.deepEqual(fast, {...scalar, packets: 1, scalars: 0});
  assert.equal(fast.published, Number(leave));
  assert.deepEqual(run(leave, {trace: true}), scalar);
- assert.deepEqual(run(leave, {total: true}), scalar);
+ // The retired total-shield flag cannot change a PC capture path.
+ assert.deepEqual(run(leave, {total: true}), fast);
  assert.deepEqual(run(leave, {fault: 'miss'}), {...scalar, packets: 1});
  for (const bits of ['0', '-1', '42949672960', '9223372036854775807', '-9223372036854775808']) {
   assert.deepEqual(run(leave, {hit:true, bits}), {...fast, accumulator:bits});

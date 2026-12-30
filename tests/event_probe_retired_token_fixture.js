@@ -47,7 +47,7 @@ function run(mode, version = 'guarded') {
   const hp = f.callback('SetHpInternal', f.entity);
   const outer = {threadId: 1}, inner = {threadId: 1};
   apply.onEnter.call(outer, [target, mod]);
-  assert.equal(vm.runInContext('atomicSourceReferenceEnabled()', f.context), guarded);
+  assert.equal(vm.runInContext(ledger?'!!atomicSourceReferenceClasses':'atomicSourceReferenceEnabled()', f.context), guarded);
   if (guarded) {
     assert.equal(outer.atomicSourceReference.status, 'valid');
     assert.equal(outer.atomicSourceReference.fresh, 91);

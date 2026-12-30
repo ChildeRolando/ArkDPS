@@ -333,7 +333,11 @@ def test_default_capability_five_producer_report_is_exact_to_frozen_candidate(tm
     script="const r=require(process.argv[1]).run('pure',{owned:"+str(owned).lower()+",newFlag:false});process.stdout.write(JSON.stringify({mark:r.mark,batch:r.batch,replay:r.replay}));"
     def run(host_root,probe_root):
         fixture=host_root/'tests/event_probe_shield_total_trace_fixture.js'
-        env={**os.environ,'ARKDPS_PROBE_FIXTURE_ROOT':str(probe_root)}
+        env=os.environ.copy()
+        if probe_root==ROOT:
+            env.pop('ARKDPS_PROBE_FIXTURE_ROOT',None)  # research fixture loads the archived writer
+        else:
+            env['ARKDPS_PROBE_FIXTURE_ROOT']=str(probe_root)
         return json.loads(subprocess.run(['node','-e',script,str(fixture)],cwd=ROOT,env=env,check=True,
                                          capture_output=True,encoding='utf-8',timeout=30).stdout)
     rejected=run(ROOT,tmp_path)

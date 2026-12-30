@@ -1,4 +1,4 @@
-"""PC requires a labelled ledger package, independent of the retired wire flag."""
+"""Source and packaged PC use the ledger, independent of the retired wire flag."""
 from pathlib import Path
 
 import pytest
@@ -11,12 +11,13 @@ PREFIX = 'globalThis.arkdpsAtomicLedgerWire = true;\n'
 
 
 @pytest.mark.parametrize('gate', [None, '0', '1'])
-def test_unlabelled_pc_cannot_enable_any_writer(monkeypatch, gate):
+def test_source_checkout_always_uses_exactly_the_pc_ledger(monkeypatch, gate):
     monkeypatch.delenv('ARKDPS_ATOMIC_LEDGER_WIRE', raising=False)
     if gate is not None:
         monkeypatch.setenv('ARKDPS_ATOMIC_LEDGER_WIRE', gate)
-    with pytest.raises(ValueError, match='labeled C8 manifest'):
-        module._native_source(ROOT)
+    assembled, source = module._native_source(ROOT)
+    assert assembled.audit()['settlement_writer'] == 'ledger'
+    assert PREFIX not in source and 'function settleDamage(' not in source
 
 
 def test_labelled_pc_has_exactly_one_writer_in_every_wire_flag_state(monkeypatch, portable):

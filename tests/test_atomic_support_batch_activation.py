@@ -10,9 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from native_pc import legacy_profiles as entry, native_hook_source
-from test_atomic_ledger_build_flag import _inputs, package
+from test_atomic_ledger_build_flag import cli_without_profile, embedded_smoke, package, standard_package
 from test_atomic_nominal_result_activation import installed_manifest
-from test_native_hooks_package import fake_build_environment
 
 ROOT=Path(__file__).resolve().parents[1]
 CAPABILITIES=dict(atomic_hp_main=True,atomic_nominal_result=True,atomic_shield_total=True)
@@ -118,21 +117,16 @@ def test_standalone_collection_marker_is_invalid(tmp_path):
     with pytest.raises(ValueError):entry.atomic_support_batch(root)
 
 
-def test_source_prefix_is_explicit_and_default_bytes_are_unchanged(tmp_path,monkeypatch):
-    monkeypatch.setattr(native_hook_source,'assemble_probe_source',
-        lambda *args,**kwargs:SimpleNamespace(source='// existing owned source'))
-    root=installed_manifest(tmp_path,dev_build_label='33',**CAPABILITIES)
-    _,full=native_hook_source._native_source(root)
-    manifest=json.loads((root.parent/'metadata/release.json').read_text(encoding='utf-8'))
-    manifest.update(atomic_support_batch=selection(),atomic_support_batch_collection_only=True)
-    (root.parent/'metadata/release.json').write_text(json.dumps(manifest),encoding='utf-8')
-    _,batch=native_hook_source._native_source(root)
-    line=PREFIX+json.dumps(selection(),ensure_ascii=True,separators=(',',':'))+';\n'
-    assert batch.count(line)==1 and batch.replace(line,'',1)==full
-    assert entry.atomic_diagnostics(root)is False
-    assert 'globalThis.arkdpsAtomicDiagnostics = true;\n'not in batch
-    monkeypatch.setenv('ARKDPS_ATOMIC_DIAGNOSTICS','1')
-    with pytest.raises(ValueError,match='forbids'):native_hook_source._native_source(root)
+def test_no_support_profile_overrides_pc_writer(tmp_path, monkeypatch):
+    root = installed_manifest(tmp_path, **profile())
+    assert entry.atomic_support_batch(root) == selection()
+    assert entry.atomic_diagnostics(root) is False
+    for mode in ('0', '1'):
+        monkeypatch.setenv('ARKDPS_ATOMIC_DIAGNOSTICS', mode)
+        with pytest.raises(ValueError, match='C8 manifest'):
+            native_hook_source._native_source(root)
+    with pytest.raises(ValueError, match='forbids'):
+        entry.atomic_support_batch(root)
 
 
 @pytest.mark.parametrize('options',[
@@ -143,70 +137,35 @@ def test_source_prefix_is_explicit_and_default_bytes_are_unchanged(tmp_path,monk
 ])
 def test_invalid_package_rejected_before_inputs(tmp_path,monkeypatch,options):
     monkeypatch.setattr(package,'candidate_head',lambda _:pytest.fail('build reached'))
-    with pytest.raises(ValueError):package.build(tmp_path/'out',version='1.0.0',atomic_support_batch=selection(),**options)
+    with pytest.raises(TypeError, match="unexpected keyword argument 'atomic_support_batch'"):
+        package.build(tmp_path/'out',version='1.0.0',atomic_support_batch=selection(),**options)
     assert not(tmp_path/'out').exists()
 
 
-def test_batch_readme_manifest_catalog_and_embedded_expected_profile(tmp_path,monkeypatch):
-    env=fake_build_environment(tmp_path,monkeypatch)
-    shutil_catalog=env.root/'native_pc/atomic_support_catalog.json'
-    shutil_catalog.write_bytes(entry.ATOMIC_SUPPORT_CATALOG.read_bytes())
-    wheel,server,license_file=_inputs(tmp_path)
-    (env.root/'vendor/frida/COPYING').write_text('owned license')
-    monkeypatch.setattr(package,'pinned_input',lambda path,**kwargs:path)
-    monkeypatch.setattr(package,'check',lambda *args:None)
-    def gadget(destination,**kwargs):
-        destination.mkdir(parents=True);(destination/'FridaGadget.dll').write_bytes(b'owned-gadget')
-    monkeypatch.setattr(package,'stage_gadget',gadget)
-    seen={};monkeypatch.setattr(package,'verify_native_hooks_release',lambda *a,**kw:seen.update(kw)or{'verified':True})
-    batch=selection()
-    bundle=package.build(tmp_path/'out',version='1.0.0',dev_label='33',atomic_support_batch=batch,
-        **CAPABILITIES,python_zip=env.python_zip,frida_wheel=wheel,frida_server=server,
-        frida_server_license=license_file,native_hook_dll=env.dll)
-    manifest=json.loads((bundle/'metadata/release.json').read_text(encoding='utf-8'))
-    assert manifest['atomic_support_batch']==batch and manifest['atomic_support_batch_collection_only']is True
-    assert manifest['atomic_diagnostics']is False
-    assert 'collector/native_pc/atomic_support_catalog.json'in manifest['files']
-    assert (bundle/'collector/native_pc/atomic_support_catalog.json').read_bytes()==entry.ATOMIC_SUPPORT_CATALOG.read_bytes()
-    assert 'SUPPORT BATCH COLLECTION ONLY'in(bundle/'README.txt').read_text(encoding='utf-8-sig')
-    assert 'Shield totals use independently closed'not in(bundle/'README.txt').read_text(encoding='utf-8-sig')
-    assert entry.atomic_support_batch(bundle/'collector')==batch
-    assert seen['expected_atomic_support_batch']==batch
+def test_standard_build_excludes_private_catalog_and_support_profile(tmp_path, monkeypatch):
+    bundle = standard_package(tmp_path, monkeypatch, '33', atomic_support_batch=selection(), **CAPABILITIES)
+    assert '分批观测' not in (bundle / 'README.txt').read_text(encoding='utf-8-sig')
 
 
-def test_embedded_smoke_checks_exact_batch(tmp_path,monkeypatch):
-    calls=[]
-    def run(command,**kwargs):
-        calls.append(command)
-        replies=[dict(kind='hello',ok=True,result=dict(frida=package.FRIDA_VERSION)),
-            dict(kind='snapshot',ok=True,state=dict(effective_connection_config=dict(platform='native_pc',native_pc_event_backend='native'))),
-            dict(kind='bye',ok=True)]
-        return SimpleNamespace(stdout='\n'.join(json.dumps(x)for x in replies),returncode=0)
-    monkeypatch.setattr(package.subprocess,'run',run)
-    value=selection(0)
-    receipt=package.verify_native_hooks_release(tmp_path/'bundle',tmp_path/'inputs',{},expected_atomic_support_batch=value)
-    assert 'assert atomic_support_batch(Path.cwd() / "collector") == '+repr(value)+'\n'in calls[0][-1]
-    assert receipt['atomic_support_batch']==value and receipt['atomic_support_batch_collection_only']is True
+def test_embedded_smoke_refuses_explicit_support_profile(tmp_path, monkeypatch):
+    embedded_smoke(tmp_path, monkeypatch, expected_atomic_support_batch=selection())
 
 
-def test_cli_reads_only_explicit_json_and_passes_canonical_object(tmp_path,monkeypatch):
-    path=tmp_path/'batch.json';path.write_text(json.dumps(selection()),encoding='utf-8')
-    calls=[];monkeypatch.setattr(package,'build',lambda *a,**kw:calls.append(kw))
-    monkeypatch.setattr(sys,'argv',['package_windows.py','--atomic-support-batch',str(path),
-        '--dev-label','33','--atomic-hp-main','--atomic-nominal-result','--atomic-shield-total'])
-    package.main()
-    assert calls[0]['atomic_support_batch']==selection()
-    path.write_bytes(b' '*65537)
-    with pytest.raises(ValueError,match='limit'):package.read_atomic_support_batch(path)
+def test_cli_rejects_support_profile_including_oversize_json(tmp_path, monkeypatch):
+    path = tmp_path / 'batch.json'
+    for payload in (json.dumps(selection()).encode(), b' ' * 65537):
+        path.write_bytes(payload)
+        cli_without_profile(tmp_path, monkeypatch, True, '--atomic-support-batch', str(path))
 
 
-def test_repeated_json_keys_and_diagnostic_environment_are_not_a_hidden_override(tmp_path,monkeypatch):
-    path=tmp_path/'batch.json'
-    path.write_text('{"version":0,'+json.dumps(selection())[1:],encoding='utf-8')
-    with pytest.raises(ValueError,match='duplicate'):package.read_atomic_support_batch(path)
-    monkeypatch.setenv('ARKDPS_ATOMIC_DIAGNOSTICS','1')
-    monkeypatch.setattr(package,'candidate_head',lambda _:pytest.fail('build reached'))
-    with pytest.raises(ValueError,match='without diagnostics'):
+def test_repeated_json_keys_and_diagnostic_environment_are_not_a_hidden_override(tmp_path, monkeypatch):
+    path = tmp_path / 'batch.json'
+    path.write_text('{"version":0,' + json.dumps(selection())[1:], encoding='utf-8')
+    with monkeypatch.context() as cli:
+        cli_without_profile(tmp_path, cli, True, '--atomic-support-batch', str(path))
+    monkeypatch.setenv('ARKDPS_ATOMIC_DIAGNOSTICS', '1')
+    monkeypatch.setattr(package, 'candidate_head', lambda _: pytest.fail('build reached'))
+    with pytest.raises(TypeError, match="unexpected keyword argument 'atomic_support_batch'"):
         package.build(tmp_path/'out',version='1.0.0',dev_label='33',atomic_support_batch=selection(),**CAPABILITIES)
 
 
@@ -218,7 +177,7 @@ def test_frida_transports_refuse_batch_before_import_or_attach(tmp_path,monkeypa
     observer=(event_observer.NativePcFridaObserver(SimpleNamespace())if native_pc
               else event_observer.FridaEventObserver(SimpleNamespace(),'owned-remote'))
     monkeypatch.setattr(observer,'_attach_session',lambda *_:pytest.fail('batch attached Frida'))
-    with pytest.raises(RuntimeError,match='分批观测包仅支持'):observer.start()
+    with pytest.raises(ValueError,match='C8 manifest'):observer.start()
     assert observer.status==event_observer.ObserverStatus.STOPPED and observer.session is None
 
 
@@ -233,18 +192,22 @@ def test_pc_source_refuses_alternate_batch_paths_before_watcher_or_feed(tmp_path
     options=dict(enabled=True,backend='native',game_root=tmp_path/'game')
     if variant=='frida':options['backend']='frida'
     if variant=='feed':options['feed_path']=tmp_path/'must-not-open.jsonl'
-    with pytest.raises(RuntimeError,match='分批观测包仅支持'):source.select(**options)
+    with pytest.raises(ValueError,match='C8 manifest'):source.select(**options)
     assert source.runtime is None
     assert not(tmp_path/'state').exists()and not(tmp_path/'must-not-open.jsonl').exists()
 
 
-def test_batch_native_path_starts_normally_and_disabled_can_stop(tmp_path,monkeypatch):
+def test_only_valid_ledger_can_start_native_path_and_disabled_can_stop(tmp_path,monkeypatch):
     from native_pc import event_source
     root=installed_manifest(tmp_path,**profile())
     calls=[]
     runtime=SimpleNamespace(start=lambda:calls.append('start'),close=lambda:calls.append('close'),observer_factory=object())
     monkeypatch.setattr(event_source,'_native_pc_hook_runtime',lambda *a,**kw:runtime)
     source=event_source.PcEventSource(tmp_path/'state',collector_root=root)
+    with pytest.raises(ValueError, match='C8 manifest'):
+        source.select(enabled=True,backend='native',game_root=tmp_path/'game')
+    assert not calls
+    (root.parent / 'metadata/release.json').write_text('{"pc_settlement_version":8}', encoding='utf-8')
     assert source.select(enabled=True,backend='native',game_root=tmp_path/'game')is runtime.observer_factory
     assert calls==['start']
     assert source.select(enabled=False,backend='frida',feed_path='ignored.jsonl')is None

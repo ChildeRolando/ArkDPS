@@ -3,12 +3,9 @@
 // Optional source substitution is only for the frozen pre-fix witness.
 const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 if(process.argv[2]){
- const production=path.resolve(__dirname,'../event_probe_runtime.js');
- const replacement=fs.readFileSync(process.argv[2],'utf8'),read=fs.readFileSync;
- fs.readFileSync=function(name,options){
-  if(typeof name==='string'&&path.resolve(name)===production)return options?replacement:Buffer.from(replacement);
-  return read.call(this,name,options);
- };
+ const inputs=require('./legacy_probe_inputs'),read=inputs.archivedProbe;
+ const replacement=fs.readFileSync(process.argv[2],'utf8');
+ inputs.archivedProbe=(name,...args)=>name==='event_probe_runtime.js'?replacement:read(name,...args);
 }
 const {setup,SPECS}=require('./event_probe_shield_total_fixture.js');
 const {f,source,target}=setup(),rows=[];

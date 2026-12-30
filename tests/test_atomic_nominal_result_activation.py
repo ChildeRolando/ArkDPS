@@ -1,4 +1,4 @@
-"""The new nominal proof is an explicit development capability, never a setting."""
+"""Legacy nominal result settings remain testable but cannot select a live profile."""
 import json
 from pathlib import Path
 import sys
@@ -8,8 +8,7 @@ import pytest
 
 from native_pc.legacy_profiles import atomic_nominal_result
 from native_pc import native_hook_source
-from test_atomic_ledger_build_flag import _inputs, package
-from test_native_hooks_package import fake_build_environment
+from test_atomic_ledger_build_flag import cli_without_profile, embedded_smoke, package, standard_package
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,7 +72,7 @@ def test_environment_nominal_alone_cannot_enable_main(tmp_path, monkeypatch):
         atomic_nominal_result(tmp_path)
 
 
-def test_native_source_changes_only_for_explicit_true_without_changing_environment_tuple(monkeypatch):
+def test_legacy_nominal_flag_leaves_source_and_environment_unchanged(monkeypatch):
     monkeypatch.setenv('ARKDPS_ATOMIC_HP_MAIN', '1')
     environment = native_hook_source._effective_native_environment()
     _, old = native_hook_source._native_source(ROOT, None)
@@ -83,13 +82,12 @@ def test_native_source_changes_only_for_explicit_true_without_changing_environme
     assert NOMINAL_PREFIX not in off
     monkeypatch.setenv('ARKDPS_ATOMIC_NOMINAL_RESULT', '1')
     _, on = native_hook_source._native_source(ROOT, None)
-    assert on.replace(NOMINAL_PREFIX, '', 1) == off
-    assert on.count(NOMINAL_PREFIX) == 1
+    assert on == off and NOMINAL_PREFIX not in on
     assert native_hook_source._effective_native_environment() == environment
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-def test_frida_source_has_same_opt_in_and_keeps_version_guard(monkeypatch, enabled):
+def test_frida_ignores_nominal_flag_and_keeps_version_guard(monkeypatch, enabled):
     import event_observer as module
     monkeypatch.setenv('ARKDPS_ATOMIC_HP_MAIN', '1')
     if enabled:
@@ -125,10 +123,7 @@ def test_frida_source_has_same_opt_in_and_keeps_version_guard(monkeypatch, enabl
     monkeypatch.setattr(observer, '_attach_session', lambda _: Session())
     monkeypatch.setattr(observer, '_probe_source', lambda: '// owned fixture')
     observer.start()
-    expected = ('globalThis.arkdpsAtomicLedgerWire = true;\n'
-                'globalThis.arkdpsAtomicHpMain = true;\n'
-                + (NOMINAL_PREFIX if enabled else '') + '// owned fixture')
-    assert seen == [expected]
+    assert seen == ['// owned fixture']
 
 
 @pytest.mark.parametrize('options', [
@@ -144,75 +139,21 @@ def test_frida_source_has_same_opt_in_and_keeps_version_guard(monkeypatch, enabl
 ])
 def test_invalid_package_opt_in_fails_before_any_build_or_inputs(tmp_path, monkeypatch, options):
     monkeypatch.setattr(package, 'candidate_head', lambda root: pytest.fail('candidate/build reached'))
-    with pytest.raises(ValueError):
+    with pytest.raises(TypeError, match="unexpected keyword argument 'atomic_"):
         package.build(tmp_path / 'out', version='1.0.0', **options)
     assert not (tmp_path / 'out').exists()
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-def test_tiny_package_propagates_development_opt_in_without_public_update(tmp_path, monkeypatch, enabled):
-    env = fake_build_environment(tmp_path, monkeypatch)
-    wheel, server, license_file = _inputs(tmp_path)
-    (env.root / 'vendor/frida/COPYING').write_text('owned license', encoding='utf-8')
-    monkeypatch.setattr(package, 'pinned_input', lambda path, **kwargs: path)
-    monkeypatch.setattr(package, 'check', lambda *args: None)
-
-    def gadget(destination, **kwargs):
-        destination.mkdir(parents=True)
-        (destination / 'FridaGadget.dll').write_bytes(b'owned-gadget')
-
-    monkeypatch.setattr(package, 'stage_gadget', gadget)
-    seen = {}
-    monkeypatch.setattr(package, 'verify_native_hooks_release', lambda *a, **kw: seen.update(kw) or {'verified': True})
-    bundle = package.build(tmp_path / 'out', version='1.0.0', dev_label='26', atomic_hp_main=True,
-                           atomic_nominal_result=enabled, python_zip=env.python_zip, frida_wheel=wheel,
-                           frida_server=server, frida_server_license=license_file, native_hook_dll=env.dll)
-    manifest = json.loads((bundle / 'metadata/release.json').read_text(encoding='utf-8'))
-    assert manifest['atomic_hp_main'] is manifest['atomic_ledger_wire'] is True
-    assert manifest['dev_build_label'] == '26' and 'update_protocol' not in manifest
-    expected = {'expected_atomic': True, 'expected_atomic_hp_main': True}
-    if enabled:
-        assert manifest['atomic_nominal_result'] is True
-        expected['expected_atomic_nominal_result'] = True
-    else:
-        assert 'atomic_nominal_result' not in manifest
-    assert seen == expected
-    assert atomic_nominal_result(bundle / 'collector') is enabled
-    readme = (bundle / 'README.txt').read_text(encoding='utf-8-sig')
-    assert f'capability {5 if enabled else 4}' in readme
+def test_nominal_result_profile_absent_from_standard_dev_package(tmp_path, monkeypatch, enabled):
+    standard_package(tmp_path, monkeypatch, '26', atomic_nominal_result=enabled, atomic_hp_main=True)
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-def test_offline_startup_receipt_only_adds_new_capability_when_requested(tmp_path, monkeypatch, enabled):
-    calls = []
-
-    def run(args, **kwargs):
-        calls.append(args)
-        replies = [dict(kind='hello', ok=True, result=dict(frida=package.FRIDA_VERSION, native_hook_candidate=None)),
-                   dict(kind='snapshot', ok=True, state=dict(effective_connection_config=dict(
-                       platform='native_pc', native_pc_event_backend='native'))), dict(kind='bye', ok=True)]
-        return SimpleNamespace(stdout='\n'.join(json.dumps(value) for value in replies), returncode=0)
-
-    monkeypatch.setattr(package.subprocess, 'run', run)
-    receipt = package.verify_native_hooks_release(tmp_path / 'bundle', tmp_path / 'inputs', {},
-        expected_atomic=True, expected_atomic_hp_main=True, expected_atomic_nominal_result=enabled)
-    assert ('from native_pc.internal_entry import atomic_nominal_result\n' in calls[0][-1]) is enabled
-    assert ('atomic_nominal_result' in receipt) is enabled
-    if enabled:
-        assert receipt['atomic_nominal_result'] is True
-    assert receipt['game_connected'] is receipt['desktop_started'] is False
+def test_embedded_smoke_cannot_reactivate_nominal_result(tmp_path, monkeypatch, enabled):
+    embedded_smoke(tmp_path, monkeypatch, expected_atomic_nominal_result=enabled)
 
 
 @pytest.mark.parametrize('enabled', [False, True])
-def test_cli_propagates_true_and_keeps_old_kwargs_when_false(tmp_path, monkeypatch, enabled):
-    calls = []
-    monkeypatch.setattr(package, 'build', lambda output, **kwargs: calls.append(kwargs))
-    args = ['package_windows.py', '--output', str(tmp_path / 'out'), '--atomic-hp-main', '--dev-label', '26']
-    if enabled:
-        args.append('--atomic-nominal-result')
-    monkeypatch.setattr(sys, 'argv', args)
-    package.main()
-    assert calls[0]['atomic_hp_main'] is True
-    assert ('atomic_nominal_result' in calls[0]) is enabled
-    if enabled:
-        assert calls[0]['atomic_nominal_result'] is True
+def test_cli_does_not_accept_nominal_result(tmp_path, monkeypatch, enabled):
+    cli_without_profile(tmp_path, monkeypatch, enabled, '--atomic-nominal-result')

@@ -9,22 +9,21 @@ import desktop_bridge
 from desktop_audit import DesktopCaptureJournal
 
 
-def test_private_batch_startup_note_has_a_canonical_selection_and_no_authority(monkeypatch):
+def test_private_batch_startup_note_has_no_live_writer_or_authority():
+    # Existing logs remain readable, but startup cannot regenerate this
+    # collection-only research note or turn it into a payment.
     from native_pc import internal_entry
-    batch = dict(version=1, universe_sha256='a'*64,
-                 selected_names=['Chain.first.123', 'Chain.second.456'])
-    monkeypatch.setattr(internal_entry, 'atomic_support_batch', lambda root: batch)
-    note = desktop_bridge._atomic_support_batch_marker()
-    assert note == dict(version=1, status='support_batch_incomplete', universe_sha256='a'*64,
-        selection_sha256=hashlib.sha256(b'["Chain.first.123","Chain.second.456"]').hexdigest(),
-        selected_count=2, full_count=56, complete_shield_authority=False)
-    monkeypatch.setattr(internal_entry, 'atomic_support_batch', lambda root: None)
-    assert desktop_bridge._atomic_support_batch_marker() is None
+    assert not hasattr(internal_entry, 'atomic_support_batch')
+    assert not hasattr(desktop_bridge, '_atomic_support_batch_marker')
+    with pytest.raises(ValueError, match='mixed PC'):
+        internal_entry._pc_ledger_manifest(dict(pc_settlement_version=8, atomic_support_batch={
+            'version': 1, 'universe_sha256': 'a' * 64, 'selected_names': ['Chain.first.123', 'Chain.second.456']
+        }))
 
 
 def test_batch_startup_note_survives_debug_off_and_remains_bounded(tmp_path):
     note = dict(version=1, status='support_batch_incomplete', universe_sha256='a'*64,
-        selection_sha256='b'*64, selected_count=28, full_count=56, complete_shield_authority=False,
+        selection_sha256=hashlib.sha256(b'["Chain.first.123","Chain.second.456"]').hexdigest(), selected_count=28, full_count=56, complete_shield_authority=False,
         private_pointer='0x123456', selected_names=['unsafe arbitrary detail'])
     with DesktopCaptureJournal(tmp_path, encoder=lambda value:value, warn=pytest.fail,
             header=lambda source,**kwargs:{'kind':'log_header','data':{}}, debug_mode=lambda:False) as journal:

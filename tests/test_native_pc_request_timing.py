@@ -136,7 +136,7 @@ def test_sink_failure_cannot_replace_success_or_the_original_request_exception(m
 def test_real_native_binding_failure_is_inside_the_request_measurement(monkeypatch):
     current = observer()
     failure = ObserverReadRetry('binding remains unknown')
-    reply = dict(private_payload='never logged')
+    reply = dict(private_payload='never logged', partial_damage_version=8, atomic_hp_settlement_version=8)
     clock = [30.]
     records, calls = [], []
 

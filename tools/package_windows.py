@@ -754,7 +754,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         readme = native_hooks_readme(version)
     elif with_events:
         readme += ('\nPC 伤害账本\n'
-                   'PC Frida 与 ArkPie 共用按目标核对的伤害账本。未能确认的伤害和来源单独标记。\n'
+                   'Frida 和 ArkPie 均使用逐击账本，实际扣血、扣盾和角色归属分别核实，证据不全的项目仍会显示星号。\n'
                    '原平台和采集器设置不变，旧战绩按原口径展示。MuMu 保持原有统计方式。\n')
     (bundle / 'README.txt').write_text(readme, encoding='utf-8-sig')
     if notes_bytes is not None:

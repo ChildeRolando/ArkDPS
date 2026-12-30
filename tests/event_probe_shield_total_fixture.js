@@ -8,7 +8,11 @@
 const fs=require('node:fs'),vm=require('node:vm'),Module=require('node:module'),path=require('node:path');
 const assert=require('node:assert/strict');
 const fixed=value=>BigInt(Math.round(value*4294967296));
-const runtime=fs.readFileSync(path.resolve(__dirname,'../event_probe_runtime.js'),'utf8');
+// Total-shield was a research-only profile. Read the very same archived
+// source for its specification and for its hooks, including frozen trials.
+const runtime=process.env.ARKDPS_PROBE_FIXTURE_ROOT?
+ fs.readFileSync(path.join(process.env.ARKDPS_PROBE_FIXTURE_ROOT,'event_probe_runtime.js'),'utf8'):
+ require('./legacy_probe_inputs').archivedProbe('event_probe_runtime.js');
 const start=runtime.indexOf('const ATOMIC_SHIELD_TOTAL_SPECS=');
 assert(start>=0,'Production total specification exists');
 const begin=start+'const ATOMIC_SHIELD_TOTAL_SPECS='.length,end=runtime.indexOf('\n];',begin)+2;

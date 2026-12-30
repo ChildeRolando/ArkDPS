@@ -35,7 +35,7 @@ def test_dev_build_keeps_baseline_version_and_tags_the_label(tmp_path, monkeypat
     output = tmp_path / 'output'
     bundle = package.build(output, version='1.0.0', python_zip=env.python_zip, frida_wheel=wheel,
         frida_server=server, frida_server_license=license_file, native_hook_dll=env.dll,
-        atomic_ledger_wire=True, dev_label='7')
+        dev_label='7')
     release = json.loads((bundle / 'metadata/release.json').read_text())
     # The manifest version is the untouched baseline; the label is separate.
     assert release['version'] == '1.0.0'
@@ -43,7 +43,7 @@ def test_dev_build_keeps_baseline_version_and_tags_the_label(tmp_path, monkeypat
     # A development build is not updatable: no update protocol / layer paths.
     assert 'update_protocol' not in release
     assert 'update_shared_paths' not in release
-    assert release['atomic_ledger_wire'] is True
+    assert release['pc_settlement_version'] == 8 and 'atomic_ledger_wire' not in release
     archive = output / 'ArkDPS-1.0.0-dev.7-win-x64.zip'
     assert archive.is_file()
     assert not (output / 'ArkDPS-1.0.0-dev.7-win-x64-update.zip').exists()

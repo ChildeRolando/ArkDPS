@@ -43,7 +43,7 @@ assert.deepEqual(Object.keys(ordinary), ['sequence', 'frame', 'game_time', 'sour
 // Exercise the actual coalescer too: changing phase without advancing the
 // shared clock must flush the old tail before admitting the next phase's HP.
 const runtime = require('./experiments/hp_research_assembly.js').assembleResearchRuntime(
- fs.readFileSync(path.join(__dirname, '..', 'event_probe_runtime.js'), 'utf8'));
+ require('./legacy_probe_inputs').archivedProbe('event_probe_runtime.js'));
 const recordFrom = runtime.indexOf('function record(source,');
 const recordTo = runtime.indexOf('function recordHpContext(', recordFrom);
 assert(recordFrom >= 0 && recordTo > recordFrom, 'production coalescer functions missing');
