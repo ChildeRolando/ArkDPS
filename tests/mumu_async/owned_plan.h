@@ -79,7 +79,8 @@ public:
         if (!valid_ || !id || phase > 1 || (!quad && kind != 4 && kind != 5)
             || (kind == 5 ? !parent || parent >= id : parent != 0)
             || !address || !out) return false;
-        return collect(quad ? quad_ : pair_, quad ? 0 : phase, kind, id, parent, address, out, reject);
+        if (quad) return collect<4>(quad_, 0, kind, id, parent, address, out, reject);
+        return collect<2>(pair_, phase, kind, id, parent, address, out, reject);
     }
 
     enum class Hp { modifier, target, setter, parent_delta };
@@ -87,22 +88,25 @@ public:
             const volatile Word* address, Word* out, bool reject) noexcept {
         if (!valid_ || !id || phase > 1 || parent >= id || !address || !out) return false;
         switch (field) {
-        case Hp::modifier: return collect(apply_, phase, 6, id, parent, address, out, reject);
-        case Hp::target: return collect(pair_, phase, 6, id, parent, address, out, reject);
-        case Hp::setter: return parent && collect(setter_, phase, 7, id, parent, address, out, reject);
+        case Hp::modifier: return collect<5>(apply_, phase, 6, id, parent, address, out, reject);
+        case Hp::target: return collect<2>(pair_, phase, 6, id, parent, address, out, reject);
+        case Hp::setter: return parent && collect<2>(setter_, phase, 7, id, parent, address, out, reject);
         case Hp::parent_delta:
-            return parent && phase == 0 && collect(parent_, 0, 6, id, parent, address, out, reject);
+            return parent && phase == 0 && collect<1>(parent_, 0, 6, id, parent, address, out, reject);
         }
         return false;
     }
 
 private:
+    // Authorization comes from the fixture ABI, independently of the compiled field.
+    template<std::size_t Words>
     bool collect(const Plan& plan, unsigned index, unsigned kind, Word id, Word parent,
                  const volatile Word* address, Word* out, bool reject) noexcept {
         const auto src = reinterpret_cast<std::uintptr_t>(address);
         const auto dst = reinterpret_cast<std::uintptr_t>(out);
         const auto& f = plan.fields[index];
-        Range range{address, f.bytes, reject};
+        Range range{address, Words * sizeof(Word), reject};
+        if (f.bytes != range.bytes) return false;
         const auto limit = std::numeric_limits<std::uintptr_t>::max() - range.bytes;
         if (src % alignof(Word) || dst % alignof(Word) || src > limit || dst > limit
             || (src < dst ? dst - src : src - dst) < range.bytes) return false;

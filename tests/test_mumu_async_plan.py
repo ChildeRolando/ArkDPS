@@ -75,6 +75,32 @@ int main() {
     assert(!plan->copy(2,1,2,0,quad,out,true));
     for (unsigned i=0; i<4; ++i) assert(out[i] == n+i);
 
+    // The header uses -fno-access-control only in this host test. Inject
+    // separately valid plans whose lengths exceed or undershoot the fixture ABI.
+    using Hp = OwnedPlan::Hp;
+    volatile U context[] = {10,510,1,20,0,88};
+    U check[] = {77,77,77,77,77,77};
+    auto& shape = plan->apply_;
+    shape.max_bytes = shape.fields[0].bytes = 6*sizeof(U);
+    assert(arkdps::capture::validate_plan(shape) == arkdps::capture::Error::ok);
+    assert(!plan->hp(Hp::modifier,0,1,0,context,check,false));
+    shape.fields[0].bytes = 5*sizeof(U);
+    shape.fields[1].bytes = 4*sizeof(U);
+    assert(arkdps::capture::validate_plan(shape) == arkdps::capture::Error::ok);
+    assert(!plan->hp(Hp::modifier,1,1,0,context,check,false));
+    shape.max_bytes = shape.fields[1].bytes = 5*sizeof(U);
+    shape.fields[1].offset = sizeof(U);
+    assert(!plan->hp(Hp::modifier,1,1,0,context,check,false));
+    shape.fields[1].offset = 0;
+    for (auto word : check) assert(word == 77);
+    assert(plan->hp(Hp::modifier,0,1,0,context,check,false));
+    assert(check[3] == 20 && check[4] == 0 && check[5] == 77);
+    context[4] = U{0}-20;
+    assert(!plan->hp(Hp::parent_delta,0,3,1,context+4,check,true));
+    assert(check[0] == 10);
+    assert(plan->hp(Hp::parent_delta,0,3,1,context+4,check,false));
+    assert(check[0] == U{0}-20 && check[1] == 510);
+
     // Alternate a rejected read and an actual read with the same labels.
     for (U i=1; i<=1024; ++i) {
         pair[0] = i;
@@ -91,7 +117,8 @@ int main() {
 }
 """
     build = subprocess.run(
-        [compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-Itests/mumu_async',
+        [compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror', '-fno-access-control',
+         '-Itests/mumu_async',
          'native_pc/native_event_runtime/native_capture.cpp', '-x', 'c++', '-', '-o', str(binary)],
         cwd=ROOT, input=harness, capture_output=True, text=True, timeout=45)
     assert build.returncode == 0, build.stderr

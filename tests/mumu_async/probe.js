@@ -1,5 +1,5 @@
 'use strict';
-// All five targets and the consumer are compiled into our own arithmetic APK.
+// The targets and the consumer are compiled into our own arithmetic APK.
 if (Process.arch !== 'arm64' || Process.platform !== 'linux' || Frida.version !== '17.26.1')
     throw Error('Expected pinned Android arm64 agent');
 const lib = Process.getModuleByName('libark_owned_probe.so');
@@ -56,34 +56,77 @@ function installControl() {
         onLeave(){visit(this.context,i+1,1);}
     })));
 }
-function detach() {
-    for (const listener of listeners.splice(0)) listener.detach();
-    Interceptor.flush();
-    if (glue) {glue.dispose();glue=null;}
-    backend='plain';
-    return all.every((p,i)=>new Uint8Array(p.readByteArray(16)).join(',')===before[i]);
+// A cooperative NativeFunction may let another RPC run while the source
+// thread is still using these listeners, or before the reply has been copied.
+let busy = false;
+function exclusive(operation, pin = false) {
+    return (...args) => {
+        if (busy) throw Error('Owned probe busy');
+        if (pin) Script.pin();
+        busy = true;
+        try {
+            return operation(...args);
+        } finally {
+            busy = false;
+            if (pin) Script.unpin();
+        }
+    };
 }
+
+function detach() {
+    backend = null;
+    const errors = [];
+    for (let i = listeners.length - 1; i >= 0; --i) {
+        try {
+            listeners[i].detach();
+            listeners.splice(i, 1);
+        } catch (error) {
+            errors.push(String(error)); // Retain this handle for the next finish.
+        }
+    }
+    try { Interceptor.flush(); } catch (error) { errors.push(String(error)); }
+    if (errors.length) throw Error('Incomplete listener cleanup: ' + errors.join(', '));
+    if (!all.every((p,i)=>new Uint8Array(p.readByteArray(16)).join(',')===before[i])) return false;
+    if (glue) {glue.dispose();glue=null;}
+    backend = 'plain';
+    return true;
+}
+
+function select(name) {
+    if (!detach()) throw Error('Original test code not restored');
+    try {
+        if (name==='native' || name==='hp') installNative(name==='hp');
+        else if (name==='js') installControl();
+        else if (name!=='plain') throw Error('Unknown test');
+        Interceptor.flush();
+        backend=name;
+        return listeners.length;
+    } catch (error) {
+        try {
+            if (!detach()) throw Error('Original test code not restored');
+        } catch (cleanup) {
+            throw Error(String(error) + ', cleanup failed: ' + String(cleanup));
+        }
+        throw error;
+    }
+}
+
+function run(first,count,mode,slots) {
+    if (backend === null) throw Error('Listener cleanup pending');
+    if ((backend==='hp') !== (mode===4 || mode===5)) throw Error('Wrong fixture');
+    jsEdges=0;
+    const result=JSON.parse(batch(first,count,backend==='plain'?0:mode,slots).readUtf8String());
+    if (!result || !Number.isInteger(result.error)) throw Error('Invalid owned fixture response');
+    result.js_edges=jsEdges;
+    return result;
+}
+
+const finish = exclusive(detach);
 rpc.exports = {
     identity() {return {pid:Process.id,arch:Process.arch,platform:Process.platform,
                        frida:Frida.version,pointer_size:Process.pointerSize,library:lib.name};},
-    select(name) {
-        if (!detach()) throw Error('Original test code not restored');
-        try {
-            if (name==='native' || name==='hp') installNative(name==='hp');
-            else if (name==='js') installControl();
-            else if (name!=='plain') throw Error('Unknown test');
-            Interceptor.flush();
-            backend=name;
-            return listeners.length;
-        } catch(e) {detach();throw e;}
-    },
-    run(first,count,mode,slots) {
-        if ((backend==='hp') !== (mode===4 || mode===5)) throw Error('Wrong fixture');
-        jsEdges=0;
-        const result=JSON.parse(batch(first,count,backend==='plain'?0:mode,slots).readUtf8String());
-        result.js_edges=jsEdges;
-        return result;
-    },
-    finish:detach,
-    dispose:detach
+    select: exclusive(select),
+    run: exclusive(run, true),
+    finish,
+    dispose: finish
 };
