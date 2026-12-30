@@ -190,7 +190,10 @@ def test_ledger_is_a_complete_four_module_program_without_the_old_writer(tmp_pat
     ("native_pc", BILIBILI_2801_BUILD_ID),
 ])
 @pytest.mark.parametrize("load_failure", [False, True])
-def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, platform, source_build, load_failure):
+def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, tmp_path, platform, source_build, load_failure):
+    from pc_frida_fakes import FridaCore
+    if platform == "native_pc":
+        core = FridaCore(tmp_path, monkeypatch)
     loaded = []
     class Script:
         is_destroyed = False
@@ -200,7 +203,7 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, p
             if load_failure:
                 raise RuntimeError("owned synthetic load failure")
             self.notify({"type": "send", "payload": {
-                "ready": True, "arch": "x64" if platform == "native_pc" else "arm64", "probe_source": {"submitted_sha256": "producer-forgery"},
+                "ready": True, "frida_capture": 1, "pid": 123, "arch": "x64" if platform == "native_pc" else "arm64", "probe_source": {"submitted_sha256": "producer-forgery"},
                 "assembled_sha256": "producer-forgery"}}, None)
         @property
         def exports_sync(self):
@@ -212,7 +215,11 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, p
         def on(self, *_args):
             pass
         def create_script(self, source):
-            loaded.append(source)
+            if platform == "native_pc":
+                core.check_script(source)
+                loaded.append(json.loads(observer._config.read_text(encoding="utf-8"))["source"])
+            else:
+                loaded.append(source)
             return Script()
         def detach(self):
             self.is_detached = True
@@ -225,9 +232,9 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, p
     monkeypatch.setenv("ARKDPS_COALESCE_ENEMY_HP", "0")
     collector = SimpleNamespace(diagnostics=SimpleNamespace(
         connection_ok=True, version_status=VersionStatus.COMPATIBLE, version_actual=source_build),
-        process=SimpleNamespace(pid=123, process_instance=(123, 456), process_alive=lambda: True),
+        process=SimpleNamespace(pid=123, process_instance=(123, 456), process_alive=lambda: True, observer_boot_ready=lambda: True),
         core=SimpleNamespace(mc=SimpleNamespace(pid=123)))
-    observer = NativePcFridaObserver(collector) if platform == "native_pc" else FridaEventObserver(collector, "owned")
+    observer = core.bind(NativePcFridaObserver(collector)) if platform == "native_pc" else FridaEventObserver(collector, "owned")
     if load_failure:
         with pytest.raises(RuntimeError, match="owned synthetic load failure"):
             observer.start()
@@ -239,7 +246,11 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, p
     manifest = observer.probe_modes["probe_source"]
     assembled = assemble_probe_source(platform)
     assert {key: manifest[key] for key in assembled.audit()} == assembled.audit()
-    assert loaded[0].startswith("globalThis.arkdpsCoalesceEnemyHp = false;\n")
+    if platform == "native_pc":
+        assert 'globalThis.arkdpsTraceHpContext = true;' in loaded[0]
+        assert 'globalThis.arkdpsCoalesceEnemyHp = false;' not in loaded[0]
+    else:
+        assert loaded[0].startswith("globalThis.arkdpsCoalesceEnemyHp = false;\n")
     layout_prefix = 'globalThis.arkdpsNativePcEventLayout = '
     layouts = [json.loads(line[len(layout_prefix):-1]) for line in loaded[0].splitlines()
                if line.startswith(layout_prefix)]

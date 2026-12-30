@@ -3,9 +3,10 @@
 #include <cstdint>
 
 namespace arkdps {
-void initialize(const std::string& source, std::uint32_t event_queue_memory_mib = 1024);
+void initialize(const std::string& source, std::uint32_t event_queue_memory_mib = 1024, bool frida = false);
 std::string request(const std::string& json);
 std::string readiness();
+void retire_frida();
 std::string capture_recovery_state();
 // Bounded first-failure numbers only; remains readable after capture is fatal.
 std::string queue_failure_diagnostic();

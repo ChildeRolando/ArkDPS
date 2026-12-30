@@ -101,7 +101,7 @@ struct Security {
     ~Security() { if (descriptor) LocalFree(descriptor); }
 };
 
-struct Config { std::string pipe, token, source; };
+struct Config { std::string pipe, token, source; bool frida = false; };
 
 Config configuration(HMODULE module) {
     std::vector<wchar_t> name(32768);
@@ -123,7 +123,7 @@ Config configuration(HMODULE module) {
             || read != contents.size()) throw std::runtime_error("runtime configuration truncated");
     Json config = parse(contents);
     const std::set<std::string> required{"pipe", "token", "process_instance", "source"};
-    if (!config.is_object() || config.size() != required.size()) throw std::runtime_error("invalid runtime configuration");
+    if (!config.is_object() || config.size() != required.size() + config.count("interceptor")) throw std::runtime_error("invalid runtime configuration");
     for (const auto& key : required) if (!config.contains(key)) throw std::runtime_error("invalid runtime configuration");
     if (!config["pipe"].is_string() || !config["token"].is_string() || !config["source"].is_string())
         throw std::runtime_error("invalid runtime configuration fields");
@@ -133,6 +133,10 @@ Config configuration(HMODULE module) {
             || instance[1].get<std::uint64_t>() != creation_time())
         throw std::runtime_error("runtime configuration belongs to another process instance");
     Config result{config["pipe"].get<std::string>(), config["token"].get<std::string>(), config["source"].get<std::string>()};
+    if (config.contains("interceptor")) {
+        if (config.at("interceptor")!="frida") throw std::runtime_error("invalid interceptor");
+        result.frida=true;
+    }
     const std::string prefix = "\\\\.\\pipe\\ArkDPS.NativeEvents.";
     if (result.pipe.compare(0, prefix.size(), prefix) != 0
             || !safe_ascii(result.pipe.substr(prefix.size()), 1, 128)
@@ -431,6 +435,7 @@ bool producer_failed() noexcept {
 struct Source {
     bool initialized = false;
     bool resume_enabled = false;
+    bool frida = false;
     bool mutex_owned = false;
     HANDLE mutex = nullptr;
     std::uint64_t queue_epoch = 0;
@@ -439,6 +444,18 @@ struct Source {
     bool stop_attempted = false;
     std::optional<Json> stop_receipt;
     ULONGLONG stop_receipt_until = 0;
+
+    void release_marker() noexcept {
+        if (mutex_owned) ReleaseMutex(mutex);
+        if (mutex) CloseHandle(mutex);
+        mutex_owned=false;
+        mutex=nullptr;
+    }
+    void retire_listener() {
+        if (!frida || !mutex_owned) return;
+        arkdps::retire_frida();
+        release_marker();
+    }
 
     void synchronize(const RecoveryState& state) {
         if (queue_epoch != state.queue_epoch) {
@@ -481,8 +498,9 @@ void initialize_source(Source& source, const Config& config, Security& security,
     if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
             reinterpret_cast<LPCWSTR>(&initialize_source), &pinned))
         throw SafeError("cannot preserve runtime callback lifetime");
+    source.frida = config.frida;
     source.initialized = true; // Also clean up a partially failed initialize.
-    arkdps::initialize(config.source, event_queue_memory_mib);
+    arkdps::initialize(config.source, event_queue_memory_mib, config.frida);
     source.synchronize(recovery_state());
 }
 
@@ -570,7 +588,9 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
         Json id = nullptr;
         const char* phase = authenticated ? "request" : "authentication";
         Json result;
-        std::optional<std::uint64_t> delivered;
+        // Zero never advances the wire prefix. Only a validated, fully
+        // written read may contribute a positive sequence.
+        std::uint64_t delivered=0;
         std::string operation;
         Json request;
         try {
@@ -683,12 +703,15 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
                             receipt_generation = 0;
                         }
                         if (operation == "read" || operation == "terminal_read")
-                            delivered = delivered_after_reply(request, result, source.wire_delivered);
+                            delivered = delivered_after_reply(request, result, source.wire_delivered).value_or(0);
                     }
                 }
                 result["queue_epoch"] = source.queue_epoch;
                 if (stop_only && result.value("error", Json()).is_null()
                         && result.value("native_quiet", false) && result.value("active", 1) == 0) {
+                    // A quiet receipt needs no producer. Retain the authenticated
+                    // old pipe for lost stop replies, not the process-wide lease.
+                    source.retire_listener();
                     source.stop_receipt = result;
                     source.stop_receipt_until = GetTickCount64() + stop_receipt_window;
                 }
@@ -737,7 +760,7 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
                     return ConnectionEnd::stop;
                 }
                 wire_response = Json{{"id", id}, {"result", {{"native_request_error", std::move(error)}}}}.dump();
-                delivered.reset();
+                delivered=0;
             }
             const auto write_started = arkdps::timing_begin();
             const auto wire_bytes = wire_response.size();
@@ -746,7 +769,7 @@ ConnectionEnd serve(HANDLE pipe, Source& source, const Config& config, Security&
         } catch (...) {} // This connection cannot certify delivery; keep the capture owner available.
         if (source.stop_attempted && !source.stop_receipt) return ConnectionEnd::stop;
         if (!written) return disconnected();
-        if (delivered) source.wire_delivered = (std::max)(source.wire_delivered, *delivered);
+        source.wire_delivered = (std::max)(source.wire_delivered, delivered);
         ++expected;
     }
 }
@@ -769,7 +792,10 @@ DWORD WINAPI worker(void* argument) {
         for (;;) {
             const auto timeout = source.transport_wait();
             if (!timeout) break;
-            const auto connected = connect(pipe.value, timeout);
+            // If a disconnected controller also loses its Frida session,
+            // retire it promptly. A healthy producer still preserves its queue.
+            const auto wait = source.frida && !source.stop_receipt ? (std::min)(timeout, DWORD{250}) : timeout;
+            const auto connected = connect(pipe.value, wait);
             if (connected == IoResult::completed) {
                 listener_failures = 0;
                 try {
@@ -780,6 +806,7 @@ DWORD WINAPI worker(void* argument) {
                     if(!source.initialized||!source.resume_enabled||source.stop_attempted||producer_failed())break;
                 }
                 DisconnectNamedPipe(pipe.value);
+                if (source.frida && !source.stop_receipt && producer_failed()) break;
             } else {
                 if (!source.initialized || (!source.stop_receipt && producer_failed())) break;
                 if (connected == IoResult::timed_out) continue;
@@ -794,13 +821,16 @@ DWORD WINAPI worker(void* argument) {
     } catch (...) {
         // Pre-authentication failures have no trusted recipient and produce no diagnostic file.
     }
-    if (source.initialized && !source.stop_receipt) {
+    if (source.initialized && source.frida) {
+        // Hard loss invalidates all outstanding data. Seal the adapter even
+        // if the VM can no longer prove a quiet stop. Never synthesize a reply.
+        try { source.retire_listener(); } catch (...) { return 0; }
+    } else if (source.initialized && !source.stop_receipt) {
         if (source.stop_attempted) return 0;
         try { arkdps::request("{\"operation\":\"stop\"}"); }
         catch (...) { return 0; } // A failed stop retains the single-owner marker.
     }
-    if (source.mutex_owned) ReleaseMutex(source.mutex);
-    if (source.mutex) CloseHandle(source.mutex);
+    source.release_marker();
     return 0;
 }
 } // namespace

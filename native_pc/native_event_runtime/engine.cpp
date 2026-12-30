@@ -10,7 +10,7 @@
 #include "engine_vm_allocator.h"
 #include <windows.h>
 #include <psapi.h>
-#include <MinHook.h>
+#include "engine_interceptor.h"
 extern "C" {
 #include <quickjs.h>
 }
@@ -36,7 +36,6 @@ extern "C" {
 #include <unordered_set>
 #include <vector>
 
-extern "C" void arkdps_hook_entry();
 extern "C" void arkdps_hook_leave();
 
 namespace { struct Runtime; }
@@ -55,6 +54,7 @@ struct Hook {
     JSValue direct_contract = JS_UNDEFINED;
     JSValue buff_leaf = JS_UNDEFINED;
     bool detached = false;
+    std::atomic<bool> admitting{false};
     arkdps::capture::CompiledPlan capture_plan;
     void bind_buff_leaf(JSContext* c) {
         if(!capture_plan.buff_identity_demand)return;
@@ -86,6 +86,8 @@ struct ReplayWork {
     }
 };
 struct Runtime {
+    arkdps::Interceptor interceptor;
+    std::uint64_t replayed_snapshot_bytes=0;
     ReplayWork replay_work;
     arkdps::EngineWorker worker;
     std::unique_ptr<arkdps::capture::CaptureLanes> lanes;
@@ -209,9 +211,15 @@ struct Runtime {
     std::string fatal;
     bool initialized = false;
 };
-// Intentionally process-lifetime: disabled hooks can still be returning through
-// their trampolines. A transport disconnect must never free those instructions.
-Runtime& state() { static auto* value = new Runtime; return *value; }
+// MinHook trampolines can still be returning after stop. Only the Frida
+// adapter can seal every late entry/leave before freeing the VM and queues.
+// A recoverable pipe disconnect never retires either owner.
+Runtime*& runtime_owner() { static auto* value = new Runtime; return value; }
+Runtime& state() {
+    auto* runtime=runtime_owner();
+    if (!runtime) throw std::runtime_error("PC capture owner retired");
+    return *runtime;
+}
 // Worker only: a retained snapshot's quiet proof cannot close an unfinished
 // replay invocation, even when every currently queued ticket was consumed.
 bool sampling_replay_prefix_ready(const Runtime& runtime,std::uint64_t cut,bool own_quiet_proof) noexcept {
@@ -731,7 +739,7 @@ void latch_vm_resource(JSContext* context,unsigned kind) noexcept {
 }
 void disable_hooks() noexcept {
     for (const auto& hook : state().hooks) {
-        MH_DisableHook(hook->address);
+        state().interceptor.disable(*hook);
         hook->detached = true;
     }
 }
@@ -741,9 +749,8 @@ void fail(const std::string& message) noexcept {
     if(runtime.context)JS_FreeValue(runtime.context,runtime.certified_replay_error);
     runtime.certified_replay_error=JS_UNDEFINED;runtime.certified_replay_failure=false;
     runtime.certified_replay_ticket=0;
-    // Do not suspend threads from inside a callback. Queue disables; the next
-    // pipe operation applies them after releasing the JS lock.
-    for (const auto& hook : runtime.hooks) MH_QueueDisableHook(hook->address);
+    // Close admission first. Outstanding leaves retain their original invocation.
+    for (const auto& hook : runtime.hooks) runtime.interceptor.queue(*hook,false);
 }
 std::uint64_t integer(JSContext* context, JSValueConst value) {
     std::int64_t result = 0;
@@ -1036,30 +1043,9 @@ JSValue js_attach(JSContext* c, JSValueConst, int count, JSValueConst* args) {
                 hook->direct_contract=JS_GetPropertyStr(c,args[1],"arkdpsCaptureContract");
             } else {JS_FreeValue(c,entry);JS_FreeValue(c,leave);}
         }
-        // A leaf thunk: movabs volatile r11,Hook*; jmp [rip+0]; .quad entry.
-        // It changes no stack slots, so ordinary Windows leaf unwind remains valid.
-        std::array<std::uint8_t, 24> code{{0x49,0xbb}};
-        const auto identity = reinterpret_cast<std::uintptr_t>(hook.get());
-        std::memcpy(code.data() + 2, &identity, 8);
-        code[10]=0xff;code[11]=0x25;
-        const auto entry = reinterpret_cast<std::uintptr_t>(&arkdps_hook_entry);
-        std::memcpy(code.data() + 16, &entry, 8);
-        hook->thunk = VirtualAlloc(nullptr, code.size(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-        if (!hook->thunk) throw std::runtime_error("hook thunk allocation failed");
-        std::memcpy(hook->thunk, code.data(), code.size());
-        DWORD old = 0;
-        if (!VirtualProtect(hook->thunk, code.size(), PAGE_EXECUTE_READ, &old)) throw std::runtime_error("hook thunk protection failed");
-        FlushInstructionCache(GetCurrentProcess(), hook->thunk, code.size());
-        const auto status = MH_CreateHook(hook->address, hook->thunk, &hook->original);
-        if (status != MH_OK) throw std::runtime_error(std::string("native hook creation failed: ") + MH_StatusToString(status));
+        runtime.interceptor.prepare(hook.get());
         const auto id = runtime.hooks.size();
         runtime.hooks.push_back(std::move(hook));
-        if (runtime.initialized && !runtime.capture_paused.load()
-                && MH_QueueEnableHook(runtime.hooks.back()->address) != MH_OK) {
-            runtime.hooks.back()->detached = true;
-            MH_QueueDisableHook(runtime.hooks.back()->address);
-            throw std::runtime_error("could not queue a new native capture hook");
-        }
         return JS_NewUint32(c, static_cast<std::uint32_t>(id));
     });
 }
@@ -1070,8 +1056,7 @@ JSValue js_detach(JSContext* c, JSValueConst, int count, JSValueConst* args) {
         if (id >= state().hooks.size()) throw std::runtime_error("invalid hook id");
         auto& hook = state().hooks[id];
         if (!hook->detached) {
-            const auto status = MH_QueueDisableHook(hook->address);
-            if (status != MH_OK) throw std::runtime_error("could not queue hook disable");
+            if (!state().interceptor.queue(*hook,false)) throw std::runtime_error("could not queue hook disable");
             hook->detached = true;
         }
         return JS_UNDEFINED;
@@ -1915,8 +1900,7 @@ void queue_capture_hooks(Runtime& runtime, bool paused) {
     for (const auto& hook : runtime.hooks) {
         // A listener detached by the probe is never resurrected by resume.
         if (hook->detached) continue;
-        const auto status = paused ? MH_QueueDisableHook(hook->address) : MH_QueueEnableHook(hook->address);
-        if (status != MH_OK) throw std::runtime_error("could not queue native capture hook changes");
+        if (!runtime.interceptor.queue(*hook,!paused)) throw std::runtime_error("could not queue native capture hook changes");
     }
 }
 
@@ -2023,7 +2007,7 @@ std::string capture_control(Runtime& runtime, const nlohmann::json& command) {
         }
         runtime.capture_paused.store(true);
         queue_capture_hooks(runtime, true);
-        if (MH_ApplyQueued() != MH_OK) throw std::runtime_error("could not disable native capture hooks");
+        if (!runtime.interceptor.apply()) throw std::runtime_error("could not disable native capture hooks");
         runtime.capture_hooks_disabled = true;
         std::uint64_t generation = 0;
         if (!capture_quiet(runtime, generation)) {
@@ -2058,7 +2042,7 @@ std::string capture_control(Runtime& runtime, const nlohmann::json& command) {
         }
         if (!target) {
             // MinHook applies on the consumer worker; callbacks never enter its VM.
-            if (MH_ApplyQueued() != MH_OK) throw std::runtime_error("could not enable native capture hooks");
+            if (!runtime.interceptor.apply()) throw std::runtime_error("could not enable native capture hooks");
             runtime.capture_hooks_disabled = false;
             runtime.capture_paused.store(false);
         }
@@ -2111,6 +2095,7 @@ bool pop_replay_record(const arkdps::capture::CaptureLanes::ReadyRecord& ready,s
         timing_header.descriptor_version=0;
         std::memcpy(runtime.consume_buffer.data(),&timing_header,sizeof timing_header);
     }
+    runtime.replayed_snapshot_bytes+=timing_header.byte_count;
     if(timing_header.captured_qpc) {
         const auto now=ticks_now();
         found->consumed.last_age=now>=timing_header.captured_qpc ? now-timing_header.captured_qpc : 0;
@@ -2648,7 +2633,13 @@ static void expand_hp_receiver(arkdps::capture::InvocationState& call,
 }
 
 // Callback paths never enter QuickJS or touch the host mailbox.
-extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
+struct CaptureEntry {
+    std::uint64_t rcx,rdx,r8,r9,stack;
+    // Gum owns its return slot. Use the caller address from the invocation
+    // context; the MinHook adapter reads the unmodified slot on demand.
+    std::uint64_t caller;
+};
+static std::uint64_t capture_entry(Hook* hook,const CaptureEntry& frame) noexcept {
     using namespace arkdps::capture;
     auto& runtime=state();
     const bool support=hook->capture_plan.support_observer;
@@ -2657,30 +2648,30 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     // Mode 3 retains active/unload/CET protection without capture activity.
     // Off-domain helpers were not hooked before this diagnostic observer;
     // they must not introduce an unrelated terminal-fence invalidation source.
-    frame->return_target=support?3:2;
+    std::uint64_t mode=support?3:2;
     auto& lanes=*runtime.lanes;
-    if (runtime.capture_paused.load(std::memory_order_acquire) || lanes.failure.load(std::memory_order_relaxed)) return hook->original;
+    if (runtime.capture_paused.load(std::memory_order_acquire) || lanes.failure.load(std::memory_order_relaxed)) return mode;
     CaptureLanes::EntryPin admitted(lanes);
-    if (!admitted) return hook->original;
+    if (!admitted) return mode;
     CallbackTimer callback_timer(false);
     auto* lane=lanes.current(true);
-    if (!lane) return hook->original;
+    if (!lane) return mode;
     if(!observer_ancestor_matches(hook->capture_plan,lane->depth,[&](unsigned index) noexcept {
         return reinterpret_cast<std::uintptr_t>(static_cast<Hook*>(lane->calls[index].hook)->address);
     })) {
         lane->suppressed_depth.fetch_add(1,std::memory_order_relaxed);
-        for(unsigned i=0;i<lane_count;++i)if(lanes.lanes[i].get()==lane)frame->return_target=4+i;
-        return hook->original;
+        for(unsigned i=0;i<lane_count;++i)if(lanes.lanes[i].get()==lane)mode=4+i;
+        return mode;
     }
     if(support) {
         runtime.activity_generation.fetch_add(1,std::memory_order_acq_rel);
-        frame->return_target=2;
+        mode=2;
     }
     callback_timer.bind(*lane,hook->timing_id);
     // Only the admitted owner changes this stack. EntryPin prevents reset
     // until the release store is visible. Nested calls start after entry.
     const unsigned depth=lane->depth.load(std::memory_order_relaxed);
-    if (depth>=invocation_depth) { lanes.poison(LaneFault::depth_full); return hook->original; }
+    if (depth>=invocation_depth) { lanes.poison(LaneFault::depth_full); return mode; }
     auto& call=lane->calls[depth];
     call.hook=hook; call.mode_epoch=pinned_mode;
     call.apply_modifier=hook->capture_plan.apply_modifier; call.buff_damage=hook->capture_plan.buff_damage;
@@ -2688,31 +2679,32 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     const auto& plan=hook->capture_plan;
     // A planned HP opening never dispatches a JS receiver, even if a later
     // leave claims a publication. Keep the ABI read for every other opening.
-    EntryWords words(frame->stack);
+    EntryWords words(frame.stack);
     const auto read_return=[&]() noexcept {
+        if (frame.caller) { call.return_address=frame.caller; return true; }
         callback_timer.stack_read();
         if(words.read(0,call.return_address))return true;
         lanes.poison(LaneFault::entry_unavailable);return false;
     };
     const bool root_hp=snapshot_hp_root(plan,depth+1) && !plan.entry_root_count;
-    if(!root_hp && !read_return())return hook->original;
+    if(!root_hp && !read_return())return mode;
     const auto activity_begin=runtime.activity_generation.load(std::memory_order_acquire);
     call.id=lanes.reserved.fetch_add(1,std::memory_order_acq_rel)+1;
     call.parent=depth ? lane->calls[depth-1].id : 0;
     auto& context=call.context;
     const bool receiver_only=root_hp && compact_hp_receiver(plan);
-    if(receiver_only)context.args[0]=frame->rcx; // No other context slot is valid until expansion.
+    if(receiver_only)context.args[0]=frame.rcx; // No other context slot is valid until expansion.
     else {
         context={}; context.invocation_id=call.id; context.parent_invocation_id=call.parent;
         context.globals=hook->capture_plan.globals; context.globals_valid=hook->capture_plan.globals_valid;
-        const std::array<std::uint64_t,4> gp{{frame->rcx,frame->rdx,frame->r8,frame->r9}};
+        const std::array<std::uint64_t,4> gp{{frame.rcx,frame.rdx,frame.r8,frame.r9}};
         for (unsigned index=0;index<hook->capture_plan.plan->arg_count;++index) {
             if (!(hook->capture_plan.plan->arg_mask&(1u<<index))) continue;
             if (index<4) context.args[index]=gp[index];
             else {
                 callback_timer.stack_read();
                 if (!words.read(40+(index-4)*8,context.args[index])) {
-                    lanes.poison(LaneFault::entry_unavailable); return hook->original;
+                    lanes.poison(LaneFault::entry_unavailable); return mode;
                 }
             }
             context.args_valid|=1u<<index;
@@ -2728,8 +2720,8 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     const auto active=runtime.active.load(std::memory_order_acquire);
     const bool empty=root_hp && active==1;
     if(empty)call.return_address=0;
-    else if(root_hp && !read_return())return hook->original;
-    lane->depth.store(depth+1,std::memory_order_release); frame->return_target=1;
+    else if(root_hp && !read_return())return mode;
+    lane->depth.store(depth+1,std::memory_order_release); mode=1;
     CallbackBoundary edge{};
     edge.ticket=call.id; edge.invocation=call.id; edge.parent=call.parent; edge.mode_epoch=call.mode_epoch;
     edge.activity_begin=activity_begin; edge.active=active;
@@ -2744,7 +2736,7 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
             runtime.active.load(std::memory_order_acquire),lane->suppressed_depth.load(std::memory_order_relaxed));
         if(lanes.try_empty_hp_span(*lane,edge,timed,callback_timer.enqueue_size())) {
             callback_timer.empty_span();
-            return hook->original;
+            return mode;
         }
     }
     if(receiver_only)expand_hp_receiver(call,plan);
@@ -2763,9 +2755,9 @@ extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
         runtime.active.load(std::memory_order_acquire),lane->suppressed_depth.load(std::memory_order_relaxed));
     const bool queued=lanes.publish(*lane,header,callback_timer.enqueue_size(),hook->capture_plan.compact_descriptors());
     callback_timer.capture(lane->snapshot,queued);
-    return hook->original;
+    return mode;
 }
-extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcept {
+static void capture_leave(std::uint64_t result, std::uint64_t mode) noexcept {
     using namespace arkdps::capture;
     auto& runtime=state();
     CallbackTimer callback_timer(true);
@@ -2779,12 +2771,12 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
             else lanes.lanes[index]->suppressed_depth.fetch_sub(1,std::memory_order_relaxed);
         }
         runtime.active.fetch_sub(1,std::memory_order_acq_rel);
-        return nullptr;
+        return;
     }
     if (mode==2) {
         runtime.activity_generation.fetch_add(1,std::memory_order_acq_rel);
         runtime.active.fetch_sub(1,std::memory_order_acq_rel);
-        return nullptr;
+        return;
     }
     auto* lane=lanes.find_admitted_current();
     const unsigned depth=lane ? lane->depth.load(std::memory_order_relaxed) : 0;
@@ -2792,7 +2784,7 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
         lanes.poison(LaneFault::invalid_stack);
         runtime.activity_generation.fetch_add(1,std::memory_order_acq_rel);
         runtime.active.fetch_sub(1,std::memory_order_acq_rel);
-        return nullptr;
+        return;
     }
     auto& call=lane->calls[depth-1];
     auto* hook=static_cast<Hook*>(call.hook);
@@ -2828,7 +2820,7 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
             callback_timer.empty_span();
             callback_timer.finish();
             lane->depth.store(depth-1,std::memory_order_release);
-            return nullptr;
+            return;
         }
     }
     RecordHeader header{};
@@ -2840,14 +2832,14 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
         expand_hp_receiver(call,hook->capture_plan);
     header.captured_qpc=timed ? ticks_now() : 0;
     header.args=call.context.args; header.arg_mask=call.context.args_valid;
-    header.return_value=frame->rax; header.return_address=call.return_address;
+    header.return_value=result; header.return_address=call.return_address;
     if(empty) {
         // Already closed. Only materialize an empty transport record here;
         // never read live telemetry after releasing the active callback.
         capture_begin(lane->snapshot,Phase::leave,call.context,max_bytes,max_reads);
         capture_finalize(lane->snapshot);
     }else {
-        call.context.return_value=frame->rax; call.context.return_valid=true;
+        call.context.return_value=result; call.context.return_valid=true;
         capture_scope_point(hook->capture_plan,Phase::leave,call.context,call.configuration,
                             capture_read,nullptr,lane->snapshot,header,lane,
                             header.publication_request && cold_publication_required(header.publication_request,runtime.cold_publication_request.load(std::memory_order_acquire)),true,
@@ -2861,7 +2853,67 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
     callback_timer.finish();
     // The worker's acquire of zero must still follow all queue and timing writes.
     lane->depth.store(depth-1,std::memory_order_release);
+    return;
+}
+
+// Windows x64 trampolines preserve the original return target themselves.
+extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
+    frame->return_target=capture_entry(hook,{frame->rcx,frame->rdx,frame->r8,frame->r9,frame->stack,0});
+    return hook->original;
+}
+extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcept {
+    capture_leave(frame->rax,mode);
     return nullptr;
+}
+
+// Gum owns per-invocation storage. Mode zero is an unadmitted pair, including
+// entries during partial installation. A leave never consults the current gate.
+extern "C" __declspec(dllexport) unsigned ArkDpsFridaEnter(unsigned index,const CaptureEntry* frame) noexcept {
+    arkdps::FridaCall pin;
+    if (!pin) return 0;
+    auto& runtime=state();
+    if (!runtime.interceptor.live() || index>=runtime.hooks.size()) return 0;
+    Hook* hook=runtime.hooks[index].get();
+    if (!hook->admitting.load(std::memory_order_acquire)) return 0;
+    return static_cast<unsigned>(capture_entry(hook,*frame));
+}
+extern "C" __declspec(dllexport) void ArkDpsFridaLeave(unsigned mode,std::uint64_t result) noexcept {
+    arkdps::FridaCall pin;
+    if (!pin) return;
+    if (mode) capture_leave(result,mode);
+}
+extern "C" __declspec(dllexport) int ArkDpsFridaBind() noexcept {
+    arkdps::FridaCall pin;
+    if (!pin) return 0;
+    return state().interceptor.bind_frida();
+}
+extern "C" __declspec(dllexport) int ArkDpsFridaPending() noexcept {
+    arkdps::FridaCall pin;
+    if (!pin) return -1;
+    return state().interceptor.pending();
+}
+extern "C" __declspec(dllexport) void* ArkDpsFridaTarget(unsigned index) noexcept {
+    arkdps::FridaCall pin;
+    if (!pin) return nullptr;
+    return state().interceptor.target(index);
+}
+extern "C" __declspec(dllexport) int ArkDpsFridaInstalled(unsigned count) noexcept {
+    arkdps::FridaCall pin;
+    if (!pin) return 0;
+    return state().interceptor.installed(count);
+}
+extern "C" __declspec(dllexport) int ArkDpsFridaRetired() noexcept {
+    // Lifetime only. Does not inspect or authorize any event or ACK.
+    return arkdps::FridaCall::retired();
+}
+extern "C" __declspec(dllexport) void ArkDpsFridaLost() noexcept {
+    arkdps::FridaCall pin;
+    if (!pin) return;
+    auto& runtime=state();
+    if (runtime.interceptor.lost()) {
+        runtime.lanes->enabled.store(false,std::memory_order_release);
+        runtime.lanes->poison(arkdps::capture::LaneFault::invalid_stack);
+    }
 }
 
 namespace arkdps {
@@ -2885,12 +2937,11 @@ void install_sampling_plan(Runtime& runtime,const nlohmann::json& source) {
     runtime.configurations.intern(plan);
     runtime.sampling_plan=std::make_unique<arkdps::capture::CompiledPlan>(std::move(plan));
 }
-void initialize_on_worker(const std::string& source) {
+void initialize_on_worker(const std::string& source,bool frida=false) {
     auto& runtime = state();
     if (runtime.runtime) throw std::runtime_error("native runtime can only initialize once per process");
     if (source.empty() || source.size() > 2 * max_read) throw std::runtime_error("invalid probe source size");
-    const auto status = MH_Initialize();
-    if (status != MH_OK) throw std::runtime_error("could not initialize native hook library");
+    runtime.interceptor.initialize(frida);
     runtime.runtime = arkdps::vm::new_runtime();
     if (!runtime.runtime) throw std::runtime_error("could not create JavaScript runtime");
     JS_SetMemoryLimit(runtime.runtime, arkdps::gc::memory_limit);
@@ -2975,18 +3026,19 @@ void initialize_on_worker(const std::string& source) {
         if (runtime.ready.empty()) throw std::runtime_error("probe did not publish readiness");
         for (const auto& hook : runtime.hooks) {
             if (hook->detached) continue;
-            if (MH_QueueEnableHook(hook->address) != MH_OK) throw std::runtime_error("could not queue native hooks");
+            if (!runtime.interceptor.queue(*hook,true)) throw std::runtime_error("could not queue native hooks");
         }
         // All JS definitions and retained function handles now exist before the
         // first target thread can execute one of the enabled callbacks.
         runtime.initialized = true;
         sample_retention_on_worker(runtime,RetentionSample::startup);
         runtime.lanes->enabled.store(true,std::memory_order_release);
-        if (MH_ApplyQueued() != MH_OK) throw std::runtime_error("could not enable native hooks");
+        runtime.interceptor.install(runtime.hooks);
         JS_FreeValue(c, global);
     } catch (...) {
         JS_FreeValue(c, global);
         fail("native probe initialization failed");
+        runtime.interceptor.stop();
         disable_hooks();
         throw;
     }
@@ -3257,6 +3309,7 @@ std::string readiness_on_worker() {
     auto& runtime = state();
     if (!runtime.initialized || !runtime.fatal.empty()) throw std::runtime_error(runtime.fatal.empty() ? "native runtime is not ready" : runtime.fatal);
     auto ready=nlohmann::json::parse(runtime.ready);
+    ready["interceptor"]=runtime.interceptor.frida()?"frida":"arkpie";
     ready.erase("native_mark_scheduler_version");ready.erase("mode_control_version");
     if(runtime.sampling_plan){ready["native_mark_scheduler_version"]=1;ready["mode_control_version"]=1;}
     const auto memory=queue_memory_json(*runtime.lanes);
@@ -3411,10 +3464,11 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         runtime.stopping.store(true,std::memory_order_release);
         runtime.lanes->enabled.store(false,std::memory_order_release);
         for (auto& hook : runtime.hooks) {
-            if (MH_QueueDisableHook(hook->address)!=MH_OK) throw std::runtime_error("could not disable native hooks");
+            if (!runtime.interceptor.queue(*hook,false)) throw std::runtime_error("could not disable native hooks");
             hook->detached=true;
         }
-        if (MH_ApplyQueued()!=MH_OK) throw std::runtime_error("could not apply native stop");
+        if (!runtime.interceptor.apply()) throw std::runtime_error("could not apply native stop");
+        runtime.interceptor.stop();
         const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
         auto quiet_since=std::chrono::steady_clock::now();
         auto previous=runtime.activity_generation.load(std::memory_order_acquire);
@@ -3451,6 +3505,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         const auto reserved=runtime.lanes->reserved.load(std::memory_order_acquire);
         nlohmann::json state{{"version",1},{"queue_epoch",runtime.queue_epoch},{"reserved_ticket",reserved},
             {"processed_ticket",runtime.processed_ticket},{"closed_ticket",runtime.closed_ticket},
+            {"replayed_snapshot_bytes",runtime.replayed_snapshot_bytes},
             {"replay_lease_calls",arkdps::owned_js::binding().lease_calls},{"replay_status_calls",arkdps::owned_js::binding().status_calls},
             {"replay_health_calls",runtime.replay_health_calls},{"controlled_finish_checks",runtime.controlled_finish_checks},
             {"planned_hp_boundary_edges",runtime.planned_hp_edges},
@@ -3853,16 +3908,49 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     if (extend_read) return encoded;
     return response.dump();
 }
-void initialize(const std::string& source, std::uint32_t event_queue_memory_mib) {
+void initialize(const std::string& source, std::uint32_t event_queue_memory_mib,bool frida) {
     const auto lane_config=capture::CaptureLanes::budget_config(event_queue_memory_mib);
     auto& runtime=state();
-    runtime.worker.start([source,lane_config] {
+    runtime.worker.start([source,lane_config,frida] {
         state().lanes=std::make_unique<capture::CaptureLanes>(lane_config);
         state().replay_reads=std::make_unique<capture::Snapshot>();
         state().ingress.store(state().lanes.get(),std::memory_order_release);
-        initialize_on_worker(source);
+        initialize_on_worker(source,frida);
     },[] {sample_retention_on_worker(state());return drain_captures();});
     runtime.worker.wait_initialized();
+}
+// The server has stopped dispatching jobs. Neither a failed producer nor a
+// detached script can grant a quiet receipt. Both must still release storage.
+static void dispose_frida_worker() noexcept {
+    auto& r=state();
+    if (auto* c=r.context) {
+        JS_UpdateStackTop(r.runtime);
+        owned_js::end();
+        for (auto& lane:r.receivers) for (auto& call:lane) JS_FreeValue(c,call.receiver);
+        for (auto& hook:r.hooks) {
+            for (auto value:{hook->callbacks,hook->direct_entry,hook->direct_leave,
+                             hook->direct_contract,hook->buff_leaf}) JS_FreeValue(c,value);
+        }
+        for (auto value:{r.dispatch,r.prefix_projection,r.queue_reset,r.publication_publish,
+                         r.publication_request,r.mode_state,r.mode_install,r.graph_retire,
+                         r.sampling_dispatch,r.sampling_record,r.certified_replay_error,
+                         r.replay_dispatch,r.replay_batch,r.batch_advance,r.resource_abort,
+                         r.retention_diagnostics,r.publication_retire,r.materialization_count})
+            JS_FreeValue(c,value);
+        JS_FreeContext(c);
+    }
+    if (r.runtime) JS_FreeRuntime(r.runtime);
+    for (const auto& allocation:r.allocations)
+        VirtualFree(reinterpret_cast<void*>(allocation.base),0,MEM_RELEASE);
+}
+void retire_frida() {
+    FridaCall::seal();
+    auto*& owner=runtime_owner();
+    if (!owner) return;
+    owner->worker.close(dispose_frida_worker);
+    delete owner;
+    owner=nullptr;
+    FridaCall::mark_retired();
 }
 std::string readiness() {
     return state().worker.submit([] { return readiness_on_worker(); });

@@ -10,7 +10,7 @@
 #include <thread>
 
 namespace arkdps {
-// Process-lifetime worker. Only host threads submit jobs or wait on futures;
+// Only host threads submit jobs, join workers or wait on futures;
 // native callback producers never touch this mailbox, mutex or condition.
 class EngineWorker final {
 public:
@@ -29,15 +29,30 @@ public:
                 std::packaged_task<std::string()> job;
                 {
                     std::unique_lock<std::mutex> guard(mutex_);
-                    if (jobs_.empty() && !ready_more) changed_.wait_for(guard, std::chrono::milliseconds(1));
+                    if (jobs_.empty() && !closing_ && !ready_more) changed_.wait_for(guard, std::chrono::milliseconds(1));
+                    if (closing_ && jobs_.empty()) break;
                     if (!jobs_.empty()) { job = std::move(jobs_.front()); jobs_.pop_front(); }
                 }
                 if (job.valid()) job();
             }
+            if (cleanup_) cleanup_();
         });
         // Thread allocation/creation can fail before any worker exists.
         // Keep that object available for a later start attempt.
         started_ = true;
+    }
+
+    // Sole server owner, after sealing the external callback adapter. Cleanup
+    // runs on the VM thread, including after a failed initialize().
+    void close(void (*cleanup)() noexcept) {
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            if (!started_ || closing_) return;
+            cleanup_=cleanup;
+            closing_=true;
+        }
+        changed_.notify_all();
+        worker_.join();
     }
 
     void wait_initialized() {
@@ -56,7 +71,7 @@ public:
         auto result = task.get_future();
         {
             std::lock_guard<std::mutex> guard(mutex_);
-            if (!initialized_) throw std::runtime_error("native worker not initialized");
+            if (!initialized_ || closing_) throw std::runtime_error("native worker not initialized");
             if (startup_error_) std::rethrow_exception(startup_error_);
             jobs_.push_back(std::move(task));
         }
@@ -69,6 +84,7 @@ private:
     std::deque<std::packaged_task<std::string()>> jobs_;
     std::thread worker_;
     std::exception_ptr startup_error_;
-    bool started_ = false, initialized_ = false;
+    bool started_ = false, initialized_ = false, closing_ = false;
+    void (*cleanup_)() noexcept = nullptr;
 };
 } // namespace arkdps

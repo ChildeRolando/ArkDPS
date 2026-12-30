@@ -217,7 +217,7 @@ def build_update_archive(path, bundle, manifest):
 
 
 EXCLUDED_EVENT_MODULES = (
-    'frida_runtime.py', 'internal_capture.py', 'legacy_profiles.py',
+    'frida_runtime.py', 'frida_capture.py', 'internal_capture.py', 'legacy_profiles.py',
     'live_event_bridge.py', 'live_event_producer.py', 'live_event_source.py',
 )
 
@@ -369,7 +369,11 @@ from pathlib import Path
 from event_probe import assemble_probe_source
 from event_observer import NativePcFridaObserver
 from native_pc.frida_runtime import NativePcFridaRuntime
-from native_pc.native_hook_source import prepare_native_hook_material
+from native_pc.frida_capture import capture_script
+from native_pc.native_hook_source import NativeHookEventProbe, prepare_native_hook_material
+assert issubclass(NativePcFridaObserver, NativeHookEventProbe)
+assert NativePcFridaObserver.interceptor == 'frida' and NativeHookEventProbe.interceptor == 'arkpie'
+assert 'onEnter: callbacks.incoming' in capture_script('smoke.dll')
 from native_pc.internal_entry import atomic_hit_evidence
 root = Path.cwd() / 'collector'
 assert atomic_hit_evidence(root)
@@ -386,26 +390,29 @@ assert 'tkinter' not in sys.modules
     commands = ('hello', 'snapshot', 'quit')
     request = ''.join(json.dumps(dict(version=1, id=index, op=op)) + '\n'
                       for index, op in enumerate(commands, start=1))
-    worker = subprocess.run([
-        python, '-I', '-B', '-X', 'utf8', str(collector / 'desktop_bridge.py'),
-        '--offline', '--state-dir', str(inputs / 'native-hooks-release-offline-state'),
-        '--platform', 'native_pc', '--native-pc-event-backend', 'native',
-    ], cwd=bundle, env=environment, input=request, check=True, capture_output=True, encoding='utf-8', timeout=30)
-    replies = [json.loads(line) for line in worker.stdout.splitlines()]
-    if (len(replies) != len(commands) or any(not isinstance(reply, dict) or reply.get('ok') is not True
-            or reply.get('kind') != kind for reply, kind in zip(replies, ('hello', 'snapshot', 'bye')))):
-        raise RuntimeError('Unexpected native backend release worker replies')
-    hello = replies[0]['result']
-    effective = replies[1]['state']['effective_connection_config']
-    if (hello.get('frida') != FRIDA_VERSION or hello.get('native_hook_candidate') is not None
-            or effective.get('platform') != 'native_pc' or effective.get('native_pc_event_backend') != 'native'):
-        raise RuntimeError('Standard package lost one of its selectable PC event backends')
+    backends = ('frida', 'native')
+    for backend in backends:
+        worker = subprocess.run([
+            python, '-I', '-B', '-X', 'utf8', str(collector / 'desktop_bridge.py'),
+            '--offline', '--state-dir', str(inputs / f'{backend}-release-offline-state'),
+            '--platform', 'native_pc', '--native-pc-event-backend', backend,
+        ], cwd=bundle, env=environment, input=request, check=True, capture_output=True, encoding='utf-8', timeout=30)
+        replies = [json.loads(line) for line in worker.stdout.splitlines()]
+        if (len(replies) != len(commands) or any(not isinstance(reply, dict) or reply.get('ok') is not True
+                or reply.get('kind') != kind for reply, kind in zip(replies, ('hello', 'snapshot', 'bye')))):
+            raise RuntimeError(f'Unexpected {backend} release worker replies')
+        hello = replies[0]['result']
+        effective = replies[1]['state']['effective_connection_config']
+        if (hello.get('frida') != FRIDA_VERSION or hello.get('native_hook_candidate') is not None
+                or effective.get('platform') != 'native_pc' or effective.get('native_pc_event_backend') != backend):
+            raise RuntimeError('Standard package lost one of its selectable PC event backends')
     if (collector / 'runtime').exists() or (bundle / '.arkdps-update').exists():
         raise RuntimeError('Offline backend check wrote to product state or update storage')
     receipt = dict(scope='embedded-python-offline-startup-only', imports=True, manifest_validated=True,
                 worker_commands=list(commands), frida=FRIDA_VERSION,
                 effective_platform='native_pc', effective_backend='native', game_connected=False,
-                desktop_started=False, pc_settlement_version=8, mumu_assembly_version=3)
+                desktop_started=False, verified_backends=list(backends),
+                pc_settlement_version=8, mumu_assembly_version=3)
     return receipt
 
 
@@ -557,7 +564,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             raise ValueError('Native-hooks startup-test requires --native-hook-dll (an existing validated DLL)')
         if any(value is not None for value in (frida_wheel, frida_gadget_archive, frida_server, frida_server_license)):
             raise ValueError('Native-hooks startup-test does not accept Frida component inputs')
-    elif native_hook_dll is not None and (not with_events or internal_backend or with_native_events):
+    elif native_hook_dll is not None and (not with_events or internal_backend):
         raise ValueError('--native-hook-dll requires the standard event package or --with-native-hooks')
     if internal_backend and with_events:
         raise ValueError('Internal event candidate must be built without Frida components')
@@ -565,7 +572,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         raise ValueError('The PC backend candidate requires both native and Frida components')
     with_host = internal_backend or with_native_events
     released_hooks = with_events and not with_host
-    native_payload = with_native_hooks or released_hooks
+    native_payload = with_native_hooks or with_events
     if test_release_notes != (version == release_notes.TEST_VERSION) or (test_release_notes and (not released_hooks or dev_label is not None)):
         raise ValueError('Use --test-release-notes only for the standard 999.0.0 acceptance bundle')
     head = candidate_head(ROOT)
@@ -576,7 +583,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     inputs = Path(tempfile.mkdtemp(prefix='inputs-', dir=output))
     python_zip = pinned_input(python_zip, destination=inputs / 'python.zip',
                               url=PYTHON_URL, sha256=PYTHON_SHA256)
-    if released_hooks and native_hook_dll is None:
+    if with_events and native_hook_dll is None:
         from native_pc.native_event_runtime import build as hook_build
         native_hook_dll = hook_build.build(
             inputs / 'native-hooks' / 'ArkDPS.NativeEvents.dll', cache=native_hook_cache)
@@ -800,7 +807,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
             cpp_source_sha256=digest(host_build.SOURCE / 'main.cpp'), json_header_sha256=host_build.HEADER[1],
         )
     if native_payload:
-        manifest['native_pc_native_hooks'] = native_hook_component(manifest['files'], released=released_hooks)
+        manifest['native_pc_native_hooks'] = native_hook_component(manifest['files'], released=with_events)
         if with_native_hooks:
             assert_no_frida_payload(manifest['files'])
     assert_no_tk_files(manifest['files'])
@@ -850,6 +857,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
                 receipts = {'startup': verify_native_hooks_candidate(clean_bundle, inputs, environment)}
             else:
                 receipts = {'startup': verify_native_hooks_release(clean_bundle, inputs, environment)}
+                if with_native_events:
+                    receipts['cooperative'] = verify_cooperative_candidate(clean_bundle, inputs, environment)
         else:
             receipts = (verify_internal_candidate(clean_bundle, inputs, environment) if internal_backend else
                         {'cooperative': verify_cooperative_candidate(clean_bundle, inputs, environment)})

@@ -216,7 +216,7 @@ def test_ranges_must_remain_in_the_initial_scope_and_accounts(field, value):
 
 @pytest.mark.parametrize('observer_type,method', [
     (FridaEventObserver, '_read_event_range'),
-    (NativePcFridaObserver, '_read_event_range'),
+    (NativePcFridaObserver, '_read_range'),
     (NativeHookEventProbe, '_read_range'),
 ])
 def test_public_range_wrapper_does_not_touch_cursors_or_access_committed_data(observer_type, method):

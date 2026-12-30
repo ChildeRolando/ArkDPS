@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from event_probe import NativePcBinding, ObserverReadRetry
-from event_observer import FridaEventObserver, NativePcFridaObserver, ObserverStatus
+from event_observer import NativePcFridaObserver, ObserverStatus
 from native_pc.native_hook_source import NativeHookEventProbe
 from battle_lifecycle import BattleRuntime, _terminal_boundary
 from test_battle_lifecycle import FakeCollector
@@ -153,7 +153,7 @@ def test_both_observers_use_dedicated_terminal_binding_and_keep_raw(provider, mo
     current.observer_binding = lambda **_: pytest.fail('no new singleton binding allowed')
     if provider == 'frida':
         observer = NativePcFridaObserver(current)
-        monkeypatch.setattr(FridaEventObserver, '_request', lambda *_args, **_kwargs: deepcopy(raw))
+        monkeypatch.setattr(NativePcFridaObserver, '_raw_request', lambda *_args, **_kwargs: deepcopy(raw))
     else:
         observer = NativeHookEventProbe(current)
         observer.status = ObserverStatus.READY

@@ -216,6 +216,8 @@ def connected(host, script):
                 ready = hello['ready']
                 assert 'fixture_setup_error' not in ready, ready
                 assert ready['interceptor'] == host.backend
+                if host.backend == 'frida':
+                    assert host.adapter.exports_sync.retired() is False
                 select_owned_recovery(pipe, hello)
                 layout = host.command('install', world=ready['world'])
                 assert layout['edges'] == [14, 54, 20, 14, 2], layout
@@ -360,8 +362,20 @@ class Trial:
             assert ack['acknowledged'] == final['sequence']
             stop = pipe.request('stop')
             assert stop['native_quiet'] and stop['active'] == 0
+            # A lost stop response must remain retrievable after retiring
+            # the producer. No old token may reopen the event cursor.
+            pipe.close()
+            pipe = NativePipe(self.host.pipe_name, self.host.process.pid, timeout=5)
+            check_rejection(pipe, 'resume', 'resume_rejected', token=self.host.token,
+                            queue_epoch=1, ack_lower=final['sequence'], ack_upper=final['sequence'])
+            pipe.close()
+            pipe = NativePipe(self.host.pipe_name, self.host.process.pid, timeout=5)
+            assert pipe.request('stop', token=self.host.token) == stop
+            if self.host.backend == 'frida':
+                assert self.host.adapter.exports_sync.retired() is True
+                assert self.host.command('batch', route=0, count=1)['edges'] == 14
             return dict(events=events, terminal=final['terminal_boundary'], resume=resume,
-                        rejected_early_ack=True, rejected_false_resume=True, quiet_stop=True,
+                        rejected_early_ack=True, rejected_false_resume=True, quiet_stop=True, repeated_stop=True,
                         ack=ack['acknowledged'], edges=self.edges, snapshot_bytes=payload,
                         queue_bytes=queued)
         finally:
@@ -379,6 +393,11 @@ def missing_evidence(host, script):
             try:
                 pipe.request('ack', sequence=1)
             except RuntimeError:
+                if host.backend == 'frida':
+                    deadline = time.monotonic() + 5
+                    while host.adapter.exports_sync.retired() is not True:
+                        assert time.monotonic() < deadline, 'failed worker did not retire'
+                        time.sleep(.02)
                 return str(exc)
         raise AssertionError('Missing required evidence allowed a publication or ACK')
 

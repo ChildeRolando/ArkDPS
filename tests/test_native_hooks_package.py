@@ -314,7 +314,7 @@ def fake_build_environment(tmp_path, monkeypatch):
         (root / directory).mkdir()
     # Copytree must not leak local caches, the alternative backend or old host.
     for name in ('native_hook_source.py', 'native_hook_runtime.py', 'internal_event_source.py',
-                 'internal_capture.py', 'frida_runtime.py', 'live_event_bridge.py', 'live_event_producer.py',
+                 'internal_capture.py', 'frida_runtime.py', 'frida_capture.py', 'live_event_bridge.py', 'live_event_producer.py',
                  'live_event_source.py', 'legacy_profiles.py', '__init__.py'):
         (root / 'native_pc' / name).write_text('# owned-test ' + name)
     for directory in ('native_pc/arkframework', 'native_pc/internal_event_host', 'vendor/frida'):
@@ -392,7 +392,7 @@ def test_native_hooks_build_integrates_payload_metadata_and_safe_clean_extract(t
                  'native_pc/native_hook_source.py', 'native_pc/native_hook_runtime.py', 'native_pc/internal_event_source.py'):
         assert 'collector/' + name in files
     assert all('cache-secret' not in name and 'cached.dll' not in name for name in files)
-    for name in ('internal_capture.py', 'frida_runtime.py', 'live_event_bridge.py', 'live_event_producer.py',
+    for name in ('internal_capture.py', 'frida_runtime.py', 'frida_capture.py', 'live_event_bridge.py', 'live_event_producer.py',
                  'live_event_source.py', 'legacy_profiles.py'):
         assert 'collector/native_pc/' + name not in files
     package.assert_no_frida_payload(files)
@@ -483,7 +483,7 @@ def test_standard_release_ships_both_backends_and_update_protocol(tmp_path, monk
     assert '-p:AppHostRelativeDotNet=collector/dotnet' in command
     assert '-p:RuntimeFrameworkVersion=10.0.0' in command
     assert '-p:RollForward=Disable' in command
-    for name in ('frida_runtime.py', 'native_hook_runtime.py', 'native_hook_source.py', 'internal_event_source.py'):
+    for name in ('frida_runtime.py', 'frida_capture.py', 'native_hook_runtime.py', 'native_hook_source.py', 'internal_event_source.py'):
         assert 'collector/native_pc/' + name in release['files']
     assert 'python/Lib/site-packages/frida/__init__.py' in release['files']
     full_zip = output / package.archive_name(release['version'], True)

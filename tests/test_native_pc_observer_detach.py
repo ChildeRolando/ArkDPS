@@ -304,3 +304,79 @@ def test_frida_session_retained_until_backend_confirms_quiet_stop(case):
         assert all(pipe.handle is None for pipe in case.core.pipes)
     case.drive([case.status('waiting_for_process'), case.do('new birth', case.spawn), case.ready(),
                 case.do('quiet stop before unload', stop)])
+
+
+@pytest.mark.parametrize('lost', ['process', 'script', 'session'])
+def test_disappeared_listener_releases_client_without_inventing_a_quiet_receipt(case, lost):
+    def exercise():
+        value = case.make_callback_observer()
+        value.collector.process.handle = object()
+        value.start()
+        def unavailable(operation, arguments):
+            assert operation == 'stop'
+            raise BrokenPipeError('owner lost')
+        case.core.on_request = unavailable
+        if lost == 'process':
+            value.collector.process.process_alive = lambda: False
+        elif lost == 'session':
+            value.session.disconnect('connection-terminated')
+        else:
+            value.script.unload()
+        assert not value.has_live_owned_transport()
+        value.stop()
+        assert value.status == ObserverStatus.STOPPED
+        assert value.hook_disable_confirmed is (lost == 'process')
+        assert value.script is value.session is value._pipe is None
+        assert not value._transport_endpoint and not value._resume_pipe
+        assert case.runtime.describe()['active_observers'] == 0
+        assert 'ack' not in case.transport_calls
+        assert all(pipe.handle is None for pipe in case.core.pipes)
+    case.drive([case.status('waiting_for_process'), case.do('new birth', case.spawn), case.ready(),
+                case.do('release after listener loss', exercise)])
+
+
+def test_cancel_at_rpc_exit_requires_native_quiet_before_script_unload(case, monkeypatch):
+    from contextlib import contextmanager
+    def exercise():
+        value = case.make_callback_observer()
+        original = value.runtime._rpc
+        @contextmanager
+        def cancel_at_exit(frida):
+            with original(frida):
+                yield
+                if value._started:
+                    raise InterruptedError('cancel at RPC exit')
+        monkeypatch.setattr(value.runtime, '_rpc', cancel_at_exit)
+        with pytest.raises(InterruptedError, match='cancel at RPC exit'):
+            value.start()
+        assert case.transport_calls[-3:] == ['stop', 'script_unload', 'session_detach']
+        assert value.hook_disable_confirmed and value.status == ObserverStatus.FAILED
+        assert case.runtime.describe()['active_observers'] == 0
+    case.drive([case.status('waiting_for_process'), case.do('new birth', case.spawn), case.ready(),
+                case.do('cancel after selected pipe', exercise)])
+
+
+def test_only_positive_retirement_proof_releases_a_live_listener_after_stop_failure(case):
+    def exercise():
+        from types import SimpleNamespace
+        value = case.make_callback_observer()
+        value.start()
+        script = value.script
+        def unavailable(operation, arguments):
+            assert operation == 'stop'
+            raise BrokenPipeError('server gone')
+        case.core.on_request = unavailable
+        for invalid in (False, 1, 'true'):
+            script.exports_sync = SimpleNamespace(retired=lambda: invalid)
+            with pytest.raises(BrokenPipeError):
+                value.stop()
+            assert value.script is script and not script.is_destroyed
+            assert not value.hook_disable_confirmed
+        script.exports_sync = SimpleNamespace(retired=lambda: True)
+        value.stop()
+        assert value.status == ObserverStatus.STOPPED and not value.hook_disable_confirmed
+        assert script.is_destroyed and value.script is value.session is value._pipe is None
+        assert case.runtime.describe()['active_observers'] == 0
+        assert 'ack' not in case.transport_calls
+    case.drive([case.status('waiting_for_process'), case.do('new birth', case.spawn), case.ready(),
+                case.do('retired module closes without confirming the lost prefix', exercise)])

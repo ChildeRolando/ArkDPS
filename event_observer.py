@@ -1,4 +1,4 @@
-"""Frida event transports sharing bounded reads and commit acknowledgements."""
+"""MuMu Frida transport and the Windows Frida native listener owner."""
 from copy import deepcopy
 from event_probe import ObserverStatus, ReceiptAckOwner
 from dataclasses import dataclass
@@ -11,8 +11,7 @@ from types import SimpleNamespace
 
 from connection import VersionStatus
 from event_probe import (MUMU_CONTRACT, NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry,
-                         ready_probe_modes, assemble_probe_source, acquire_native_terminal_tail, native_pc_event_source,
-                         native_pc_producer_retry_diagnostic, require_pc_ledger_reply,
+                         ready_probe_modes, assemble_probe_source,
                          request_capture_pause,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range)
 
@@ -525,22 +524,91 @@ class FridaEventObserver(ReceiptAckOwner):
             self._release()
 
 
-class NativePcFridaObserver(FridaEventObserver):
-    """Use the local Windows device and independently bind every PC prefix."""
+from native_pc.native_hook_source import NativeHookEventProbe
 
-    contract = NATIVE_PC_CONTRACT
 
-    def __init__(self, collector, remote=None):
+class NativePcFridaObserver(NativeHookEventProbe):
+    """Frida owns the listener session. All event traffic uses the PC pipe."""
+
+    interceptor = 'frida'
+
+    def __init__(self, collector, remote=None, *, root=None, runtime_dir=None, pipe_factory=None):
         if remote is not None:
             raise ValueError('PC Frida 使用本机进程，frida_remote 必须为 None')
-        super().__init__(collector, remote)
-        self.binding = NativePcBinding(collector)
+        from native_pc.native_hook_source import PcLedgerPipe
+        super().__init__(collector, root=root, runtime_dir=runtime_dir, pipe_factory=pipe_factory or PcLedgerPipe)
+        self.script = self.session = None
+        self.ready = Event()
+        self.target_detached = False
+        self._listener_owner = self._process_owner = None
+
+    def _confirmed_owned_process_exit(self):
+        # Use the collector's original Windows handle, never a new PID lookup.
+        # A closed handle or a failed query is not evidence of process exit.
+        if self._process_owner is None:
+            return False
+        process, handle = self._process_owner
+        try:
+            return (handle is not None and process.handle == handle
+                    and process.process_instance == self._owned_process_instance
+                    and process.process_alive() is False and process.handle == handle)
+        except Exception:
+            return False
+
+    def _listener_gone(self):
+        owner = self._listener_owner
+        if owner is None or owner[0] is not self.script or owner[1] is not self.session:
+            return False
+        if self.script.is_destroyed is True or self.session.is_detached is True:
+            return True
+        # A fatal producer can retire before the live script is detached. Only
+        # ask its pinned module after stop recovery failed. This is never a
+        # quiet receipt and grants no right to read, advance or confirm a cursor.
+        try:
+            import frida
+            from threading import Timer
+            cancellation = frida.Cancellable()
+            timer = Timer(self.reconnect_timeout, cancellation.cancel)
+            timer.daemon = True
+            timer.start()
+            try:
+                with cancellation:
+                    return owner[0].exports_sync.retired() is True and owner is self._listener_owner
+            finally:
+                timer.cancel()
+        except Exception:
+            return False
+
+    def _listener_live(self):
+        owner = self._listener_owner
+        return (owner is not None and owner[0] is self.script and owner[1] is self.session
+                and self.script.is_destroyed is False and self.session.is_detached is False)
+
+    def should_reconnect_android(self):
+        return False
 
     def _message(self, message, data):
         payload = message.get('payload')
-        if isinstance(payload, dict) and payload.get('ready') and payload.get('arch') != 'x64':
-            message = {'type': 'error', 'description': 'PC Frida 探针必须运行在 Windows x64 进程'}
-        super()._message(message, data)
+        if message.get('type') == 'error':
+            self.error = message.get('description', 'Frida capture installation failed')
+        elif self.status != ObserverStatus.ATTACHING:
+            return  # Listener scripts have no authority over data or control replies.
+        elif (isinstance(payload, dict) and type(payload.get('frida_capture')) is int
+              and payload['frida_capture'] == 1 and payload.get('arch') == 'x64'
+              and type(payload.get('pid')) is int and payload['pid'] == self._owned_process_instance[0]):
+            self.ready.set()
+            return
+        else:
+            self.error = 'PC Frida 探针必须运行在已验证的 Windows x64 进程'
+        self.status = ObserverStatus.FAILED
+        self.ready.set()
+
+    def _detached(self, reason, *_args):
+        if self.status != ObserverStatus.STOPPED:
+            self.target_detached = reason != 'application-requested'
+            self.error = f'observer detached: {reason}'
+            self.status = ObserverStatus.FAILED
+            self.ready.set()
 
     def _attach_session(self, frida):
         process = self.collector.process
@@ -557,46 +625,46 @@ class NativePcFridaObserver(FridaEventObserver):
         except frida.ProcessNotRespondingError as exc:
             raise RuntimeError('Frida 本机附加未完成，代理会话未建立；PC 事件探针尚未执行：' + str(exc)) from exc
 
-    def _probe_source(self):
-        if not self.collector.process.process_alive():
-            raise RuntimeError('PC 游戏进程已退出，请重新连接')
-        self.binding.reset()
-        assembled = assemble_probe_source('native_pc')
-        self._probe_source_manifest = assembled.audit()
-        source = native_pc_event_source(assembled.source, self.collector.diagnostics.version_actual)
-        return self._with_autochess_setting(source)
+    def _load_core(self, staged):
+        import frida
+        from native_pc.frida_capture import capture_script
 
-    def _raw_request(self, operation, **options):
-        return require_pc_ledger_reply(operation, super()._request(operation, **options))
+        if frida.__version__ != '17.26.1':
+            raise RuntimeError('Frida 17.26.1 is required')
+        if not self.owns_live_process():
+            raise RuntimeError('PC 缺少已验证的进程创建时间')
+        process = self.collector.process
+        self._process_owner = process, getattr(process, 'handle', None)
+        self.session = self._attach_session(frida)
+        self.session.on('detached', self._detached)
+        if not self.owns_live_process() or not self.collector.process.observer_boot_ready():
+            raise RuntimeError('游戏进程或 IL2CPP 初始化状态在加载前发生变化')
+        self.script = self.session.create_script(capture_script(staged))
+        self._listener_owner = self.script, self.session
+        self.script.on('message', self._message)
+        self.script.load()
+        if not self.ready.wait(self.request_timeout) or self.status != ObserverStatus.ATTACHING:
+            raise RuntimeError(self.error or 'Frida 采集入口启动超时')
+        if not self.owns_live_process():
+            raise RuntimeError('游戏进程在 Frida 初始化期间退出')
 
-    def _request(self, operation, *, timeout=None, _timing_failure=None, **arguments):
-        if _timing_failure is not None:
-            _timing_failure['stage'] = 'transport'
-        result = self._raw_request(operation, timeout=timeout, **arguments)
-        if _timing_failure is not None:
-            _timing_failure['stage'] = 'host_binding'
-            _timing_failure.update(native_pc_producer_retry_diagnostic(operation, result) or {})
-        return self.binding.bind(operation, result)
-
-    def remember_verified_mark(self, sample, mark):
-        return self.binding.remember_verified_mark(sample, mark)
-
-    def read_terminal_mark(self):
-        from copy import deepcopy
-        self.last_terminal_response = None
-        raw = self._raw_request('mark', timeout=self.terminal_mark_timeout, **self._mark_options())
-        self.last_terminal_response = deepcopy(raw)
-        return self.binding.bind_terminal_mark(raw)
-
-    def read_terminal_tail(self, after, *, deadline=None):
-        self._verified_terminal_read = None
-        result = acquire_native_terminal_tail(self, self._raw_request, after, deadline=deadline)
-        state = self._accepted_ack_state()
-        if state is not None:
-            self._verified_terminal_read = result['sequence'], deepcopy(result['after']), state
-        return result
-
-    def stop(self):
-        self.binding.reset()
-        self.last_terminal_response = None
-        return super().stop()
+    def _release(self):
+        try:
+            super()._release()
+        finally:
+            self._listener_owner = self._process_owner = None
+            # Never relinquish a failed cleanup handle. The caller retries
+            # release of that exact script/session on its next close attempt.
+            for name, method, flag in (('script', 'unload', 'is_destroyed'),
+                                       ('session', 'detach', 'is_detached')):
+                owner = getattr(self, name)
+                if owner is None:
+                    continue
+                try:
+                    _while_live(getattr(owner, method), lambda: getattr(owner, flag))
+                except Exception as exc:
+                    self.cleanup_errors[name] = str(exc)
+                else:
+                    setattr(self, name, None)
+            if self.cleanup_errors:
+                raise RuntimeError('; '.join(f'{k}: {v}' for k, v in self.cleanup_errors.items()))

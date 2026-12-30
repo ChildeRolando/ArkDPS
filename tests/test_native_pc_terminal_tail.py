@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from battle_lifecycle import BattleRuntime, BattleSessions
-from event_observer import ObserverStatus, NativePcFridaObserver, FridaEventObserver
+from event_observer import ObserverStatus, NativePcFridaObserver
 from event_probe import ObserverReadRetry, acquire_native_terminal_tail
 from native_pc.native_hook_source import NativeHookEventProbe
 from snapshot_adapter import BattleStatisticsAdapter, FrameMismatch
@@ -580,7 +580,7 @@ def test_both_provider_tail_entrypoints_use_dedicated_raw_binding(provider, monk
 
     if provider == 'frida':
         observer = NativePcFridaObserver(current)
-        monkeypatch.setattr(FridaEventObserver, '_request', request)
+        monkeypatch.setattr(NativePcFridaObserver, '_raw_request', request)
     else:
         observer = NativeHookEventProbe(current)
         monkeypatch.setattr(observer, '_raw_request', lambda op, **args: request(None, op, **args))

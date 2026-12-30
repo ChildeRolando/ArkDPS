@@ -1,5 +1,4 @@
-"""Real Frida message/ACK protocol over owned terminal-tail evidence."""
-from dataclasses import replace
+"""Frida listener identity and PC pipe ACK recovery over owned terminal evidence."""
 from types import SimpleNamespace
 
 import pytest
@@ -7,6 +6,7 @@ import pytest
 from event_capture import CaptureRetry
 from event_observer import NativePcFridaObserver, ObserverStatus
 from event_probe import reset_probe_cursor
+from native_pc.native_hook_source import PcLedgerPipe, NativeRequestRejected
 from test_native_pc_terminal_tail import owned_battle
 
 
@@ -34,30 +34,42 @@ def pending_terminal_ack(*, lost=1):
     collector, runtime, native, records, calls, closed = owned_battle(atomic_hp_version=8)
     probe = NativePcFridaObserver(collector)
     probe.status = ObserverStatus.READY
-    probe.request_timeout = probe.terminal_mark_timeout = 0
+    probe._owned_process_instance = collector.process.process_instance
+    probe._transport_endpoint = ('owned', 'test-token', collector.diagnostics.version_actual)
+    probe._native_queue_generation = 1
     probe.probe_modes = dict(terminal_read_version=1)
     probe.session = SimpleNamespace(is_detached=False)
     busy, remote_ack, remaining = [False], [0], [lost]
     operations = []
 
-    def post(message):
-        operation = message['operation']
-        operations.append((operation, message.get('sequence')))
+    def request(operation, **arguments):
+        operations.append((operation, arguments.get('sequence')))
+        if operation == 'resume':
+            assert arguments['ack_lower'] == 2 and arguments['ack_upper'] == remote_ack[0] == 4
+            assert arguments['token'] == 'test-token' and arguments['queue_epoch'] == 1
+            return dict(transport_resume_version=1, transport_resume_select_version=1,
+                        acknowledged=4, delivered=4, queue_epoch=1, sequence_floor=0)
         if operation == 'mark' and busy[0]:
-            return
-        arguments = {key: value for key, value in message.items()
-                     if key not in ('type', 'id', 'operation')}
+            raise NativeRequestRejected('request_rejected')
         reply = native._pipe.request(operation, **arguments)
         if operation == 'ack':
-            remote_ack[0] = max(remote_ack[0], message['sequence'])
-            if message['sequence'] == 4 and remaining[0]:
+            remote_ack[0] = max(remote_ack[0], arguments['sequence'])
+            if arguments['sequence'] == 4 and remaining[0]:
                 remaining[0] -= 1
                 busy[0] = True
-                return
-        probe._message({'type': 'send', 'payload': {
-            'kind': 'arkdps-event-response', 'id': message['id'], 'result': reply}}, None)
+                probe._pipe._poisoned = True
+                raise TimeoutError('owned ACK reply lost')
+        return dict(reply, queue_epoch=1)
 
-    probe.script = SimpleNamespace(is_destroyed=False, post=post)
+    probe.script = SimpleNamespace(is_destroyed=False)
+    probe._listener_owner = probe.script, probe.session
+    def pipe(*args, **options):
+        client = object.__new__(PcLedgerPipe)
+        client._poisoned, client.handle = False, object()
+        client.request = request
+        client.close = lambda: setattr(client, 'handle', None)
+        return client
+    probe._pipe, probe.pipe_factory = pipe(), pipe
     runtime.poll(collector, probe)
     records.extend(damage(1, 100, 20))
     collector.advance(time=11., frame=31, damage=20)
@@ -94,22 +106,23 @@ def test_terminal_ack_recovers_without_new_sampling_or_event_replay():
 def test_terminal_receipt_cannot_borrow_changed_or_ordinary_authority(fault):
     collector, runtime, probe, operations, busy = pending_terminal_ack()
     final = runtime._pending_event_ack[3]
-    receipt = probe.accepted_terminal_ack_receipt(4, final)
-    assert receipt is not None
-    count_before_check = len(operations)
-    assert probe.can_retry_accepted_terminal_ack(4, final, receipt) is True
-    assert len(operations) == count_before_check
-    assert probe.retry_accepted_ack(4, receipt) is None
+    pending = runtime._pending_event_ack
     count = len(operations)
-    sequence = 4
+    assert runtime.pending_terminal_archive is not None
+    assert probe.can_retry_owned_ack(4)
+    assert len(operations) == count
+    # Only an admitted, current final prefix can authorize a retry. A
+    # different scope, observer, final boundary or sequence cannot borrow it.
+    def change(index, value):
+        runtime._pending_event_ack = (*pending[:index], value, *pending[index+1:])
     if fault == 'ordinary':
-        receipt = probe.accepted_ack_receipt(4)
+        change(2, ('other-scope',))
     elif fault == 'forged':
-        receipt = replace(receipt)
+        change(0, NativePcFridaObserver(collector))
     elif fault == 'final':
-        final = dict(final, frame=final['frame'] + 1)
+        change(3, dict(final, frame=final['frame'] + 1))
     elif fault == 'sequence':
-        sequence = 5
+        change(1, 5)
     elif fault == 'script':
         probe.script = SimpleNamespace(is_destroyed=False)
     elif fault == 'session':
@@ -126,17 +139,22 @@ def test_terminal_receipt_cannot_borrow_changed_or_ordinary_authority(fault):
         probe.script.is_destroyed = True
     else:
         probe.session.is_detached = True
-    assert probe.can_retry_accepted_terminal_ack(sequence, final, receipt) is False
-    assert probe.retry_accepted_terminal_ack(sequence, final, receipt) is None
+    assert runtime._retry_accepted_event_ack(probe) is None
     assert len(operations) == count
 
 
 def test_unverified_final_object_cannot_issue_terminal_receipt():
     _, runtime, probe, operations, _ = pending_terminal_ack()
     final = runtime._pending_event_ack[3]
-    assert probe.accepted_terminal_ack_receipt(4, dict(final, frame=final['frame'] + 1)) is None
-    probe._verified_terminal_read = None
-    assert probe.accepted_terminal_ack_receipt(4, final) is None
+    count = len(operations)
+    runtime.sessions.metadata['event_source_final_watermark'] = dict(final, frame=final['frame'] + 1)
+    assert runtime.pending_terminal_archive is None
+    assert runtime._retry_accepted_event_ack(probe) is None
+    runtime.sessions.metadata['event_source_final_watermark'] = final
+    runtime.sessions.metadata['event_source_prefix_complete'] = False
+    assert runtime.pending_terminal_archive is None
+    assert runtime._retry_accepted_event_ack(probe) is None
+    assert len(operations) == count
 
 
 def test_terminal_unknown_replies_remain_idempotent_then_confirm():

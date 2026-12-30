@@ -1,7 +1,7 @@
 """Process-bound PC event backend using the shared settlement observer.
 
 The established JS settlement observer runs on QuickJS, with a small native
-memory/metadata/MinHook adapter. Native snapshots remain the authority for
+memory/metadata adapter and a provider-specific interceptor. Native snapshots remain the authority for
 totals. This module never elevates privileges or changes a protection service.
 """
 import ctypes
@@ -228,7 +228,7 @@ def sampling_failure_diagnostic(message):
 DLL_NAME = 'ArkDPS.NativeEvents.dll'
 PROVIDER = 'arkdps-native-hooks'
 PROTOCOL = 1
-RUNTIME_SOURCES = ('engine.cpp', 'engine.h', 'engine_worker.h', 'engine_capture_lane.h',
+RUNTIME_SOURCES = ('engine.cpp', 'engine.h', 'engine_interceptor.h', 'engine_worker.h', 'engine_capture_lane.h',
                    'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h', 'engine_gc_policy.h', 'engine_vm_allocator.h',
                    'capture_queue.h', 'capture_descriptor.h', 'capture_planned_span.h', 'capture_memory_budget.h', 'capture_spill_pool.h', 'native_capture.cpp', 'native_capture.h',
                    'owned_replay_view.h', 'owned_replay_js.h', 'owned_role_index.h',
@@ -290,11 +290,11 @@ def _bounded_file_bytes(path, *, limit=64 * 1024 * 1024):
 def _portable_bytes(package, name, *, limit=64 * 1024 * 1024):
     path = package.joinpath(*PurePosixPath(name).parts)
     if not path.resolve().is_relative_to(package) or not path.is_file():
-        raise RuntimeError('ArkPie PC 组件缺件或路径越界。')
+        raise RuntimeError('PC 组件缺件或路径越界。')
     try:
         return _bounded_file_bytes(path, limit=limit)
     except ValueError:
-        raise RuntimeError('ArkPie PC 组件文件超出大小限制。') from None
+        raise RuntimeError('PC 组件文件超出大小限制。') from None
 
 
 def _portable_json(data):
@@ -335,7 +335,7 @@ def _verify_payload_files(binary, *, source_dir, license_dir, build_manifest_pat
         manifest = _portable_json(manifest_bytes)
         if (not isinstance(manifest.get('sha256'), str) or _SHA256.fullmatch(manifest['sha256']) is None
                 or manifest['sha256'] != sha256(read(binary)).hexdigest()):
-            raise RuntimeError('ArkPie 实时 DLL 与构建清单摘要不一致，请重新构建。')
+            raise RuntimeError('PC 实时 DLL 与构建清单摘要不一致，请重新构建。')
         sources = manifest.get('sources')
         if (manifest.get('provider') != PROVIDER or type(manifest.get('protocol')) is not int
                 or manifest['protocol'] != PROTOCOL or not isinstance(sources, dict)
@@ -343,7 +343,7 @@ def _verify_payload_files(binary, *, source_dir, license_dir, build_manifest_pat
                 or any(not isinstance(sources[name], str) or _SHA256.fullmatch(sources[name]) is None
                        or sha256(read(source_dir / name)).hexdigest() != sources[name]
                        for name in source_names)):
-            raise RuntimeError('ArkPie 实时组件源码与构建清单不一致，请重新构建。')
+            raise RuntimeError('PC 实时组件源码与构建清单不一致，请重新构建。')
         if require_distribution_pins:
             if (manifest.get('dependencies') != list(NATIVE_HOOK_DEPENDENCIES)
                     or manifest.get('licenses') != NATIVE_HOOK_LICENSES or license_dir is None):
@@ -355,7 +355,7 @@ def _verify_payload_files(binary, *, source_dir, license_dir, build_manifest_pat
     except RuntimeError:
         raise
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
-        raise RuntimeError('ArkPie 实时组件载荷、构建清单或许可不一致，拒绝加载。') from None
+        raise RuntimeError('PC 实时组件载荷、构建清单或许可不一致，拒绝加载。') from None
 
 
 def _portable_native_hook_binary(root, *, _read_capture=None):
@@ -391,7 +391,7 @@ def _verify_portable_files(root, *, _read_capture=None, archived):
             raise ValueError('invalid release identity')
         component = release.get('native_pc_native_hooks')
         if not isinstance(component, dict):
-            raise RuntimeError('此便携包未包含 ArkPie PC 事件组件。')
+            raise RuntimeError('此便携包未包含 PC 事件组件。')
         # These flags record acceptance facts, not ABI or distribution support.
         released = component.get('scope') == 'official-pc'
         if (type(component.get('protocol')) is not int or component['protocol'] != PROTOCOL
@@ -468,7 +468,7 @@ def _verify_portable_files(root, *, _read_capture=None, archived):
     except RuntimeError:
         raise
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
-        raise RuntimeError('ArkPie PC 组件与便携包清单不一致，拒绝加载。') from None
+        raise RuntimeError('PC 组件与便携包清单不一致，拒绝加载。') from None
 
 
 class _Overlapped(ctypes.Structure):
@@ -480,7 +480,7 @@ class NativeRequestRejected(ObserverReadRetry):
     """A complete, authenticated reply rejected this operation only."""
 
     def __init__(self, code):
-        super().__init__(f'ArkPie 请求未完成（{code}）')
+        super().__init__(f'PC 请求未完成（{code}）')
         self.code = code
 
     @classmethod
@@ -727,7 +727,7 @@ def native_hook_binary(root, *, _read_capture=None):
     binary = root / 'runtime/native-pc/native-event-runtime' / DLL_NAME
     manifest_path = binary.with_suffix('.build.json')
     if not binary.is_file() or not manifest_path.is_file():
-        raise RuntimeError('请先构建 ArkPie 实时组件：python native_pc/native_event_runtime/build.py')
+        raise RuntimeError('请先构建 PC 实时组件：python native_pc/native_event_runtime/build.py')
     def read(path):
         data = _bounded_file_bytes(Path(path))
         _capture_material_bytes(_read_capture, path, data)
@@ -1290,7 +1290,10 @@ def _ack_timing(probe, lifetime, previous, sequence, outcome, reply):
 
 
 class NativeHookEventProbe:
-    """The existing mark/read/ACK contract over native hooks, not a file feed."""
+    """One PC capture owner, publication cursor and recovery protocol."""
+
+    interceptor = 'arkpie'
+    _wraps_request_timing = False
 
     contract = NATIVE_PC_CONTRACT
     transfers_event_records = True
@@ -1323,18 +1326,24 @@ class NativeHookEventProbe:
         except Exception:
             return False
 
+    def _listener_live(self):
+        return True
+
+    def _listener_gone(self):
+        return False
+
     def has_live_owned_transport(self):
         """A live process alone cannot make a failed or poisoned pipe usable."""
         pipe = self._pipe
         return (self.status == ObserverStatus.READY and isinstance(pipe, NativePipe)
                 and pipe._poisoned is False and pipe.handle is not None
-                and self.owns_live_process())
+                and self.owns_live_process() and self._listener_live())
 
     def can_restore_owned_transport(self):
         endpoint = self._transport_endpoint
         return (endpoint is not None and isinstance(self._pipe, NativePipe)
                 and (self._pipe._poisoned or self._pipe.handle is None) and self.owns_live_process()
-                and self.collector.diagnostics.version_actual == endpoint[2])
+                and self.collector.diagnostics.version_actual == endpoint[2] and self._listener_live())
 
     def can_retry_owned_ack(self, sequence):
         return (self._transport_endpoint is not None and self.status == ObserverStatus.READY
@@ -1366,7 +1375,7 @@ class NativeHookEventProbe:
     def __init__(self, collector, remote=None, *, root=None, runtime_dir=None,
                  loader_factory=WindowsDllLoader, pipe_factory=PcLedgerPipe, prepared=None):
         if remote is not None:
-            raise ValueError('ArkPie PC 实时组件只支持本机进程')
+            raise ValueError('PC 实时组件只支持本机进程')
         self.collector = collector
         self.root = Path(root) if root else Path(__file__).resolve().parents[1]
         self.runtime_dir = Path(runtime_dir) if runtime_dir else self.root / 'runtime/native-pc/native-hook-sessions'
@@ -1680,7 +1689,7 @@ class NativeHookEventProbe:
     def _select_transport_resume(self, hello):
         version = hello.get('transport_resume_version')
         selection = hello.get('transport_resume_select_version')
-        mismatch = 'ArkPie 原生会话恢复协议不匹配'
+        mismatch = 'PC 原生会话恢复协议不匹配'
         if 'transport_resume_version' not in hello:
             if 'transport_resume_select_version' in hello:
                 raise RuntimeError(mismatch)
@@ -1697,7 +1706,7 @@ class NativeHookEventProbe:
                 or type(epoch) is not int or not 1 <= epoch <= 2**53 - 1):
             raise RuntimeError(mismatch)
         if not self.owns_live_process():
-            raise RuntimeError('ArkPie 原游戏进程身份已变化')
+            raise RuntimeError('PC 原游戏进程身份已变化')
         prior = self._pipe
         try:
             reply = prior.request('select_transport_resume', timeout=self.request_timeout,
@@ -1729,6 +1738,31 @@ class NativeHookEventProbe:
                     raise
                 time.sleep(min(.01, remaining))
 
+    def _source_audit(self, assembled, source, image_sha256):
+        return dict(assembled.audit(), provider=PROVIDER, protocol=PROTOCOL,
+                submitted_sha256=sha256(source.encode('utf-8')).hexdigest(),
+                dll_sha256=image_sha256, frida_required=self.interceptor == "frida", interceptor=self.interceptor,
+                experimental=False, live_acceptance='not_verified_for_this_run')
+
+    def _load_core(self, staged):
+        process = self.collector.process
+        self._loader = self.loader_factory(process.pid)
+        if self._loader.created_filetime != process.process_instance[1]:
+            raise RuntimeError('游戏进程实例在加载前发生变化')
+        def validate_mutation():
+            if not process.process_alive() or not process.observer_boot_ready():
+                raise RuntimeError('游戏进程或 IL2CPP 初始化状态在加载前发生变化')
+        self._loader.before_mutation = validate_mutation
+        try:
+            self._loader.load(staged)
+        except TimeoutError:
+            deadline = time.monotonic() + 5
+            while not self._loader.poll(wait_ms=25):
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('Windows 加载仍未返回，保留加载器所有权等待清理')
+            if self._loader.load_error:
+                raise self._loader.load_error
+
     def start(self):
         if self.status != ObserverStatus.STOPPED or self._attempted:
             raise RuntimeError('native hook observer cannot be started twice')
@@ -1738,7 +1772,7 @@ class NativeHookEventProbe:
                 or type(diagnostics.version_actual) is not str
                 or diagnostics.version_actual not in access.KNOWN_BUILDS):
             self.status = ObserverStatus.INCOMPATIBLE
-            raise RuntimeError('ArkPie 实时采集需要已适配且指纹匹配的 Windows x64 PC 客户端')
+            raise RuntimeError('PC 实时采集需要已适配且指纹匹配的 Windows x64 PC 客户端')
         instance = getattr(process, 'process_instance', None)
         if (type(instance) in (tuple, list) and len(instance) == 2
                 and all(type(value) is int and value > 0 for value in instance)
@@ -1757,7 +1791,7 @@ class NativeHookEventProbe:
                                             object_pairs_hook=_unique_fields)
                 image_sha256 = sha256(image).hexdigest()
                 if not isinstance(build_manifest, dict) or build_manifest.get('sha256') != image_sha256:
-                    raise RuntimeError('ArkPie 实时 DLL 在准备期间改变，请重新构建后重试。')
+                    raise RuntimeError('PC 实时 DLL 在准备期间改变，请重新构建后重试。')
                 assembled, source = _native_source(self.root, self._autochess_enabled)
                 source = native_pc_event_source(source, diagnostics.version_actual)
                 nonce, token = secrets.token_hex(16), secrets.token_hex(32)
@@ -1769,32 +1803,23 @@ class NativeHookEventProbe:
                 staged.write_bytes(image)
                 pipe_name = rf'\\.\pipe\ArkDPS.NativeEvents.{process.pid}-{nonce}'
                 self._config = staged.with_suffix('.json')
+                config = dict(pipe=pipe_name, token=token, process_instance=list(process.process_instance), source=source)
+                if self.interceptor == 'frida':
+                    config['interceptor'] = self.interceptor
                 with self._config.open('x', encoding='utf-8') as stream:
-                    json.dump(dict(pipe=pipe_name, token=token, process_instance=list(process.process_instance),
-                                   source=source), stream, ensure_ascii=False, allow_nan=False)
-                self._loader = self.loader_factory(process.pid)
-                if self._loader.created_filetime != process.process_instance[1]:
-                    raise RuntimeError('游戏进程实例在加载前发生变化')
-                def validate_mutation():
-                    if not process.process_alive() or not process.observer_boot_ready():
-                        raise RuntimeError('游戏进程或 IL2CPP 初始化状态在加载前发生变化')
-                self._loader.before_mutation = validate_mutation
-                try:
-                    self._loader.load(staged)
-                except TimeoutError:
-                    deadline = time.monotonic() + 5
-                    while not self._loader.poll(wait_ms=25):
-                        if time.monotonic() >= deadline:
-                            raise RuntimeError('Windows 加载仍未返回，保留加载器所有权等待清理')
-                    if self._loader.load_error:
-                        raise self._loader.load_error
+                    json.dump(config, stream, ensure_ascii=False, allow_nan=False)
+                self.probe_modes['probe_source'] = self._source_audit(assembled, source, image_sha256)
+                self._load_core(staged)
             self._pipe = self.pipe_factory(pipe_name, process.pid)
             self.hook_disable_confirmed = False
             hello = self._initialize_transport(token)
             if (hello.get('provider') != PROVIDER or type(hello.get('protocol')) is not int
                     or hello['protocol'] != PROTOCOL or not isinstance(hello.get('ready'), dict)
                     or hello['ready'].get('ready') is not True or hello['ready'].get('arch') != 'x64'):
-                raise RuntimeError('ArkPie 实时组件握手或架构不匹配')
+                raise RuntimeError('PC 实时组件握手或架构不匹配')
+            if (hello['ready'].get('interceptor', 'arkpie') != self.interceptor
+                    or self.status != ObserverStatus.ATTACHING):
+                raise RuntimeError(self.error or 'PC 采集入口与请求不符')
             selection = hello.get('transport_resume_select_version')
             if type(selection) is int and selection == 1 and self.owns_live_process():
                 # The source may accept selection before its reply arrives.
@@ -1808,7 +1833,7 @@ class NativeHookEventProbe:
             queue_version = hello['ready'].get('event_queue_memory_version')
             if queue_version is not None:
                 if type(queue_version) is not int or queue_version != 1:
-                    raise RuntimeError('ArkPie 事件队列预算能力版本不匹配')
+                    raise RuntimeError('PC 事件队列预算能力版本不匹配')
                 self.effective_event_queue_memory_mib = event_queue_memory_mib(
                     hello['ready'].get('effective_event_queue_memory_mib'))
                 self._queue_memory_supported = True
@@ -1840,12 +1865,11 @@ class NativeHookEventProbe:
             self.probe_modes = ready_probe_modes(hello['ready'])
             if type(hello.get('capture_pause_version')) is int and hello['capture_pause_version'] == 1:
                 self.probe_modes['native_capture_pause_version'] = 1
-            self.probe_modes['probe_source'] = dict(assembled.audit(), provider=PROVIDER, protocol=PROTOCOL,
-                submitted_sha256=sha256(source.encode('utf-8')).hexdigest(),
-                dll_sha256=image_sha256, frida_required=False,
-                experimental=False, live_acceptance='not_verified_for_this_run')
+            self.probe_modes['probe_source'] = self._source_audit(assembled, source, image_sha256)
             self.binding.reset()
             self._started = True
+            if self.status != ObserverStatus.ATTACHING or not self._listener_live():
+                raise RuntimeError(self.error or 'PC 采集入口已断开')
             self.status = ObserverStatus.READY
             # Server has consumed the immutable startup configuration.
             try:
@@ -1982,10 +2006,10 @@ class NativeHookEventProbe:
             raise RuntimeError(self.error or 'native hook observer is not ready')
         if not self.collector.process.process_alive():
             raise RuntimeError('游戏进程已退出')
-        if self._transport_endpoint is not None and not self.owns_live_process():
-            raise RuntimeError('ArkPie 原游戏进程身份已变化')
+        if self._transport_endpoint is not None and (not self.owns_live_process() or not self._listener_live()):
+            raise RuntimeError('PC 原游戏进程或采集入口身份已变化')
         if self.queue_recovery_generation is not None and operation not in ('queue_reset', 'stop'):
-            raise ObserverReadRetry('ArkPie 原生事件队列等待恢复')
+            raise ObserverReadRetry('PC 原生事件队列等待恢复')
         report_timing = False
         if operation == 'mark':
             enabled = diagnostic_enabled(self._performance_enabled)
@@ -2005,14 +2029,14 @@ class NativeHookEventProbe:
         try:
             if self.can_restore_owned_transport():
                 if not self._restore_transport(self._pipe, deadline=deadline):
-                    raise ObserverReadRetry('ArkPie 正在恢复原生通信管道')
+                    raise ObserverReadRetry('PC 正在恢复原生通信管道')
                 pipe = self._pipe
                 intact_pipe = True
                 self._audit_transport_recovery(operation, 'recovered')
             if deadline is not None:
                 timeout = deadline - time.monotonic()
                 if timeout <= 0:
-                    raise ObserverReadRetry('ArkPie 原生请求已到截止时间')
+                    raise ObserverReadRetry('PC 原生请求已到截止时间')
             if operation == 'queue_reset':
                 self._queue_reset_attempted = arguments['generation']
             result = self._pipe.request(operation,
@@ -2020,14 +2044,14 @@ class NativeHookEventProbe:
         except NativeRequestRejected as exc:
             if exc.code == 'resume_rejected':
                 self._audit_transport_recovery(operation, 'rejected')
-                raise ObserverReadRetry('ArkPie 原生事件游标无法安全续接') from exc
+                raise ObserverReadRetry('PC 原生事件游标无法安全续接') from exc
             if exc.code == 'request_rejected' and operation == 'mark':
                 self._sample_request = self._terminal_sample_request = None
                 self.cancel_sampling_confirmation()
             if exc.code == 'request_rejected' and operation == 'ack':
                 # A complete ACK rejection is a cursor error, not a missing
                 # response. Let commit_probe_prefix mark that cursor unusable.
-                raise RuntimeError('ArkPie 拒绝当前事件确认位置') from exc
+                raise RuntimeError('PC 拒绝当前事件确认位置') from exc
             raise
         except BaseException as exc:
             if isinstance(exc, ObserverReadRetry) and timeout is not None and timeout <= 0:
@@ -2040,7 +2064,7 @@ class NativeHookEventProbe:
             if (not resource_or_lifecycle and self.can_restore_owned_transport()
                     and self._interrupted_transport(exc)):
                 self._audit_transport_recovery(operation, 'retry', exc)
-                raise ObserverReadRetry('ArkPie 正在恢复原生通信管道') from exc
+                raise ObserverReadRetry('PC 正在恢复原生通信管道') from exc
             self.status = ObserverStatus.FAILED
             if ((intact_pipe or self._transport_endpoint is not None)
                     and self._pipe is pipe and self._cursor_lifetime is lifetime):
@@ -2112,18 +2136,20 @@ class NativeHookEventProbe:
                     pass  # Failure reporting cannot replace the transport error.
             raise
         if self._transport_endpoint is not None:
+            if not self._listener_live():
+                raise ObserverReadRetry('PC 采集入口已断开')
             epoch = result.pop('queue_epoch', None)
             expected_epoch = self._native_queue_generation
             if operation == 'queue_reset' and native_queue_reset_receipt(result.get('native_queue_reset')):
                 expected_epoch += 1
             if type(epoch) is not int or epoch != expected_epoch:
-                raise StreamGap('ArkPie 回复不属于当前事件队列世代')
+                raise StreamGap('PC 回复不属于当前事件队列世代')
         if (isinstance(result, dict) and result.get('retry') is True
                 and result.get('mark_retry_reason') == 'native_queue_recovery_required'
                 and operation != 'stop'):
             generation = result.get('native_queue_generation')
             if type(generation) is not int or generation != self._native_queue_generation:
-                raise RuntimeError('ArkPie 队列恢复请求缺少当前队列身份')
+                raise RuntimeError('PC 队列恢复请求缺少当前队列身份')
             self.queue_recovery_generation = generation
             self._audit_source_diagnostics(result.get('native_async_capture'),
                 runtime_failure=result.get('runtime_failure'),
@@ -2136,7 +2162,7 @@ class NativeHookEventProbe:
                             generation=generation, runtime_failure=failure))
                     except Exception:
                         pass
-            raise ObserverReadRetry('ArkPie 原生事件队列等待恢复')
+            raise ObserverReadRetry('PC 原生事件队列等待恢复')
         if operation == 'mark' and isinstance(result, dict):
             self._audit_source_diagnostics(result.get('native_async_capture'))
             try:
@@ -2172,13 +2198,13 @@ class NativeHookEventProbe:
         try:
             result = self._raw_request('queue_reset', generation=generation)
             if result.get('retry') is True:
-                raise ObserverReadRetry('ArkPie 正在等待原生队列排空')
+                raise ObserverReadRetry('PC 正在等待原生队列排空')
             reset = result.get('native_queue_reset')
             if (not native_queue_reset_receipt(reset) or reset['generation'] != generation + 1
                     or reset['sequence'] < max(self._committed_sequence, self._native_queue_floor)
                     or (self._queue_reset_resume_floor is not None
                         and reset['sequence'] != self._queue_reset_resume_floor)):
-                raise StreamGap('ArkPie 队列恢复回执与当前游标不一致')
+                raise StreamGap('PC 队列恢复回执与当前游标不一致')
             self._native_queue_generation = reset['generation']
             self._native_queue_floor = reset['sequence']
             self.queue_recovery_generation = None
@@ -2212,7 +2238,7 @@ class NativeHookEventProbe:
             try:
                 page_token = self._validated_publication_token(page)
             except RuntimeError as exc:
-                raise StreamGap('ArkPie 事件分页缺少发布凭证') from exc
+                raise StreamGap('PC 事件分页缺少发布凭证') from exc
             if (page_token != publication_token
                     or type(page.get('after')) is not int or page['after'] != start
                     or type(page.get('through')) is not int or page['through'] != end
@@ -2221,12 +2247,12 @@ class NativeHookEventProbe:
                            or event['sequence'] != seq
                            for seq, event in enumerate(events, start + 1))
                     or type(page.get('hp_context')) is not list):
-                raise StreamGap('ArkPie 事件分页改变了发布身份或事件范围')
+                raise StreamGap('PC 事件分页改变了发布身份或事件范围')
 
         def read(kind, after, through):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise ObserverReadRetry('ArkPie 事件分页读取等待下一次采样')
+                raise ObserverReadRetry('PC 事件分页读取等待下一次采样')
             try:
                 check_cursor_lifetime(self, lifetime)
                 page = self._raw_request(kind, timeout=remaining, **dict(arguments, after=after, through=through))
@@ -2236,7 +2262,7 @@ class NativeHookEventProbe:
                 if exc.code != 'response_too_large':
                     raise
                 if publication_token is None or through - after <= 1:
-                    raise StreamGap('ArkPie 单条事件或发布元数据超过回复上限') from exc
+                    raise StreamGap('PC 单条事件或发布元数据超过回复上限') from exc
             middle = after + (through - after) // 2
             if arguments.get('bounded_read_version') == 1:
                 # v8 already permits a shorter page. Return it to its owner
@@ -2252,23 +2278,25 @@ class NativeHookEventProbe:
                 return right
             verify_page(right, middle, through)
             if not NativePcBinding._same(left['native_publication'], right['native_publication']):
-                raise StreamGap('ArkPie 事件分页改变了发布凭证')
+                raise StreamGap('PC 事件分页改变了发布凭证')
             # A terminal read may end in a separate terminal-only envelope.
             # Both halves of an ordinary read must describe one identical origin.
             if kind == 'read' and not NativePcBinding._same(left.get('initial_boundary'), right.get('initial_boundary')):
-                raise StreamGap('ArkPie 事件分页改变了开场边界')
+                raise StreamGap('PC 事件分页改变了开场边界')
             for field in ('native_frame', 'native_fixed_time', 'native_generation',
                           'native_process_pid', 'native_identity', 'native_stage_id',
                           'native_autochess_context', 'damage_settlement_scope'):
                 if not NativePcBinding._same(left.get(field), right.get(field)):
-                    raise StreamGap('ArkPie 事件分页改变了战局归属')
+                    raise StreamGap('PC 事件分页改变了战局归属')
             return dict(right, after=after, events=left['events'] + right['events'],
                         hp_context=left['hp_context'] + right['hp_context'])
 
         return read(operation, arguments['after'], arguments['through'])
 
     @timed('native_request_and_binding')
-    def _request(self, operation, *, timeout=None, bind_read=True, **arguments):
+    def _request(self, operation, *, timeout=None, bind_read=True, _timing_failure=None, **arguments):
+        if _timing_failure is not None:
+            _timing_failure['stage'] = 'transport'
         requested_publication = None
         if operation == 'read' and self._publication_token is not None:
             requested_publication = arguments.get('publication_token', self._publication_token)
@@ -2276,6 +2304,10 @@ class NativeHookEventProbe:
         request = self._read_wire_range if operation == 'read' else self._raw_request
 
         def bind(raw):
+            if _timing_failure is not None:
+                from event_probe import native_pc_producer_retry_diagnostic
+                _timing_failure['stage'] = 'host_binding'
+                _timing_failure.update(native_pc_producer_retry_diagnostic(operation, raw) or {})
             async_protocol = 'native_async_capture' in raw
             raw.pop('native_async_capture', None)
             scheduler_wait = False
@@ -2325,7 +2357,7 @@ class NativeHookEventProbe:
             result.pop('native_async_capture', None)
             return result
 
-        if self._timing_sink is None or (self._timing_enabled is not None
+        if self._wraps_request_timing or self._timing_sink is None or (self._timing_enabled is not None
                 and not diagnostic_enabled(self._timing_enabled)):
             return bind(request(operation, timeout=timeout, **arguments))
         started = time.perf_counter()
@@ -2640,7 +2672,7 @@ class NativeHookEventProbe:
             if self.can_restore_owned_transport():
                 self._transport_retry_at = 0.0
                 if not self._restore_transport(self._pipe):
-                    raise ObserverReadRetry('ArkPie 关闭前无法连回原生服务')
+                    raise ObserverReadRetry('PC 关闭前无法连回原生服务')
             reply = self._pipe.request('stop', timeout=2)
             self._require_quiet_stop(reply)
             return reply
@@ -2689,6 +2721,11 @@ class NativeHookEventProbe:
                 if self._confirmed_owned_process_exit():
                     self.hook_disable_confirmed = True
                     stop_error = None
+        if stop_error is not None and self._listener_gone():
+            # No Frida listener remains to stop. This is a lost source,
+            # never a quiet receipt or permission to retry its cursor.
+            self.error = self.error or str(stop_error)
+            stop_error = None
         if stop_error is not None and cleanup_endpoint is not None:
             self.cleanup_errors['hooks'] = str(stop_error)
             raise stop_error
