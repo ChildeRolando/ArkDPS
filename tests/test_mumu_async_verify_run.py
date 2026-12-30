@@ -109,3 +109,105 @@ def test_cross_check_never_skips_arithmetic_operand_or_hp_frame(pair, monkeypatc
             pair[1][key]['records'][0][7] += 1
     with pytest.raises(ValueError, match='cross-version'):
         verify_run.verify_run(*pair)
+
+
+@pytest.fixture(scope='module')
+def host_replays(hp_scene):
+    # Host-generated expectations exercise the verifier without claiming a device run.
+    result = {}
+    for producer in (202, 204, 402, 404):
+        rows = deepcopy(hp_scene['records'])
+        for row in rows:
+            row[6] = producer
+        result[producer] = verify_run.owned_ledger._replay(rows)
+    return result
+
+
+@pytest.fixture
+def v4(pair, host_replays):
+    for doc in pair:
+        doc['build']['owned_bundle.js'] = 'a' * 64
+        doc['missing_checkpoint'].update(vm_thread=0, vm_ns=0, device_c8=None)
+        for key in ('ledger', 'ledger_recovered'):
+            data = doc[key]
+            data.update(vm_thread=data['consumer'], vm_ns=12345,
+                        device_c8=deepcopy(host_replays[data['producer']]))
+    return pair
+
+
+def test_bundle_requires_complete_device_receipts_by_default(v4):
+    result = verify_run.verify_run(*v4)
+    assert result['c8'] == 'device_quickjs_and_offline_replay'
+    assert result['build']['owned_bundle.js'] == 'a' * 64
+    for run in result['runs']:
+        for name in ('ledger', 'ledger_recovered'):
+            assert run['hp'][name]['device_ack'] == 3 and run['hp'][name]['vm_ns'] == 12345
+        assert 'device_ack' not in run['hp']['missing_checkpoint']
+
+
+def test_require_device_c8_cli_prevents_downgrade(v4, tmp_path):
+    source = tmp_path / 'receipt.json'
+    cmd = [sys.executable, verify_run.__file__, '--require-device-c8', source]
+    source.write_text(json.dumps(v4[0]), encoding='utf-8')
+    result = subprocess.run(cmd, cwd=tmp_path, capture_output=True, check=True, timeout=30)
+    assert json.loads(result.stdout)['c8'] == 'device_quickjs_and_offline_replay'
+    legacy = deepcopy(v4[0])
+    del legacy['build']['owned_bundle.js']
+    for key in ('ledger', 'ledger_recovered', 'missing_checkpoint'):
+        for field in ('device_c8', 'vm_thread', 'vm_ns'):
+            del legacy[key][field]
+    source.write_text(json.dumps(legacy), encoding='utf-8')
+    failed = subprocess.run(cmd, cwd=tmp_path, capture_output=True, timeout=30)
+    assert failed.returncode and not failed.stdout and b'owned_bundle.js' in failed.stderr
+
+
+@pytest.mark.parametrize('field,value', [('device_c8', None), ('vm_thread', 0), ('vm_ns', 0)])
+def test_no_device_fields_without_bundle(pair, field, value):
+    pair[0]['missing_checkpoint'][field] = value
+    with pytest.raises(ValueError, match='owned_bundle.js'):
+        verify_run.verify_run(pair[0])
+
+
+@pytest.mark.parametrize('name', ['ledger', 'missing_checkpoint', 'ledger_recovered'])
+@pytest.mark.parametrize('field', ['device_c8', 'vm_thread', 'vm_ns'])
+def test_bundle_does_not_permit_omitting_any_worker_field(v4, name, field):
+    del v4[0][name][field]
+    with pytest.raises(ValueError):
+        verify_run.verify_run(v4[0])
+
+
+@pytest.mark.parametrize('path,value', [
+    (('build', 'owned_bundle.js'), 'c' * 64), (('build', 'owned_bundle.js'), None),
+    (('ledger', 'vm_thread'), 402), (('ledger', 'vm_ns'), True), (('ledger', 'device_c8'), None),
+    (('ledger_recovered', 'vm_ns'), 0), (('ledger_recovered', 'device_c8', 'ack'), 3.0),
+    (('ledger', 'device_c8', 'late_live_reads'), False), (('ledger', 'device_c8', 'terminal_sequence'), 2),
+    (('missing_checkpoint', 'vm_thread'), 401), (('missing_checkpoint', 'vm_ns'), False),
+    (('missing_checkpoint', 'device_c8'), {}),
+])
+def test_reject_invalid_device_metadata_before_replay(v4, path, value, monkeypatch):
+    monkeypatch.setattr(verify_run, 'score', lambda _: pytest.fail('unexpected arithmetic replay'))
+    owner = v4[1]
+    for key in path[:-1]:
+        owner = owner[key]
+    owner[path[-1]] = value
+    with pytest.raises(ValueError):
+        verify_run.verify_run(*v4)
+
+
+@pytest.mark.parametrize('change', ['integer', 'boolean', 'float', 'extra', 'missing', 'order'])
+def test_match_complete_typed_terminal_events(v4, change):
+    events = v4[0]['ledger_recovered']['device_c8']['events']
+    if change == 'integer':
+        events[0]['sequence'] = True
+    elif change == 'boolean':
+        events[2]['proof']['atomic_hp_commit']['targets'][0]['verified'] = 1
+    elif change == 'float':
+        events[0]['frame'] = 30.0
+    elif change == 'extra':
+        events[1]['unexpected'] = 0
+    elif change == 'missing':
+        del events[0]['kind']
+    else:
+        events.reverse()
+    with pytest.raises(ValueError, match='ledger_recovered device C8 differs'):
+        verify_run._settlements(v4[0])

@@ -14,6 +14,8 @@ else:
 
 
 ARTIFACTS = ('ark-owned-armprobe.apk', 'libark_owned_probe.so', 'probe.js')
+BUNDLE = 'owned_bundle.js'
+DEVICE_FIELDS = {'device_c8', 'vm_ns', 'vm_thread'}
 SDK = {'12.0': ('31', '32'), '15.0': ('35',)}
 SUCCESSES = ('ledger', 'ledger_recovered')
 
@@ -25,7 +27,24 @@ def _unique_fields(pairs):
     return data
 
 
-def _admit(receipt):
+def _has_device_fields(value):
+    if type(value) is dict:
+        return not DEVICE_FIELDS.isdisjoint(value) or any(map(_has_device_fields, value.values()))
+    return type(value) is list and any(map(_has_device_fields, value))
+
+
+def _same_json(actual, expected):
+    # Python container equality treats True, 1 and 1.0 as interchangeable.
+    if type(actual) is not type(expected):
+        return False
+    if type(expected) is dict:
+        return actual.keys() == expected.keys() and all(_same_json(actual[k], v) for k, v in expected.items())
+    if type(expected) is list:
+        return len(actual) == len(expected) and all(_same_json(a, b) for a, b in zip(actual, expected))
+    return actual == expected
+
+
+def _admit(receipt, require_device_c8):
     _expect(receipt, released=True, error=None, cleanup_errors=[], messages=[], stderr='',
             temporary_service_file=False, hp_restored=True, hp_listeners=2)
     _expect(receipt.get('identity'), pid=_integer(receipt, 'pid', 2))
@@ -36,10 +55,13 @@ def _admit(receipt):
         raise ValueError('unsupported or inconsistent guest SDK')
     build = receipt.get('build')
     _expect(build)
-    for artifact in ARTIFACTS:
+    if BUNDLE not in build and (require_device_c8 or _has_device_fields(receipt)):
+        raise ValueError('device C8 requires the owned_bundle.js build SHA-256')
+    artifacts = ARTIFACTS + (BUNDLE,) if BUNDLE in build else ARTIFACTS
+    for artifact in artifacts:
         if type(build.get(artifact)) is not str or not re.fullmatch('[0-9a-f]{64}', build[artifact]):
             raise ValueError(f'missing or invalid build SHA-256 for {artifact}')
-    return {key: build[key] for key in ARTIFACTS}
+    return {key: build[key] for key in artifacts}
 
 
 def _hp_edges(receipt, name):
@@ -50,6 +72,13 @@ def _hp_edges(receipt, name):
         raise ValueError('HP producer and consumer must be separate worker threads')
     for field in ('cpu_ns', 'wall_ns'):
         _integer(data, field, high=2**53 - 1)
+    if BUNDLE in receipt['build']:
+        if name == 'missing_checkpoint':
+            _expect(data, device_c8=None, vm_thread=0, vm_ns=0)
+        else:
+            _expect(data, vm_thread=data['consumer'])
+            _integer(data, 'vm_ns', high=2**53 - 1)
+            _expect(data.get('device_c8'), ack=3, terminal_sequence=3, late_live_reads=0)
     if name == 'missing_checkpoint':
         # The failed child entry stops publication. Its three queued edges
         # are never available to a ledger, even if the scene completed.
@@ -74,17 +103,24 @@ def _settlements(receipt):
         _expect(entry, scope='owned_hp_offline_c8', total_hp_debit=27, final_hp=73,
                 terminal_sequence=3, late_live_reads=0,
                 hits=[dict(source_uid=10, sequence=2, hp=20), dict(source_uid=11, sequence=1, hp=7)])
+        if BUNDLE in receipt['build']:
+            data = receipt[name]
+            # validate() proves the input and debit, but returns only a summary.
+            # Independently match every field of the device's terminal results.
+            if not _same_json(data['device_c8'], owned_ledger._replay(data['records'])):
+                raise ValueError(f'{name} device C8 differs from offline replay')
+            entry.update(device_ack=data['device_c8']['ack'], vm_ns=data['vm_ns'])
         entries[name] = entry
     entries['missing_checkpoint'] = {k: receipt['missing_checkpoint'][k] for k in
                                      ('error', 'attempted', 'drained', 'published')}
     return entries
 
 
-def verify_run(*receipts):
+def verify_run(*receipts, require_device_c8=False):
     """Validate all release receipts before running any publication or C8 replay."""
     if len(receipts) not in (1, 2):
         raise ValueError('expected one receipt or an Android 12/15 pair')
-    builds = [_admit(r) for r in receipts]
+    builds = [_admit(r, require_device_c8) for r in receipts]
     if len(receipts) == 2:
         if {r['android'] for r in receipts} != set(SDK):
             raise ValueError('expected one Android 12 and one Android 15 run')
@@ -101,7 +137,7 @@ def verify_run(*receipts):
     result = dict(scope='owned_arm64_fixture', build=builds[0], product_performance_measured=False,
                   timing=dict(scope='arithmetic_only', js='JS callbacks forwarding to the same native writer',
                               native='native callbacks', plain='equivalent arithmetic without callbacks'),
-                  c8='offline_replay_only')
+                  c8='device_quickjs_and_offline_replay' if BUNDLE in builds[0] else 'offline_replay_only')
     if len(receipts) == 2:
         arithmetic = [{(c['name'], c['backend']): c['result']['records'] for c in r['cases']}
                       for r in receipts]
@@ -117,12 +153,13 @@ def verify_run(*receipts):
 
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument('--require-device-c8', action='store_true', help='Reject offline-only receipts')
     cli.add_argument('receipt', type=Path)
     cli.add_argument('other', type=Path, nargs='?')
     args = cli.parse_args()
     try:
         docs = [json.loads(p.read_text(encoding='utf-8-sig'), object_pairs_hook=_unique_fields)
                 for p in (args.receipt, args.other) if p]
-        print(json.dumps(verify_run(*docs), indent=2))
+        print(json.dumps(verify_run(*docs, require_device_c8=args.require_device_c8), indent=2))
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         cli.error(str(error))
