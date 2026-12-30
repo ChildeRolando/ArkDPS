@@ -12,7 +12,7 @@ class OwnedPlan final {
     using Phase = arkdps::capture::Phase;
     using Error = arkdps::capture::Error;
 
-    Plan quad_, pair_;
+    Plan quad_, pair_, apply_, setter_, parent_;
     arkdps::capture::Snapshot snapshot_;
     bool valid_;
 
@@ -37,7 +37,7 @@ class OwnedPlan final {
     static void field(Plan& plan, Phase phase, unsigned index, unsigned words) noexcept {
         auto& f = plan.fields[plan.field_count++];
         f.id = plan.field_count;
-        f.role = index;
+        f.role = index + 1;
         f.phase = phase;
         f.root = phase == Phase::entry ? arkdps::capture::Root::arg : arkdps::capture::Root::entry_ref;
         f.root_index = index;
@@ -54,8 +54,19 @@ public:
         pair_.arg_mask = 1u << 1;
         field(pair_, Phase::entry, 1, 2);
         field(pair_, Phase::leave, 1, 2);
-        valid_ = arkdps::capture::validate_plan(quad_) == Error::ok
-              && arkdps::capture::validate_plan(pair_) == Error::ok;
+        // The two synthetic HP functions have separate signatures. A child
+        // entry also snapshots the suspended writer's delta at that instant.
+        apply_.arg_count = setter_.arg_count = 1;
+        apply_.arg_mask = setter_.arg_mask = 1;
+        for (auto phase : {Phase::entry, Phase::leave}) {
+            field(apply_, phase, 0, 5);
+            field(setter_, phase, 0, 2);
+        }
+        field(parent_, Phase::checkpoint, 0, 1);
+        parent_.fields[0].root = arkdps::capture::Root::parent_ref;
+        valid_ = true;
+        for (const auto* plan : {&quad_, &pair_, &apply_, &setter_, &parent_})
+            valid_ &= arkdps::capture::validate_plan(*plan) == Error::ok;
     }
     OwnedPlan(const OwnedPlan&) = delete;
     OwnedPlan& operator=(const OwnedPlan&) = delete;
@@ -68,11 +79,30 @@ public:
         if (!valid_ || !id || phase > 1 || (!quad && kind != 4 && kind != 5)
             || (kind == 5 ? !parent || parent >= id : parent != 0)
             || !address || !out) return false;
+        return collect(quad ? quad_ : pair_, quad ? 0 : phase, kind, id, parent, address, out, reject);
+    }
+
+    enum class Hp { modifier, target, setter, parent_delta };
+    bool hp(Hp field, unsigned phase, Word id, Word parent,
+            const volatile Word* address, Word* out, bool reject) noexcept {
+        if (!valid_ || !id || phase > 1 || parent >= id || !address || !out) return false;
+        switch (field) {
+        case Hp::modifier: return collect(apply_, phase, 6, id, parent, address, out, reject);
+        case Hp::target: return collect(pair_, phase, 6, id, parent, address, out, reject);
+        case Hp::setter: return parent && collect(setter_, phase, 7, id, parent, address, out, reject);
+        case Hp::parent_delta:
+            return parent && phase == 0 && collect(parent_, 0, 6, id, parent, address, out, reject);
+        }
+        return false;
+    }
+
+private:
+    bool collect(const Plan& plan, unsigned index, unsigned kind, Word id, Word parent,
+                 const volatile Word* address, Word* out, bool reject) noexcept {
         const auto src = reinterpret_cast<std::uintptr_t>(address);
         const auto dst = reinterpret_cast<std::uintptr_t>(out);
-        const Plan& plan = quad ? quad_ : pair_;
-        const auto& f = plan.fields[quad ? 0 : phase];
-        Range range{address, (quad ? 4u : 2u) * sizeof(Word), reject};
+        const auto& f = plan.fields[index];
+        Range range{address, f.bytes, reject};
         const auto limit = std::numeric_limits<std::uintptr_t>::max() - range.bytes;
         if (src % alignof(Word) || dst % alignof(Word) || src > limit || dst > limit
             || (src < dst ? dst - src : src - dst) < range.bytes) return false;
@@ -81,7 +111,10 @@ public:
         context.invocation_id = id;
         context.parent_invocation_id = parent;
         context.checkpoint = kind;
-        if (phase == 0) {
+        if (f.phase == Phase::checkpoint) {
+            context.parent_refs[f.root_index] = src;
+            context.parent_valid = 1u << f.root_index;
+        } else if (f.phase == Phase::entry) {
             context.args[f.root_index] = src;
             context.args_valid = 1u << f.root_index;
         } else {
