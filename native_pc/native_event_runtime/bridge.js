@@ -1006,9 +1006,9 @@ function __arkdpsOwnedBuffIdentity(buff,modifier){
  try{bytes=replay.native.__nativeOwnedBuffIdentity(__arkdpsNativeAddress(buff.value),__arkdpsNativeAddress(modifier.value));}
  catch(error){__arkdpsNativeProviderFailure(error);}
  if(bytes===null)return null;
- if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<114||bytes.byteLength>512)__arkdpsReplayGap('invalid Buff identity bytes');
+ if(!(bytes instanceof ArrayBuffer)||bytes.byteLength!==89)__arkdpsReplayGap('invalid Buff identity bytes');
  const view=new DataView(bytes);
- if(view.getUint32(0,true)!==1||112+2*view.getUint32(4,true)!==bytes.byteLength)__arkdpsReplayGap('invalid Buff identity layout');
+ if(view.getUint32(0,true)!==2)__arkdpsReplayGap('invalid Buff identity layout');
  return view;
 }
 function __arkdpsOwnedScalar(address,kind){

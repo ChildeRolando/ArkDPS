@@ -56,6 +56,7 @@ function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owne
     const incoming = Number(modifier.add(0x30).readS64().toString()) / 4294967296;
     const buff = f.alloc(), bb = f.alloc(), array = f.alloc();
     f.write(buff, f.buffClass); f.write(buff.add(0x18), source);
+    f.write(buff.add(0x20), source.add(0x18).readU32());
     f.write(buff.add(0x208), f.text('fixture_component_shield'));
     f.write(buff.add(0x218), ++shieldSerial); f.write(buff.add(0xb8), bb);
     f.write(buff.add(0x27c), 1); f.write(bb.add(0x18), 1); f.write(bb.add(0x10), array);

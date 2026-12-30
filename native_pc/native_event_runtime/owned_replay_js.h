@@ -425,36 +425,21 @@ inline JSValue buff_identity(JSContext* c,JSValueConst,int count,JSValueConst* a
         return owner.js_exception?JS_EXCEPTION:JS_NULL;
     const auto body=owner.role_index.find(*owner.roles,"body");
     if(!body)return JS_NULL;
-    // Little-endian v1. Keep wide values exact, including the fixed-point
-    // amount. The JS reducer still validates every gameplay property.
-    constexpr unsigned header=112;
-    std::array<std::uint8_t,header+400> packet{};
-    packet[0]=1;
-    const auto read=[&](std::uintptr_t base,unsigned offset,void* out,unsigned bytes) {
+    // v2 carries only the direct identity held by the two arguments.
+    // Each reference is its pointer plus the UID stored alongside it.
+    std::array<std::uint8_t,89> packet{};
+    packet[0]=2;
+    const auto field=[&](unsigned at,std::uintptr_t base,unsigned offset,unsigned bytes) {
         if(!base||base>UINTPTR_MAX-offset)return false;
         const auto row=owner.view.read(body,owner.hp_checkpoint,std::nullopt,base+offset,bytes);
         if(row.error!=capture::Error::ok||!row.data)return false;
-        std::memcpy(out,row.data,bytes);return true;
+        std::memcpy(packet.data()+at,row.data,bytes);return true;
     };
-    const auto field=[&](unsigned at,std::uintptr_t base,unsigned offset,unsigned bytes) {
-        return read(base,offset,packet.data()+at,bytes);
-    };
-    std::uintptr_t source=0,target=0,actor=0,key=0;
-    std::int32_t units=0;
-    if(!read(m,0,&source,8)||!read(m,0x10,&target,8)||!source||!target||
-       !read(b,0x18,&actor,8)||!read(b,0x208,&key,8)||!read(key,0x10,&units,4)||
-       units<1||units>200||!field(header,key,0x14,2*units))return JS_NULL;
-    std::memcpy(packet.data()+4,&units,4);
-    std::memcpy(packet.data()+16,&actor,8);
-    std::memcpy(packet.data()+40,&source,8);
-    std::memcpy(packet.data()+56,&target,8);
-    if(!field(8,b,0,8)||!field(24,b,0xb8,8)||
-       (actor&&(!field(32,actor,0,8)||!field(84,actor,0x18,4)))||
-       !field(48,source,0,8)||!field(64,target,0,8)||!field(72,m,0x30,8)||
-       !field(80,b,0x218,4)||!field(88,source,0x18,4)||!field(92,target,0x18,4)||
-       !field(96,m,0x60,4)||!field(100,m,0x68,4)||!field(104,m,0x70,4)||
-       !field(108,b,0x27c,1))return JS_NULL;
-    return allocated(c,JS_NewArrayBufferCopy(c,packet.data(),header+2*units),ConversionOperation::bytes_copy);
+    if(!field(4,b,0x218,4)||!field(8,b,0,8)||!field(16,b,0x18,12)||
+       !field(28,b,0xb8,8)||!field(36,b,0x208,8)||!field(44,b,0x27c,1)||
+       !field(45,m,0,12)||!field(57,m,0x10,12)||!field(69,m,0x30,8)||
+       !field(77,m,0x60,4)||!field(81,m,0x68,4)||!field(85,m,0x70,4))return JS_NULL;
+    return allocated(c,JS_NewArrayBufferCopy(c,packet.data(),packet.size()),ConversionOperation::bytes_copy);
 }
 // QuickJS's pinned UTF8 decoder accepts surrogate code points and preserves
 // them as individual 16-bit units. Encode each UTF16 unit as CESU8, never

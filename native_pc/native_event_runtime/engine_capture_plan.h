@@ -546,8 +546,8 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
         // Only this closed set of optional identity reads may be omitted.
         // A total-shield, diagnostic, publication or extended plan must not
         // accidentally inherit the narrower consumer contract.
-        if(source.at("buff_identity_demand")!=1 || !buff_writeback || !consumer_edges
-                || required_mask!=66 || result.plan->field_count!=42 || result.hp_profile)
+        if(source.at("buff_identity_demand")!=2 || !buff_writeback || !consumer_edges
+                || required_mask!=66 || result.plan->field_count!=35 || result.hp_profile)
             throw std::runtime_error("unsupported Buff identity demand");
         struct Witness { const char* name; unsigned arg; int via; unsigned offset,bytes; };
         constexpr Witness witnesses[]={
@@ -558,7 +558,10 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
             {"shield.modifier",1,-1,0x60,4},{"shield.modifier",1,-1,0x68,4},{"shield.modifier",1,-1,0x70,4},
             {"shield.source",1,0,0,8},{"shield.source",1,0,0x18,4},
             {"shield.target",1,0x10,0,8},{"shield.target",1,0x10,0x18,4}};
-        unsigned seen[2]{};
+        // On entry, actor references include their own uint32 UID and the
+        // key is an identity pointer. The dereferences are consumer-owned.
+        unsigned seen[2]{}, direct=0;
+        for(unsigned j=0;j<std::size(witnesses);++j)if(witnesses[j].via<0)direct|=1u<<j;
         for(unsigned i=0;i<result.plan->field_count;++i){
             const auto& field=result.plan->fields[i];
             const auto& value=source.at("fields")[i];
@@ -570,15 +573,17 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
                 throw std::runtime_error("unsafe conditional Buff field");
             for(unsigned j=0;j<std::size(witnesses);++j){
                 const auto& w=witnesses[j];
+                const auto width=entry&&((w.arg==0&&w.offset==0x18)||(w.arg==1&&(w.offset==0||w.offset==0x10)))
+                    ?12u:w.bytes;
                 if(value.at("name")==w.name && field.root_index==w.arg && field.offset==w.offset &&
                     field.depth==(w.via<0?0:1) && (w.via<0||field.pointer_offsets[0]==static_cast<unsigned>(w.via)) &&
-                    (w.bytes ? field.kind==Kind::bytes&&field.bytes==w.bytes :
+                    (w.bytes ? field.kind==Kind::bytes&&field.bytes==width :
                                field.kind==Kind::utf16&&field.max_units==200&&field.expected_class))
                     seen[entry?0:1]|=1u<<j;
             }
         }
         constexpr unsigned all=(1u<<std::size(witnesses))-1;
-        if(seen[0]!=all || seen[1]!=all)throw std::runtime_error("incomplete Buff identity demand");
+        if(seen[0]!=direct || seen[1]!=all)throw std::runtime_error("incomplete Buff identity demand");
         result.buff_identity_demand=true;
     }
     const bool shield_resources=source.value("shield_resource_modes",false);

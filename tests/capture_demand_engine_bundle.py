@@ -17,9 +17,11 @@ def _atomic_pressure_world(text, *, source_reference=False, hit_evidence=False):
          'globals:{arkdpsAtomicHpMain:true,arkdpsAtomicLedgerWire:true,'
          'arkdpsAtomicNominalResult:true,arkdpsNativePcEventLayout:pcLayout}'),
         ('found:setupFound,clock,skillF,mitigationMethods,skillCastStateMethods',
-         'found:setupFound,clock,skillF,mitigationMethods,skillCastStateMethods,'
-         'atomic_shield_copy:atomicHpMain&&atomicShieldCopyMethod!==null,'
-         'atomic_nominal_result:atomicNominalResult'),
+         'found:setupFound,clock,skillF,mitigationMethods,skillCastStateMethods,' +
+         ('atomic_shield_copy:atomicShieldCopyMethod!==null,atomic_nominal_result:true'
+          if hit_evidence else
+          'atomic_shield_copy:atomicHpMain&&atomicShieldCopyMethod!==null,'
+          'atomic_nominal_result:atomicNominalResult')),
     )
     if source_reference:
         # The nativeSourceCallbacks fixture delays metadata preparation until
@@ -112,6 +114,7 @@ const demandAttack=f.alloc();f.write(demandAttack.add(meta.attack_type_offset),1
 const demandBuff=f.alloc(),demandBB=f.alloc(),demandArray=f.alloc(),demandKey=f.managedString('shining_s_2'),demandDynamic=f.managedString('dynamic');
 for(const s of [demandKey,demandDynamic])f.write(s,f.ptr(meta.string_class));
 f.write(demandBuff,f.buffClass);f.write(demandBuff.add(0x18),demandSource);f.write(demandBuff.add(0x208),demandKey);f.write(demandBuff.add(0x27c),1);f.write(demandBB.add(0x18),1);f.write(demandBB.add(0x10),demandArray);f.write(demandArray.add(0x20),demandDynamic);f.write(demandArray.add(0x28),15);
+f.write(demandBuff.add(0x20),301);f.write(demandMod.add(0x18),302);
 const demandShieldMod=f.modifier(f.ptr(0),demandTarget,40,0,1);f.write(demandShieldMod.add(0x80),0n);f.write(demandShieldMod.add(0x88),0n);
 const methods=f.context.syntheticMitigationPlan;
 const hookIds=[0,1,3,5,6,7,8,9,10,11,12,13];
@@ -263,7 +266,7 @@ if(OPTIONS_OBJECT.atomic_pressure){
     if(i<OPTIONS_OBJECT.scatter){
      const {source,target,uid}=actors[i%actors.length];
      mod=f.modifier(source,target,40,-40,1);
-     f.write(mod.add(8),uid);f.write(mod.add(0x80),80n<<32n);f.write(mod.add(0x88),40n<<32n);
+     f.write(mod.add(0x18),uid+1);f.write(mod.add(8),uid);f.write(mod.add(0x80),80n<<32n);f.write(mod.add(0x88),40n<<32n);
      attack=f.alloc();f.write(attack.add(meta.attack_type_offset),1);
      buff=f.alloc();key=f.managedString('shining_s_2');blackboard=f.alloc();
     }else{
@@ -275,6 +278,7 @@ if(OPTIONS_OBJECT.atomic_pressure){
     f.write(key,f.ptr(meta.string_class));
     f.write(buff,f.buffClass);f.write(buff.add(0x18),actors[i%actors.length].source);
     f.write(buff.add(0xb8),blackboard);f.write(buff.add(0x208),key);
+    f.write(buff.add(0x20),actors[i%actors.length].uid);
     f.write(buff.add(0x218),345+i);f.write(buff.add(0x27c),1);
     return {mod,attack,buff};
    });
@@ -442,11 +446,17 @@ if(hpPadding)assertion.equal(report.planned_hp_edges,2*hpPadding*OPTIONS_OBJECT.
             raise ValueError('missing native recipe handoff')
         tail = tail.replace(marker, marker + '\nroutes.length=0;demandRanges.length=0;blocks.clear();')
     tail = tail.replace('BUFF_LEAF_SWITCH', DISABLE_BUFF_LEAF if disable_buff_leaf else '')
+    if options.get('hit_evidence') and 'buff_identity_demand:2' in text:
+        marker="buff_identity_demand,1,'Buff identity on demand'"
+        assert tail.count(marker)==1
+        tail=tail.replace(marker,"buff_identity_demand,2,'Buff identity on demand'")
     if options.get('source_reference'):
         marker = 'const demandAttack=f.alloc();'
         assert tail.count(marker) == 1
-        tail = tail.replace(marker, """
-assertion(meta.source_reference && f.vm.runInContext('atomicHpCore&&atomicSourceReferenceEnabled()',f.context),'production v8 source mode');
+        ready = ('globalThis.arkdpsNativeAsyncCapture===true&&!!atomicSourceReferenceClasses'
+                 if options.get('hit_evidence') else 'atomicHpCore&&atomicSourceReferenceEnabled()')
+        tail = tail.replace(marker, f"""
+assertion(meta.source_reference && f.vm.runInContext('{ready}',f.context),'production v8 source mode');
 f.write(demandMod.add(8),301);f.write(demandSource.add(0x10),f.alloc());
 """ + marker)
         marker = 'const buffLeafAvailable='

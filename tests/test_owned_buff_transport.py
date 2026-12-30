@@ -33,7 +33,7 @@ def test_owned_buff_transport(tmp_path, tmp_path_factory):
     assert current['compact'] is True and compat['compact'] is False
     assert current['edges'] == compat['edges'] == 12
     assert current['ordered'] > compat['ordered'] >= 2
-    assert current['full'] == compat['full'] == 21
+    assert current['full'] == compat['full'] == 14
     assert current['ordinary'] <= 1800 < compat['ordinary']
     assert current['publication_fields'] == compat['publication_fields']
     assert current['publication'] < compat['publication']

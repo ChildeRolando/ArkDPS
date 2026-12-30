@@ -1304,16 +1304,41 @@ function atomicShieldComponentIssue(layer,reason){
  layer.issue??=reason;
  for(const frame of layer.frames)frame.shieldComponentIssue??=reason;
 }
-function atomicShieldComponentIdentity(call,buffOpening=false){
- if(buffOpening&&!call.shieldScope?.settlementAnchor?.explicitNull){
-  const owned=probeAdapter.captureBuffIdentity?.(call.shieldBuffRef,call.shieldModifierRef);
-  if(owned)return atomicShieldCheckIdentity(call,owned,owned.buffSource==='0x0');
- }
+// OnTakeDamage opens a lexical window, never a payment. Keep its direct
+// references and cached generations. Only Execute can bind this opening
+// to a real payer via fresh actor identities, key and resource reads.
+function atomicShieldOpeningValid(scope,leaf,klass,uid,key,shield,actor,cached,source,sid,target,tid,targetType,type){
+ const a=scope?.settlementAnchor,zero=leaf?0n:'0x0';
+ return !!(a&&klass!==zero&&uid&&key!==zero&&(shield===0||shield===1)&&
+  (actor===zero?cached===0:cached>0)&&targetType===0&&type===a.type&&
+  tid&&tid===scope.settlementTargetUid&&tid===a.targetUid&&
+  target===(leaf?scope.target.value:scope.target.toString())&&
+  source===(leaf?scope.nativeModifierSource.value:scope.nativeModifierSource.toString())&&
+  (a.explicitNull?source===zero&&sid===0:sid&&sid===a.sourceUid));
+}
+function atomicShieldBuffOpening(scope,b,m){
+ const v=probeAdapter.captureBuffIdentity?.(b,m)??{
+  buff:b.toString(),buffClass:b.readPointer().toString(),buffUid:b.add(0x218).readU32(),
+  buffKeyRef:b.add(0x208).readPointer().toString(),buffSource:b.add(0x18).readPointer().toString(),
+  buffSourceUid:b.add(0x20).readU32(),blackboard:b.add(0xb8).readPointer().toString(),hasShield:b.add(0x27c).readU8(),
+  source:m.readPointer().toString(),sourceUid:m.add(8).readU32(),
+  target:m.add(0x10).readPointer().toString(),targetUid:m.add(0x18).readU32(),
+  targetType:m.add(0x60).readS32(),type:m.add(0x68).readS32(),cancel:m.add(0x70).readS32(),amount:fp(m.add(0x30))};
+ if(!atomicShieldOpeningValid(scope,false,v.buffClass,v.buffUid,v.buffKeyRef,v.hasShield,v.buffSource,v.buffSourceUid,
+    v.source,v.sourceUid,v.target,v.targetUid,v.targetType,v.type)||
+    !(v.cancel===0||v.cancel===3||v.cancel===4)||!Number.isFinite(v.amount)||v.amount<0)
+  throw new Error('shield opening changed');
+ if(v.buffSource==='0x0')v.buffSourceUid=null;
+ if(v.source==='0x0')v.sourceUid=null;
+ return v;
+}
+function atomicShieldComponentIdentity(call){
  const b=call.shieldBuffRef,m=call.shieldModifierRef,s=m.readPointer(),t=m.add(0x10).readPointer();
  const anonymous=call.shieldScope?.settlementAnchor?.explicitNull;
  if(!b||b.isNull()||s.isNull()&&!anonymous||t.isNull())throw new Error('shield identity unavailable');
+ const key=b.add(0x208).readPointer();
  const value={buff:b.toString(),buffClass:b.readPointer().toString(),buffUid:b.add(0x218).readU32(),
-  buffKey:str(b.add(0x208).readPointer()),buffSource:b.add(0x18).readPointer().toString(),
+  buffKeyRef:key.toString(),buffKey:str(key),buffSource:b.add(0x18).readPointer().toString(),
   blackboard:b.add(0xb8).readPointer().toString(),hasShield:b.add(0x27c).readU8(),
   source:s.toString(),sourceClass:s.isNull()?null:s.readPointer().toString(),sourceUid:s.isNull()?null:s.add(0x18).readU32(),
   target:t.toString(),targetClass:t.readPointer().toString(),targetUid:t.add(0x18).readU32(),
@@ -1326,36 +1351,19 @@ function atomicShieldCheckIdentity(call,value,nullSource){
  if(!atomicShieldIdentityValid(call,value,nullSource))throw new Error('shield identity changed');
  return value;
 }
-// A closed leaf and a full window enforce the same identity rules. Only
-// a closed leaf can keep the addresses wide without formatting strings.
-function atomicShieldBuffFields(copy,units,validClass,uid,hasShield,missing,validActor,actorUid){
- return !!(validClass&&uid&&units&&units<=200&&(hasShield===1||copy&&hasShield===0)&&
-           (missing||validActor&&actorUid));
-}
-function atomicShieldModifierFields(scope,leaf,source,sourceClass,sourceUid,target,targetClass,targetUid,targetType,type){
- const anchor=scope?.settlementAnchor,zero=leaf?0n:'0x0';
- // Copies carry a pointer, not an actor credential. The surrounding
- // Apply and Unit have to certify their own cached references separately.
- if(anchor?.explicitNull){
-  if(leaf||source!==zero||sourceClass!==null||sourceUid!==null)return false;
- }else if(!sourceUid||sourceClass===zero)return false;
- if(!targetUid||targetClass===zero||targetType!==0||
-    (!anchor)||targetUid!==scope?.settlementTargetUid||
-    source!==(leaf?scope?.nativeModifierSource?.value:scope?.nativeModifierSource?.toString())||
-    target!==(leaf?scope?.target?.value:scope?.target?.toString()))return false;
- return !anchor||(sourceUid===anchor.sourceUid&&targetUid===anchor.targetUid&&type===anchor.type&&
-    (anchor.explicitNull||sourceClass===(leaf?anchor.sourceClass?.value:anchor.sourceClass?.toString()))&&
-    targetClass===(leaf?anchor.targetClass?.value:anchor.targetClass?.toString()));
-}
-function atomicShieldIdentityValid(call,value,nullSource){
- const copy=call.shieldCopyContext===true;
- return atomicShieldBuffFields(copy,value.buffKey?.length,value.buffClass!=='0x0',value.buffUid,
-    value.hasShield,nullSource,value.buffSourceClass!=='0x0',value.buffSourceUid)&&
-    value.blackboard===call.bb.toString()&&
-    (value.cancel===0||value.cancel===3||copy&&value.cancel===4)&&
-    Number.isFinite(value.amount)&&value.amount>=0&&
-    atomicShieldModifierFields(call.shieldScope,false,value.source,value.sourceClass,value.sourceUid,
-                               value.target,value.targetClass,value.targetUid,value.targetType,value.type);
+// Payment requires fresh identities. A copied Modifier is not authority
+// for the source: both the instance and its class must match the Apply.
+function atomicShieldIdentityValid(call,v,nullSource){
+ const copy=call.shieldCopyContext===true,scope=call.shieldScope,a=scope?.settlementAnchor;
+ return !!(a&&v.buffClass!=='0x0'&&v.buffUid&&v.buffKey?.length&&v.buffKey.length<=200&&
+  (v.hasShield===1||copy&&v.hasShield===0)&&(nullSource||v.buffSourceClass!=='0x0'&&v.buffSourceUid)&&
+  v.blackboard===call.bb.toString()&&(v.cancel===0||v.cancel===3||copy&&v.cancel===4)&&
+  Number.isFinite(v.amount)&&v.amount>=0&&v.type===a.type&&v.targetType===0&&
+  v.target===scope.target.toString()&&v.targetUid&&v.targetUid===scope.settlementTargetUid&&v.targetUid===a.targetUid&&
+  v.targetClass!=='0x0'&&v.targetClass===a.targetClass?.toString()&&
+  v.source===scope.nativeModifierSource.toString()&&v.sourceUid===a.sourceUid&&
+  (a.explicitNull?v.source==='0x0'&&v.sourceClass===null&&v.sourceUid===null:
+   v.sourceUid&&v.sourceClass!=='0x0'&&v.sourceClass===a.sourceClass?.toString()));
 }
 function atomicShieldComponentBegin(call,buffRef){
  if(!call.settlementShield||call.shieldScope?.atomicFrameId===undefined)return;
@@ -1509,12 +1517,10 @@ function atomicShieldBuffLeaf(buff,modifier,tid,mode,clockAddress,clocks,identit
  if(!scope||scope.mod?.value!==modifier||scope.settlementDomainEntry?.kind!=='potential'||scope.mitigationModifierReused||
     activeApplyScopes.get(tid)?.at(-1)!==scope||!sameMitigationTime(scope.when,damageSettlementClock)||
     !atomicTransactions.get(atomicTxKey(scope.when,tid))?.frames.has(scope.atomicFrameId))return false;
- const packet=new DataView(identity),units=packet.getUint32(4,true);
- if(packet.getUint32(0,true)!==1||112+units*2!==packet.byteLength)return false;
- // No children or layer output. The native reader proved the complete key
- // and blackboard reads. Keep all identifier and amount checks on this edge.
+ const packet=new DataView(identity);
+ if(packet.byteLength!==89||packet.getUint32(0,true)!==2)return false;
  const missing=packet.getBigUint64(16,true)===0n;
- if(!probeAdapter.buffLeafIdentityValid(scope,packet,units,missing))return false;
+ if(!probeAdapter.buffLeafIdentityValid(scope,packet))return false;
  // An empty window leaves no stack, modifier, shield debit or child. The
  // clock already has this exact value, so neither stamp can retire a formula.
  epoch++;
@@ -1539,15 +1545,14 @@ function atomicShieldBuffEnter(call,args){
  try{
   const tx=atomicTransactions.get(atomicTxKey(scope.when,scope.tid)),frame=tx?.frames.get(scope.atomicFrameId);
   if(!frame||activeApplyScopes.get(call.tid)?.at(-1)!==scope)return;
-  const before=atomicShieldComponentIdentity({shieldBuffRef:args[0],shieldModifierRef:args[1],
-   bb:args[0].add(0xb8).readPointer(),shieldScope:scope,shieldCopyContext:true},true);
+  const before=atomicShieldBuffOpening(scope,args[0],args[1]);
   if(!sameMitigationTime(scope.when,call.when))return;
   const stack=atomicShieldBuffScopes.get(call.tid)??[];
   if(stack.length>=32){frame.shieldComponentIssue??='shield_copy_capacity';atomicShieldCopyReject(null,'buff_capacity',call);return;}
   const parent={scope,frame,tx,buff:args[0],modifier:args[1],before,when:call.when,remaining:before.amount,
    absorbed:0,children:[],active:null,issue:null};
   stack.push(parent);atomicShieldBuffScopes.set(call.tid,stack);call.atomicShieldBuff=parent;
-  if(before.buffSourceClass===null)atomicShieldCopyCount('source_unknown');
+  if(before.buffSource==='0x0')atomicShieldCopyCount('source_unknown');
  }catch(e){atomicShieldCopyReject(null,'buff_open_unavailable',call);}
 }
 function atomicShieldExecuteEnter(call,args){
@@ -1557,9 +1562,14 @@ function atomicShieldExecuteEnter(call,args){
  const buff=stacks.get(call.tid)?.at(-1);
  if(!parent||!buff?.equals(parent.buff)||activeApplyScopes.get(call.tid)?.at(-1)!==parent.scope){
   const scope=activeApplyScopes.get(call.tid)?.at(-1),tx=scope&&atomicTransactions.get(atomicTxKey(scope.when,scope.tid));
-  if(tx?.frames.has(scope?.atomicFrameId)&&scope.settlementDomainEntry?.kind==='potential')
+  const frame=tx?.frames.get(scope?.atomicFrameId);
+  if(frame&&scope.settlementDomainEntry?.kind==='potential'){
+   // A real operation without a matching opening is unknown. It cannot
+   // certify zero or silently complete a different window on this hit.
+   frame.shieldComponentIssue??='shield_copy_unverified';
+   scope.numericShieldUnknown=true;
    atomicShieldCopyReject(null,'execute_owner_unavailable',call);
-  else atomicShieldCopyCount('skipped_unowned');
+  }else atomicShieldCopyCount('skipped_unowned');
   call.ignore=true;return;
  }
  call.shieldCopyParent=parent;call.shieldScope=parent.scope;call.shieldBuffRef=parent.buff;
@@ -1576,6 +1586,8 @@ function atomicShieldExecuteEnter(call,args){
   if(!atomicShieldCopySame(parent.before,identity)||identity.amount!==parent.remaining||
      ((identity.cancel!==(parent.cancel??parent.before.cancel))))
    throw new Error('copy identity or incoming changed');
+  // The first real operation pins the full identities through writeback.
+  if(!parent.before.buffKey)parent.before=identity;
   call.shieldCopyModes=atomicShieldResourceModes(call.shieldExecuteNode);
   call.before=call.shieldCopyModes.source?atomicShieldResource(call.bb,call.shieldCopyModes.source==='fixed'?'value':'dynamic',call):null;
   call.incoming=identity.amount;call.shieldCopyOpening=identity;

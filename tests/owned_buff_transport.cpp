@@ -23,7 +23,7 @@ template<class T> static void compare(const std::byte*& data,const T* original,u
     }
 }
 
-static void verify_identity(const Json& labels,const CompiledPlan& plan,const Snapshot& snap) {
+static void verify_identity(const Json& labels,const CompiledPlan& plan,const Snapshot& snap,bool closing=false) {
     namespace owned=arkdps::owned_js;
     const auto b=plan_address(labels.at("buff")),m=plan_address(labels.at("modifier"));
     auto* rt=JS_NewRuntime();auto* c=JS_NewContext(rt);
@@ -38,7 +38,7 @@ static void verify_identity(const Json& labels,const CompiledPlan& plan,const Sn
     script(c,"const labels="+labels.dump()+",atomicShieldTotal=false,probeAdapter={"+
         section(file("event_probe_native_pc.js")," captureBuffIdentity("," captureRead(role,read)")+"};\n"+
         section(runtime,"function str(p)","\n")+'\n'+section(runtime,"function fp(p)","\n")+'\n'+
-        section(runtime,"function atomicShieldComponentIdentity(","function atomicShieldComponentBegin(")+
+        section(runtime,"function atomicShieldOpeningValid(","function atomicShieldComponentBegin(")+
         file("tests/owned_buff_identity.js"));
     auto verify=[&](const Snapshot& sample,const char* name,bool concurrent=false,Phase phase=Phase::entry) {
         assert(owned::begin(sample.segments.data(),sample.segment_count,sample.fields.data(),sample.field_count,
@@ -48,6 +48,19 @@ static void verify_identity(const Json& labels,const CompiledPlan& plan,const Sn
         owned::end();
         script(c,"checkIdentity(__nativeOwnedBuffIdentity(b.value,m.value)===null,'retired lease');");
     };
+    if(closing){
+        // v2 defers the actual UTF-16 read to a payment/writeback checkpoint.
+        auto copy=std::make_unique<Snapshot>(snap);
+        unsigned texts=0;
+        for(unsigned i=0;i<copy->segment_count;++i) {
+            const auto& s=copy->segments[i];
+            if(s.size!=24)continue;
+            const std::uint16_t prefix[]{0x6d4b,0,0xd83d,0xde80,0xdc00};
+            std::memcpy(copy->bytes.data()+s.offset,prefix,sizeof prefix);++texts;
+        }
+        assert(texts==1);verify(*copy,"unicode",false,Phase::leave);
+        JS_FreeContext(c);JS_FreeRuntime(rt);return;
+    }
     verify(snap,"normal");
     verify(snap,"concurrent",true);
     verify(snap,"leave",false,Phase::leave);
@@ -56,7 +69,8 @@ static void verify_identity(const Json& labels,const CompiledPlan& plan,const Sn
         unsigned count=0;
         for(unsigned i=0;i<changed->segment_count;++i) {
             const auto& s=changed->segments[i];
-            if(s.address==at && s.size==8) {
+            if(s.address==at && s.size>=8) {
+                if(s.size==12)std::memset(changed->bytes.data()+s.offset+8,0,4);
                 std::memcpy(changed->bytes.data()+s.offset,&value,8);++count;
             }
         }
@@ -76,20 +90,15 @@ static void verify_identity(const Json& labels,const CompiledPlan& plan,const Sn
     }
     assert(found);verify(*changed,"unreadable");
     *changed=snap;
-    unsigned links=0,texts=0;
-    for(unsigned i=0;i<changed->segment_count;++i) {
-        const auto& s=changed->segments[i];
-        if(s.address==b+0x18 && s.size==8 && ++links==1)changed->bytes[s.offset]^=std::byte{1};
+    unsigned links=0;
+    for(unsigned i=0;i<changed->segment_count;++i){
+        auto& s=changed->segments[i];
+        // Two disagreeing actor records at the same address are not a
+        // usable witness. No v2 field normally repeats this read.
+        if(s.address==m+0x10 && s.size==12)s.address=b+0x18;
+        if(s.address==b+0x18 && s.size==12)++links;
     }
-    assert(links>1);verify(*changed,"conflict");
-    *changed=snap;
-    for(unsigned i=0;i<changed->segment_count;++i) {
-        const auto& s=changed->segments[i];
-        if(s.size!=24)continue; // Twelve UTF-16 code units in capture_buff.
-        const std::uint16_t prefix[]{0x6d4b,0,0xd83d,0xde80,0xdc00};
-        std::memcpy(changed->bytes.data()+s.offset,prefix,sizeof prefix);++texts;
-    }
-    assert(texts==1);verify(*changed,"unicode");
+    assert(links==2);verify(*changed,"conflict");
     JS_FreeContext(c);JS_FreeRuntime(rt);
 }
 
@@ -185,7 +194,7 @@ static void verify_leaf(Hook& hook,const RecordHeader& a,const std::vector<std::
     auto g=JS_GetGlobalObject(c);function(c,g,"__nativeReplayHealthy",js_replay_healthy,0);
     script(c,"let calls=0,accept=false;function leaf(b,m,tid,mode,clock,clocks,identity){"
         "if(!__nativeReplayHealthy()||!__nativeOwnedLease('"+std::to_string(a.ticket)+"')||"
-        "clocks.byteLength!==24||identity.byteLength<=112)throw Error('bad Buff leaf lease');"
+        "clocks.byteLength!==24||identity.byteLength!==89)throw Error('bad Buff leaf lease');"
         "++calls;return accept;}");
     hook.buff_leaf=JS_GetPropertyStr(c,g,"leaf");
     const auto run=[&] {
@@ -307,7 +316,7 @@ int main(int argc,char** argv) {
     const auto narrow=closing.field_count;
     if(compact)verify_leaf(buff,opening,first,closing,bytes_for(closing));
     const auto ordinary=entry+wire;
-    assert(full>2 && narrow==(compact?2:full));
+    assert(full==14 && narrow==(compact?2u:21u));
     enter(buff,actor,mod);
     std::array<std::uintptr_t,32> node{},snapshot{};
     node[3]=1;snapshot[2]=actor;
@@ -315,13 +324,14 @@ int main(int argc,char** argv) {
     enter(execute,reinterpret_cast<std::uintptr_t>(node.data()),label("blackboard"),
           reinterpret_cast<std::uintptr_t>(snapshot.data()));
     leave(execute);
-    assert(leave(buff).field_count==full);
+    assert(leave(buff).field_count==21);
+    verify_identity(world.at("labels"),buff.capture_plan,*decoded,true);
     leave(apply);
     if(apply.capture_plan.plan->projection_count==2)
         verify_source(apply.capture_plan,*decoded,Phase::leave,label("target"),mod,label("source"));
 
     // A real request arriving inside nested Buff callbacks belongs to the root.
-    assert(enter(buff,actor,mod).field_count==narrow);
+    assert(enter(buff,actor,mod).field_count==(compact?2u:full));
     enter(buff,actor,mod);
     r.lanes->minimum_publication_ticket=cursor+1;
     r.lanes->pending_publication=19;

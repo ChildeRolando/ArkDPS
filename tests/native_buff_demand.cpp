@@ -345,7 +345,8 @@ int main(int argc,char** argv)try{
     const auto leave=emit(Phase::leave);const unsigned reads_out=snap.read_count;
     result["ordinary"]={{"entry_bytes",entry},{"leave_bytes",leave},{"entry_reads",reads_in},{"leave_reads",reads_out}};
     const unsigned narrow=conditional?2:fields;
-    check(snap.field_count==narrow && fields==(conditional?21u:26u),"ordinary widths");
+    const unsigned closing=conditional?21u:fields;
+    check(snap.field_count==narrow && fields==(conditional?14u:26u),"ordinary widths");
     if(conditional){
         const auto trial=[&](const CompiledPlan& plan,Phase phase,bool full,unsigned fail_at,bool record=false) {
             owner.apply_modifier=full;call.buff_writeback=full;
@@ -357,7 +358,7 @@ int main(int argc,char** argv)try{
             capture_scope_point(plan,phase,ctx,config,ReadTrace::read,&trace,snap,header,lane.get(),false,record);
             restore(plan,header,record&&phase==Phase::entry&&full);
             check(snap.finalized && trace.count==snap.read_count && trace.count>=fail_at,"read trace mismatch");
-            check(snap.field_count==(full?fields:narrow),"wrong identity width");
+            check(snap.field_count==(full?(phase==Phase::entry?fields:closing):narrow),"wrong identity width");
             const auto packed=descriptor::encode(snap,lane->scratch.data(),lane->scratch.size());
             check(packed>0,"missing trace descriptors");
             return std::make_tuple(trace.calls,snap.error,snap.read_bytes,call.buff_writeback,
@@ -366,7 +367,7 @@ int main(int argc,char** argv)try{
         };
         unsigned cases=0;
         for(auto phase:{Phase::entry,Phase::leave})for(bool full:{false,true})
-            for(unsigned fail=0;fail<=(full?reads_in:reads_out);++fail){
+            for(unsigned fail=0;fail<=(full?(phase==Phase::entry?reads_in:32u):reads_out);++fail){
                 const auto reference=trial(reordered,phase,full,fail);
                 check(trial(buff,phase,full,fail)==reference,"Buff read order, error or evidence changed");
                 check(trial(buff,phase,full,fail,true)==reference,"ordered Buff trace mismatch");
@@ -398,7 +399,7 @@ int main(int argc,char** argv)try{
         auto address=ctx.args[0]+0x218-heap.base;
         heap.data.at(address)^=1;
         const auto full=emit(Phase::leave);
-        check(snap.field_count==fields && full>=leave,"lost child writeback");
+        check(snap.field_count==closing && full>=leave,"lost child writeback");
         bool fresh=false;
         for(unsigned i=0;i<snap.segment_count;++i){
             const auto& segment=snap.segments[i];
@@ -432,7 +433,7 @@ int main(int argc,char** argv)try{
         check(snap.read_count==2 && snap.field_count==narrow,"outer modifier leaked through inner Apply");
         result["foreign_nested_reads"]=snap.read_count;
         execute(4);nested_edge(Phase::leave);
-        check(snap.field_count==fields,"nested Execute lost closing proof");
+        check(snap.field_count==closing,"nested Execute lost closing proof");
         inner.context.args_valid=0;nested_edge(Phase::entry);
         check(snap.field_count==fields,"unknown inner modifier");
         inner.context.args_valid=3;++inner.mode_epoch;nested_edge(Phase::entry);
@@ -442,20 +443,23 @@ int main(int argc,char** argv)try{
         inner.apply_modifier=false;inner.buff_damage=true;
         lane->depth=h.depth=h.active=h.invocation=2;
     }
-    emit(Phase::entry);h.active=3;emit(Phase::leave);check(snap.field_count==fields,"concurrent leave");h.active=2;
+    emit(Phase::entry);h.active=3;emit(Phase::leave);check(snap.field_count==closing,"concurrent leave");h.active=2;
     emit(Phase::entry);++h.scope_mode_epoch;emit(Phase::leave);
-    check(snap.field_count==fields,"changed mode");--h.scope_mode_epoch;
+    check(snap.field_count==closing,"changed mode");--h.scope_mode_epoch;
     emit(Phase::entry);heap.change_clock=true;edge(Phase::leave);heap.change_clock=false;
     check(snap.error!=Error::ok,"lost clock mismatch");
     emit(Phase::entry);h.publication_request=1;edge(Phase::leave);
-    check(h.publication_captured && snap.field_count>fields,"publication graph dropped");
+    check(h.publication_captured && snap.field_count>closing,"publication graph dropped");
     if(conditional){
-        for(auto tag:{"consumer","identity","required","version","clock"}){
+        for(auto tag:{"consumer","identity","required","version","clock","cached_uid","old_version"}){
             J bad=json;
             if(tag==std::string("consumer"))bad["required_projections"][0]="live_scope_guards";
             if(tag==std::string("identity"))bad["fields"].back()["offset"]=0;
             if(tag==std::string("required"))bad["fields"].back()["required"]=true;
-            if(tag==std::string("version"))bad["buff_identity_demand"]=2;
+            if(tag==std::string("version"))bad["buff_identity_demand"]=3;
+            if(tag==std::string("old_version"))bad["buff_identity_demand"]=1;
+            if(tag==std::string("cached_uid"))for(auto& f:bad["fields"])
+                if(f["name"]=="buff.source" && f["phase"]=="entry")f["bytes"]=8;
             if(tag==std::string("clock"))bad["fields"][0]["tier"]="publication";
             bool rejected=false;try{(void)make(bad);}catch(const std::exception&){rejected=true;}
             check(rejected,"invalid conditional contract accepted");

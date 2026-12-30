@@ -54,6 +54,7 @@ function create({owned=false,main=true,platform='native_pc',missingUid=false}={}
  };
  const layer=(value=50,uid=700,key='fixture_shield')=>{
   const buff=f.alloc(),bb=f.alloc(),array=f.alloc();f.write(buff,f.buffClass);f.write(buff.add(0x18),source);
+  f.write(buff.add(0x20),source.add(0x18).readU32());
   f.write(buff.add(0xb8),bb);f.write(buff.add(0x208),f.text(key));f.write(buff.add(0x218),uid);f.write(buff.add(0x27c),1);
   f.write(bb.add(0x18),1);f.write(bb.add(0x10),array);f.write(array.add(0x20),f.text('dynamic'));f.write(array.add(0x28),value);
   return {buff,bb,array};

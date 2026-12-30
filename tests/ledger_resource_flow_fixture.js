@@ -8,8 +8,8 @@ const {executeBlock} = require('./shield_native_branch_oracle');
 const fixed = x => BigInt(Math.round(x * 4294967296));
 const scalar = x => Number(BigInt(x)) / 4294967296;
 
-function run({base=40, incoming=base, layers=[], fault='', owned=true, hp=200, pre=100, retirement=null, hpScope}={}) {
-  const {f, source, explicit, enemy} = harness({main:true, hitEvidence:true, shieldExecute:true});
+function run({base=40, incoming=base, layers=[], fault='', owned=true, directFrida=false, hp=200, pre=100, retirement=null, hpScope}={}) {
+  const {f, source, explicit, enemy} = harness({main:true, hitEvidence:true, shieldExecute:true, directFrida});
   f.installSyntheticMitigation();
   const target = enemy('enemy_flow', 501);
   f.write(target.add(0x40), fixed(hp));
@@ -151,7 +151,9 @@ function applyBlocks(f, {source,explicit,target,mod,incoming,layers,fault,type=1
                                  node:{filter_damage:reject,damage_mask:0}});
     assert(oracle.final);
     const buff=f.alloc(),bb=f.alloc(),slots=f.alloc(),node=f.alloc(),snapshot=f.alloc();
-    f.write(buff,f.buffClass); f.write(buff.add(0x18),source.isNull()?explicit:source); f.write(buff.add(0xb8),bb);
+    const caster=source.isNull()?explicit:source;
+    f.write(buff,f.buffClass); f.write(buff.add(0x18),caster); f.write(buff.add(0x20),caster.add(0x18).readU32());
+    f.write(buff.add(0xb8),bb);
     f.write(buff.add(0x208),f.text(keyPrefix+i)); f.write(buff.add(0x218),700+i); f.write(buff.add(0x27c),1);
     f.write(bb.add(0x18),1); f.write(bb.add(0x10),slots); f.write(slots.add(0x20),f.text('dynamic'));
     f.write(slots.add(0x28),resource);
@@ -160,7 +162,15 @@ function applyBlocks(f, {source,explicit,target,mod,incoming,layers,fault,type=1
     const embedded=snapshot.add(0x20);
     writeModifier(embedded,oracle.initial);
     const owner=call(), exec=call();
+    const ref=fault==='stale_buff_source'?buff.add(0x20):fault==='stale_modifier_source'?mod.add(8):
+      fault==='stale_modifier_target'?mod.add(0x18):null;
+    const generation=ref?.readU32();
+    if(ref)f.write(ref,generation+1);
     buffTake.onEnter.call(owner,[buff,mod]);
+    if(ref)f.write(ref,generation);
+    if(fault==='replaced_key')f.write(buff.add(0x208),f.text(keyPrefix+i));
+    if(fault==='replaced_buff')f.write(buff.add(0x218),900+i);
+    if(fault==='replaced_caster')f.write(buff.add(0x18),explicit);
     block.onEnter.call(exec,[node,bb,f.ptr(0),snapshot]);
     if (oracle.assign_copy && fault !== 'skip_assignment') {
       const cp=f.modifier(source.isNull()?explicit:source,target,scalar(oracle.assign_copy.value),0,type), a=call();
@@ -178,6 +188,7 @@ function applyBlocks(f, {source,explicit,target,mod,incoming,layers,fault,type=1
     block.onLeave.call(exec);
     state=oracle.final;
     writeModifier(mod,state);
+    if(fault==='late_key')f.write(buff.add(0x208),f.text(keyPrefix+i));
     buffTake.onLeave.call(owner);
     observations.push({entry:oracle.initial,exit:oracle.final,assignment:oracle.absorbed_bits});
   }

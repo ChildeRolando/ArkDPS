@@ -34,9 +34,15 @@ for (const fault of ['skip_assignment','foreign_copy','mutated_extra','mutated_v
   configs[fault]={layers:[7,50,20],fault};
 for (const fault of ['late_entry','early_debit','late_change','late_extra','ambiguous','no_formula'])
   configs['layer_'+fault]={layers:[5,11],incoming:61,fault};
+for(const fault of ['stale_buff_source','stale_modifier_source','stale_modifier_target','replaced_key',
+                    'replaced_buff','replaced_caster','late_key'])configs[fault]={layers:[10],fault};
 const cases={};
 for (const [name,config] of Object.entries(configs)) {
   const owned=run(config), direct=run({...config,owned:false});
+  if(config.layers?.length===1&&config.layers[0]===10){
+    const frida=run({...config,owned:false,directFrida:true});
+    assert.equal(JSON.stringify(frida.events),JSON.stringify(owned.events),name);
+  }
   assert.equal(owned.replay.late_live_reads,0,name);
   assert.equal(JSON.stringify(owned.events),JSON.stringify(direct.events),name);
   assert.equal(owned.mark.error,null,name);
@@ -82,6 +88,17 @@ def test_only_positive_assignments_move_the_accumulator(flows, case, loss, shiel
     assert sum('absorbed_bits' in b for b in total['blocks']) == writes
     # Log samples carry only a bounded prefix. They never decide payment.
     assert len(sample['batch']['hp_context'][0]['blocks']) <= 4
+
+
+@pytest.mark.parametrize('fault', ['stale_buff_source', 'stale_modifier_source', 'stale_modifier_target',
+                                   'replaced_key', 'replaced_buff', 'replaced_caster', 'late_key'])
+def test_buff_opening_is_required_but_cannot_prove_a_payment(flows, fault):
+    sample = flows[fault]
+    hp, result = resolve(sample)
+    assert hp == 30
+    assert not result.shield_total_known
+    assert receipt(sample)['hit_accumulator'] is None
+    assert sample['mark']['atomic_shield_copy_diagnostics']['linked_layers'] == 0
 
 
 @pytest.mark.parametrize('fault', ['skip_assignment', 'foreign_copy', 'mutated_extra', 'mutated_value', 'late_extra'])

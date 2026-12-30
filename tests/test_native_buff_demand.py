@@ -36,9 +36,9 @@ def test_owned_buff_demand(tmp_path):
     assert data['compact_descriptors'] is True
     # No stack-ABI reads here. Keep the two independent clock observations.
     assert data['ordinary']['leave_reads'] == 2
-    assert data['ordinary']['entry_reads'] == 32
+    assert data['ordinary']['entry_reads'] == 14
     # Both phases, full and clock-only, once clean and once per failing read.
-    assert data['read_equivalence_cases'] == 2 * ((32 + 1) + (2 + 1))
+    assert data['read_equivalence_cases'] == (14 + 1) + (32 + 1) + 2 * (2 + 1)
     assert data['modifier_equivalence_cases'] > 1000
     # Apply and Unit, entry and leave, changed length and changed text.
     # Unit entry has only optional string evidence, the other three require scope.

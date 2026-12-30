@@ -25,7 +25,10 @@ def bundle(count, owned=False, source_root=ROOT, bridge_root=None, full_scope=Fa
         files['event_probe_runtime.js']=assemble_research_runtime(files['event_probe_runtime.js'])
     fixture=(ROOT/'tests/native_pc_frida_probe_fixture.js').read_text(encoding='utf-8')
     if ledger_only:
-        fixture=fixture.replace('context.arkdpsAtomicHitEvidence===true,released);','true,released);')
+        marker='context.arkdpsAtomicHitEvidence===true,released,'
+        if fixture.count(marker)!=1:
+            raise ValueError('Expected exactly one fixture writer selection')
+        fixture=fixture.replace(marker,'true,released,')
     fixture=fixture.replace("if(researchHp)runtime=require('./experiments/hp_research_assembly.js').assembleResearchRuntime(runtime);",'// Research source is explicitly assembled by this Python generator.')
     if light:
         fixture=fixture.replace('arkdpsCollectEnemyHpChanges: true', 'arkdpsCollectEnemyHpChanges: false')

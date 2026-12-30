@@ -33,6 +33,7 @@ function run(mode='partial',{owned=false,platform='native_pc',main=true,variant=
  if(take)take.onEnter.call(takeCall,[target,mod]);
  const buff=f.alloc(),bb=f.alloc(),array=f.alloc(),node=f.alloc(),snapshot=f.alloc();
  f.write(buff,f.buffClass);f.write(buff.add(0x18),mode==='source_null'?f.ptr(0):source);
+ f.write(buff.add(0x20),mode==='source_null'?0:source.add(0x18).readU32());
  f.write(buff.add(0xb8),bb);f.write(buff.add(0x208),f.text('copy_shield'));f.write(buff.add(0x218),700);
  f.write(buff.add(0x27c),mode==='hidden_ui'?0:1);f.write(node,f.blockDamage);
  f.write(node.add(0x18),1);f.write(node.add(0x19),0);f.write(node.add(0x1a),0);
@@ -61,6 +62,7 @@ function run(mode='partial',{owned=false,platform='native_pc',main=true,variant=
  if(mode==='nested_buff'){
   const nestedBuff=f.alloc(),nestedBb=f.alloc(),nestedArray=f.alloc(),nestedSnapshot=f.alloc();
   f.write(nestedBuff,f.buffClass);f.write(nestedBuff.add(0x18),source);f.write(nestedBuff.add(0xb8),nestedBb);
+  f.write(nestedBuff.add(0x20),source.add(0x18).readU32());
   f.write(nestedBuff.add(0x208),f.text('other_copy_shield'));f.write(nestedBuff.add(0x218),701);f.write(nestedBuff.add(0x27c),1);
   f.write(nestedBb.add(0x18),1);f.write(nestedBb.add(0x10),nestedArray);f.write(nestedArray.add(0x20),f.text('dynamic'));f.write(nestedArray.add(0x28),50);
   f.write(nestedSnapshot.add(0x10),nestedBuff);setModifier(nestedSnapshot.add(0x20),40);

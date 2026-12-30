@@ -10,59 +10,66 @@ function verifyIdentity(mode,enabled){
   checkIdentity(__arkdpsReplayCheckpoint('body',1,read)===null,'wrong checkpoint');
   checkIdentity(probeAdapter.captureBuffIdentity(b.add(1),m)===null,'wrong Buff');
   checkIdentity(probeAdapter.captureBuffIdentity(b,m.add(1))===null,'wrong Modifier');
-  const packet=read(),valid=mode==='normal'||mode==='null_source'||mode==='unicode';
+  const packet=read(),valid=mode==='normal'||mode==='null_source';
   checkIdentity(Boolean(packet)===(valid&&enabled),'unexpected packet '+mode);
   checkIdentity(__nativeOwnedStatus()===0,'speculative lookup changed status');
   if(mode==='concurrent'||mode==='leave')return;
-  const call={shieldBuffRef:b,shieldModifierRef:m,shieldCopyContext:true,bb:ptr(labels.blackboard),
-   shieldScope:{nativeModifierSource:ptr(labels.source),target:ptr(labels.target),settlementTargetUid:302}};
+  if(mode==='unicode'){
+   const text=str(b.add(0x208).readPointer());
+   checkIdentity(text===String.fromCharCode(0x6d4b,0,0xd83d,0xde80,0xdc00)+'re_buff','writeback key');
+   return;
+  }
+  const scope={nativeModifierSource:ptr(labels.source),target:ptr(labels.target),settlementTargetUid:302,
+    settlementAnchor:{sourceUid:301,targetUid:302,type:1}};
+  const open=()=>atomicShieldBuffOpening(scope,b,m);
   if(mode==='unreadable'||mode==='conflict'){
-   let rejected=false;try{atomicShieldComponentIdentity(call,true);}catch(e){rejected=true;}
+   let rejected=false;try{open();}catch(e){rejected=true;}
    checkIdentity(rejected&&__nativeOwnedStatus()===(mode==='conflict'?10:5),'wrong scalar failure');return;
   }
-  const fast=atomicShieldComponentIdentity(call,true),ordinary=atomicShieldComponentIdentity(call);
-  checkIdentity(JSON.stringify(fast)===JSON.stringify(ordinary),'identity differs');
-  const key=mode==='unicode'?String.fromCharCode(0x6d4b,0,0xd83d,0xde80,0xdc00)+'re_buff':'capture_buff';
-  checkIdentity(fast.buffUid===345&&fast.buffKey===key&&fast.hasShield===0,'hidden shield');
-  if(mode==='null_source')checkIdentity(fast.buffSourceUid===null&&fast.buffSourceClass===null&&
+  const fast=open(),capture=probeAdapter.captureBuffIdentity;
+  let ordinary;
+  try{probeAdapter.captureBuffIdentity=()=>null;ordinary=open();}
+  finally{probeAdapter.captureBuffIdentity=capture;}
+  for(const name of Object.keys(ordinary))checkIdentity(fast[name]===ordinary[name],'identity differs '+name);
+  checkIdentity(fast.buffUid===345&&fast.buffKeyRef!=='0x0'&&fast.hasShield===0,'hidden shield');
+  if(mode==='null_source')checkIdentity(fast.buffSourceUid===null&&
    fast.buffClass==='0xffffffffffffffff'&&fast.amount===20+1/4294967296,'null actor or exact integers');
-  // Paired leaves consume exactly the same owned v1 identity as a full
-  // window. Mutate our private copy, never the lease or the underlying view.
+  // Only a closure with no intermediate ticket can use the leaf path. A
+  // mutable copy of its entry packet must agree with the ordinary validation.
   if(enabled){
    const view=__arkdpsOwnedBuffIdentity(b,m);
-   const scope=call.shieldScope;
+   checkIdentity(view.byteLength===89&&view.getUint32(0,true)===2,'v2 packet');
    const match=()=>{
-    const units=view.getUint32(4,true);
-    const missing=view.getBigUint64(16,true)===0n;
-    const value=probeAdapter.decodeBuffIdentity(b,view);
-    const complete=value.cancel===0&&value.amount>0&&atomicShieldIdentityValid(call,value,missing);
-    const compact=probeAdapter.buffLeafIdentityValid(scope,view,units,missing);
+    const v=probeAdapter.decodeBuffIdentity(b,view);
+    const complete=v.cancel===0&&v.amount>0&&atomicShieldOpeningValid(scope,false,
+     v.buffClass,v.buffUid,v.buffKeyRef,v.hasShield,v.buffSource,v.buffSourceUid,
+     v.source,v.sourceUid,v.target,v.targetUid,v.targetType,v.type);
+    const compact=probeAdapter.buffLeafIdentityValid(scope,view);
     checkIdentity(complete===compact,'closed and full windows disagree');
     return compact;
    };
    checkIdentity(match(),'ordinary leaf refused');
-   scope.settlementAnchor={sourceUid:fast.sourceUid,targetUid:fast.targetUid,type:fast.type,
-     sourceClass:ptr(fast.sourceClass),targetClass:ptr(fast.targetClass)};
-   checkIdentity(match(),'matched anchor refused');
-   // Deliberately exclude padding and the immutable blackboard address.
-   for(const offset of [8,32,40,48,56,64,72,80,84,88,92,96,100,104,108]){
+   const anchor=scope.settlementAnchor;
+   delete scope.settlementAnchor;
+   checkIdentity(!match(),'missing anchor admitted');
+   scope.settlementAnchor=anchor;
+   for(const offset of [4,24,53,65,77,81,85]){
     const original=view.getUint32(offset,true);
-    for(const trial of [0,1,2,3,4,5,0xffffffff]){
-     view.setUint32(offset,trial,true);match();
-    }
+    for(const trial of [0,1,2,3,4,5,0xffffffff]){view.setUint32(offset,trial,true);match();}
     view.setUint32(offset,original,true);
    }
-   for(const offset of [8,32,40,48,56,64,72]){
+   for(const flag of [0,1,2,255]){view.setUint8(44,flag);checkIdentity(match()===(flag<2),'shield bit');}
+   view.setUint8(44,fast.hasShield);
+   for(const offset of [8,16,28,36,45,57,69]){
     const original=view.getBigUint64(offset,true);
     for(const trial of [0n,1n,0x8000000000000000n,0xffffffffffffffffn]){
      view.setBigUint64(offset,trial,true);match();
     }
     view.setBigUint64(offset,original,true);
    }
-   delete scope.settlementAnchor;
   }
-  call.shieldScope.settlementTargetUid++;
-  let invalid=false;try{atomicShieldComponentIdentity(call,true);}catch(e){invalid=e.message==='shield identity changed';}
+  scope.settlementTargetUid++;
+  let invalid=false;try{open();}catch(e){invalid=e.message==='shield opening changed';}
   checkIdentity(invalid,'fast path skipped ownership validation');
  });
  const result=__arkdpsReplayEnd();

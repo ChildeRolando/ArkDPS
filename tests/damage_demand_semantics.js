@@ -24,7 +24,7 @@ for(const platform of ['native_pc','mumu']){
 const {harness}=require('./event_probe_atomic_ledger_fixture.js');
 const {ownedFields}=require('./native_pc_owned_field_fixture.js');
 function nestedBuff(kind,capture){
- const {f,source,explicit,enemy,spawn,writeHp,apply}=harness({main:true,shieldExecute:true});
+ const {f,source,explicit,enemy,spawn,writeHp,apply}=harness({main:true,hitEvidence:true,shieldExecute:true});
  const c=f.context,evaluate=code=>f.vm.runInContext(code,c);
  const first=enemy('enemy_parent',501),second=enemy('enemy_child',502);
  for(const t of [first,second])f.write(t.add(0x40),100n<<32n);
@@ -33,12 +33,15 @@ function nestedBuff(kind,capture){
  const parent=spawn(outer,first),child=spawn(inner,second);
  assert(parent.atomicFrameId&&parent.tracksModifier);
  assert.equal(evaluate('activeApplyScopes.get(1).length'),2);
- assert.equal(evaluate('activeModifiers.get(1).length'),['foreign_apply','null_apply'].includes(kind)?1:2);
+ // C8 observes a real modifier even when the attacker is not a player.
+ assert.equal(evaluate('activeModifiers.get(1).length'),kind==='null_apply'?1:2);
+ if(kind==='foreign_apply')assert.equal(child.settlementDomainEntry.kind,'potential');
  if(kind==='null_apply')assert.equal(child.settlementDomainEntry.kind,'unknown');
  const hook=f.callback('OnTakeDamage',f.buffClass),call={threadId:1};
  const buff=f.alloc(),key=f.text('copy_shield');
  const classes=Object.fromEntries([...f.ownedClasses.values()].map(x=>[x.name,x.klass.toString()]));
  f.write(key,f.ptr(classes.String));f.write(buff,f.buffClass);f.write(buff.add(0x18),source);
+ f.write(buff.add(0x20),source.add(0x18).readU32());
  f.write(buff.add(0xb8),f.alloc());f.write(buff.add(0x208),key);f.write(buff.add(0x218),700);f.write(buff.add(0x27c),1);
  const args=[buff,kind==='match'?inner:kind==='null_buff_modifier'?f.ptr(0):outer];
  let opened=false;
@@ -49,7 +52,7 @@ function nestedBuff(kind,capture){
   const clock=evaluate('clock'),held=ownedFields(f,{clock,string_class:classes.String,atomic_shield_copy:true,
    skill_offsets:evaluate('({...skillF})'),immutable_class_parents:true,classes});
   const plan=evaluate("nativeCapturePlan('Buff.OnTakeDamage',ptr(1),nativeCaptureMetadata)");
-  assert.equal(plan.buff_identity_demand,1);
+  assert.equal(plan.buff_identity_demand,2);
   call.nativeCaptureInvocation='101';
   const read=c.__arkdpsOwnedRead;
   let identityReads=0;

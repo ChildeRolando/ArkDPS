@@ -527,27 +527,20 @@ const probeAdapter={
  },
  decodeBuffIdentity(buff,view){
   const address=at=>'0x'+view.getBigUint64(at,true).toString(16);
-  let key='';
-  for(let i=112;i<view.byteLength;i+=2)key+=String.fromCharCode(view.getUint16(i,true));
-  const actor=address(16);
-  const missing=actor==='0x0';
-  return {buff:buff.toString(),buffClass:address(8),buffUid:view.getUint32(80,true),
-   buffKey:key,buffSource:actor,blackboard:address(24),hasShield:view.getUint8(108),
-   source:address(40),sourceClass:address(48),sourceUid:view.getUint32(88,true),
-   target:address(56),targetClass:address(64),targetUid:view.getUint32(92,true),
-   targetType:view.getInt32(96,true),type:view.getInt32(100,true),cancel:view.getInt32(104,true),
-   amount:Number(view.getBigInt64(72,true))/4294967296,
-   buffSourceClass:missing?null:address(32),buffSourceUid:missing?null:view.getUint32(84,true)};
+  return {buff:buff.toString(),buffClass:address(8),buffUid:view.getUint32(4,true),
+   buffKeyRef:address(36),buffSource:address(16),buffSourceUid:view.getUint32(24,true),
+   blackboard:address(28),hasShield:view.getUint8(44),source:address(45),sourceUid:view.getUint32(53,true),
+   target:address(57),targetUid:view.getUint32(65,true),targetType:view.getInt32(77,true),
+   type:view.getInt32(81,true),cancel:view.getInt32(85,true),amount:Number(view.getBigInt64(69,true))/4294967296};
  },
- buffLeafIdentityValid(scope,view,units,missing){
-  // No object with escaped address strings or copied key. The signed Q32
-  // field is always finite; its exact integer sign is sufficient here.
-  return view.getInt32(104,true)===0&&view.getBigInt64(72,true)>0n&&
-   atomicShieldBuffFields(true,units,view.getBigUint64(8,true)!==0n,view.getUint32(80,true),view.getUint8(108),
-    missing,missing||view.getBigUint64(32,true)!==0n,view.getUint32(84,true))&&
-   atomicShieldModifierFields(scope,true,view.getBigUint64(40,true),view.getBigUint64(48,true),
-    view.getUint32(88,true),view.getBigUint64(56,true),view.getBigUint64(64,true),view.getUint32(92,true),
-    view.getInt32(96,true),view.getInt32(100,true));
+ buffLeafIdentityValid(scope,view){
+  // A leaf has no payer. Use the same entry requirements without
+  // materialising pointer strings or dereferencing either actor.
+  return view.getInt32(85,true)===0&&view.getBigInt64(69,true)>0n&&
+   atomicShieldOpeningValid(scope,true,view.getBigUint64(8,true),view.getUint32(4,true),
+    view.getBigUint64(36,true),view.getUint8(44),view.getBigUint64(16,true),view.getUint32(24,true),
+    view.getBigUint64(45,true),view.getUint32(53,true),view.getBigUint64(57,true),
+    view.getUint32(65,true),view.getInt32(77,true),view.getInt32(81,true));
  },
  buffLeafMode(mode){
   return typeof __arkdpsReplayActive==='function'&&!__arkdpsReplayActive()&&__nativeReplayHealthy()===true&&
@@ -746,11 +739,15 @@ function nativeCapturePlan(name,address,metadata){
   profile='skill_transition';const actor=normalized==='BattleController.OnCharacterFinished'?1:0;
   for(const phase of ['entry','leave']){clock(phase);entity(phase,'actor',actor);skill(phase,actor,[metadata.skill_offsets.charSkill]);if(normalized==='Character.OnAfterSkill')skill(phase,1);}
  }else if(normalized==='Buff.OnTakeDamage'){
-  // Never infer shield ownership from hasShield. Copy the borrowed Modifier
-  // before mutation. A child Execute owns its own Snapshot, not this Modifier.
+  // Keep the borrowed references and generation numbers in the two direct
+  // arguments. Follow the objects and key only on a real shield operation.
   profile='buff';clock('entry');clock('leave',!metadata.atomic_shield_copy);
-  if(metadata.atomic_shield_copy)for(const phase of ['entry','leave']){
-   shieldBuff(phase,phase==='entry'?'arg':'entry_ref',0,true);shieldModifier(phase,1,0,true);
+  if(metadata.atomic_shield_copy){
+   for(const [name,offset,bytes] of [['class',0,8],['source',0x18,12],['blackboard',0xb8,8],['key_pointer',0x208,8],['uid',0x218,4],['shield',0x27c,1]])
+    add('entry','buff.'+name,'arg',0,[],offset,bytes,{required:false});
+   for(const [offset,bytes] of [[0,12],[0x10,12],[0x30,8],[0x60,4],[0x68,4],[0x70,4]])
+    add('entry','shield.modifier','arg',1,[],offset,bytes,{required:false});
+   shieldBuff('leave','entry_ref',0,true);shieldModifier('leave',1,0,true);
   }
  }else if(normalized==='BlockDamage._AssignDynamicVar'||normalized==='BlockDamage.Execute'&&metadata.atomic_shield_copy){
   profile='shield';
@@ -882,7 +879,7 @@ function nativeCapturePlan(name,address,metadata){
   ...(metadata.track_retirement_scope===true&&['Enemy.OnFinish','Entity.OnFinish'].includes(normalized)?
     {track_retirement_scope:true}:{}),
   ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy?{shield_copy_writeback:true}:{}),
-  ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy?{buff_identity_demand:1}:{}),
+  ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy?{buff_identity_demand:2}:{}),
   // Only the Unit return reopens the parent Apply for verification.
 
   ...(normalized==='Unit.OnTakeDamage'&&consumerEdges&&sourceReference&&
