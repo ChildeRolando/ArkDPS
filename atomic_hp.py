@@ -480,6 +480,15 @@ def _resolve_transfers(record, body, nodes, hits, observed_events, observations,
 
     movements = replay_transfers(body, nodes, fresh_floor, record['sequence'], bind, retire,
                                  bind_window=bind_window)
+    if movements.closed:
+        conflicts = unverified_debit_conflicts(body, movements.observed_amount, exact=True)
+        for owner, (_, cid) in movements.closed.items():
+            node = nodes[owner]
+            index = node['target_index']
+            original = hits[node['event_sequence']]
+            _require(index not in conflicts and body['targets'][index]['target_uid'] is not None
+                     and original.get('target') == cid, 'inconsistent closed HP allocation')
+            _verify_hit_identity(original, node, body['targets'][index])
     # Only after all windows, endpoints and allocations have been checked
     # can a registered original receive its own replayed amount, including
     # a certified zero. Unknowns retain their raw writes without a payment.
@@ -487,7 +496,7 @@ def _resolve_transfers(record, body, nodes, hits, observed_events, observations,
         index, number = node['target_index'], node['event_sequence']
         if number is None:
             continue
-        if not body['targets'][index]['verified']:
+        if not body['targets'][index]['verified'] and not (movements.closed and owner in movements.closed):
             resolutions[number] = None
             continue
         cid = hits[number].get('target')
@@ -517,6 +526,8 @@ def _commit(record, pending, batch, version, observed_events, target_observation
             fields.add('omitted_frames')
         if isinstance(body, dict) and 'interruptions' in body:
             fields.add('interruptions')
+            if 'closed_hp' in body:
+                fields.add('closed_hp')
             if 'write_windows' in body:
                 fields.add('write_windows')
         if isinstance(body, dict) and 'observations' in body:

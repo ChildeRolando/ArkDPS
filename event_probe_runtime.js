@@ -2600,7 +2600,7 @@ function atomicEmitHpCommit(tx,scope,end,rootId,unboundDebits){
    attributed_hp_debit:number(a.attributed_hp_debit),event_bound_hp_debit:number(a.event_bound_hp_debit),
    unattributed_hp_debit:number(a.unattributed_hp_debit),unbound_hp_debit:number(a.unbound_hp_debit)};
  });
- let interruptions,writeWindows;
+ let interruptions,writeWindows,closedHp;
  for(const ledger of tx.targets.values()){
   if(!ledger.interruption)continue;
   (interruptions??=[]).push(ledger.interruption);
@@ -2610,6 +2610,19 @@ function atomicEmitHpCommit(tx,scope,end,rootId,unboundDebits){
    (writeWindows??=[]).push({version:1,target:ledger.index,origin:finish.index,
     sequence:finish.sequence,owner:finish.owner,cut:!!check.cut,edges});
   }
+ }
+ // Publish only an already closed debit separated from a later gap by
+ // BOTH a transfer and an ordered event. Never promote the target, an
+ // open lethal writer, an inferred zero or an amount from a component.
+ if(complete&&interruptions)for(const frame of tx.frames.values()){
+  if(!frame.closedDebit||!frame.atomicEventBound||frame.scope.resourceIdentityUncertain)continue;
+  const ledger=atomicFindTarget(tx,frame.targetId),cut=ledger?.interruption;
+  if(!cut||!ledger.consistentUid||!ledger.uid||ledger.crossThreadDirty||ledger.outsideEnemyDomain||
+     ledger.unattributedHpDebit||ledger.unboundHpDebit||ledger.totalHpDebit!==ledger.attributedHpDebit||
+     ledger.eventBoundHpDebit!==ledger.attributedHpDebit||frame.hpSpan[1]>cut[1])continue;
+  const hit=frame.atomicHpEvent,barrier=tx.transfers[cut[1]]?.[4];
+  if(!Number.isSafeInteger(barrier)||hit.sequence>=barrier||hit.target!==ledger.subject?.id)continue;
+  (closedHp??=[]).push([frame.frameId,frame.entrySequence,hit.sequence,hit.target]);
  }
  const frames=Array.from(tx.frames.values(),frame=>({frame_id:frame.frameId,parent_frame_id:frame.parentFrameId,
   target_index:frame.targetIndex,
@@ -2704,6 +2717,7 @@ function atomicEmitHpCommit(tx,scope,end,rootId,unboundDebits){
   version:8,root_frame_id:rootId,complete,targets,frames,intervals,components,
   transfers:tx.transfers,...(observations?{observations}:{}),
   ...(interruptions?{interruptions}:{}),...(writeWindows?{write_windows:writeWindows}:{}),
+  ...(closedHp?{closed_hp:{version:1,windows:closedHp}}:{}),
   ...(omittedFrames?{omitted_frames:omittedFrames}:{}),component_omitted:componentOmitted}});
  if(!Number.isSafeInteger(receipt?.sequence)){
   // A native retention failure already blocks publication until the worker
@@ -2860,6 +2874,12 @@ function atomicFrameExit(scope,end){
    frame.hpEndpoints[1]=closing;
    if(!Number.isFinite(closing)||closing!==ledger.lastHpAfter)ledger.hpDiscontinuity??='child_exit_balance_changed';
   }
+  // Nothing is reread here. An unfinished wrapper can still transfer this
+  // debit to another scope. In that case a later close cannot seal it.
+  if(frame.atomicHpDebit>0&&frame.atomicHpEvent&&ledger&&frame.hpEndpoints[1]>0&&
+     !ledger.writerPending&&!ledger.hpDiscontinuity&&!ledger.crossThreadDirty&&
+     !scope.nestedCrossThreadActivity&&!scope.resourceIdentityUncertain&&sameMitigationTime(scope.when,end))
+   frame.closedDebit=true;
   atomicCaptureComponentFacts(frame,ledger,end);
   return;
  }

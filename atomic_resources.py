@@ -56,6 +56,7 @@ class _MovementEvidence:
     entry_bounds: dict
     hp_gap: bool
     hp_reconciled: bool
+    closed: dict | None = None
 
     def observed_amount(self, owner):
         """Sum of observed deductions only. Zero observations do not certify zero damage."""
@@ -361,6 +362,30 @@ def _detached_writer(witness, targets):
     return index
 
 
+def _closed_windows(body, nodes):
+    """Bind a returned owner to two independent cursors before an observed break."""
+    proof = body['closed_hp']
+    _require(body['complete'] and type(proof) is dict and proof.keys() == {'version', 'windows'}
+             and type(proof['version']) is int and proof['version'] == 1
+             and type(proof['windows']) is list and 0 < len(proof['windows']) <= len(nodes),
+             'invalid closed HP proof')
+    cuts = {index: origin for index, origin, _, _ in body['interruptions']}
+    owners, through = {}, {}
+    for row in proof['windows']:
+        _require(type(row) is list and len(row) == 4, 'invalid closed HP window')
+        owner, entry, exit_at, cid = row
+        _require(_integer(owner) and owner in nodes and owner not in owners
+                 and _integer(entry, zero=True) and _integer(exit_at) and entry < exit_at
+                 and type(cid) is str and 0 < len(cid) <= 128, 'invalid closed HP owner')
+        node = nodes[owner]
+        index = node['target_index']
+        _require(index in cuts and node['event_sequence'] == exit_at
+                 and exit_at < body['transfers'][cuts[index]][4], 'HP window crosses its boundary')
+        owners[owner] = (entry, cid)
+        through[index] = cuts[index]
+    return owners, through
+
+
 def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=None, trace=None, *, bind_window=None):
     """Replay each actual change under the innermost owner for that target.
 
@@ -394,6 +419,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             seen.add(index)
             if trace is not None:
                 trace.interrupt(index, stop, reason)
+    closed, through = _closed_windows(body, nodes) if 'closed_hp' in body else (None, None)
     # Closing HP, debits, recoveries and MaxHP net adjustment.
     balances = [[t['hp_before'], 0, 0, 0] for t in targets]
     primary = nodes[body['root_frame_id']]['target_index']
@@ -433,6 +459,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
         if previous != index:
             reconciled = False
             _require(not (targets[index]['verified'] or targets[previous]['verified']), 'ambiguous resource instance')
+            _require(not through or (index not in through and previous not in through), 'ambiguous closed instance')
             if trace is not None:
                 trace.interrupt(index, cursor, 'ambiguous_instance')
                 trace.interrupt(previous, cursor, 'ambiguous_instance')
@@ -485,7 +512,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
                 if reference is None and (kind == 'finish' or kind == 'rebase' and before != after):
                     trace.interrupt(index, cursor, 'missing_observation')
                 trace.observe(cursor, owner, index, kind, before, after, reference, witness)
-            if target['verified']:
+            if target['verified'] or (through and cursor < through.get(index, 0)):
                 _require(connected, 'disconnected HP transfer')
                 if kind == 'finish':
                     _require(reference is not None and node['event_sequence'] is not None,
@@ -538,6 +565,11 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             reconciled = False
             if trace is not None:
                 trace.interrupt(index, cursor, 'closing')
+        if closed and owner in closed:
+            debit = debits.get(owner)
+            _require(cursor <= through[index] and debit is not None and not debit.lethal and debit.total > 0
+                     and node['hp_endpoints'][1] == balances[index][0] and balances[index][0] > 0
+                     and node['hp_loss'] == debit.total, 'unproved closed HP debit')
         if targets[index]['verified']:
             _require(node['hp_endpoints'][1] == balances[index][0], 'disconnected frame HP closing')
             if last_change[index] < node['hp_span'][0]:
@@ -562,6 +594,8 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             order.append(node['event_sequence'])
             k = entry_positions[owner]
             bounds[owner] = (order[k - 1], order[k])
+            if closed and owner in closed:
+                _require(order[k - 1] <= closed[owner][0] < order[k], 'closed HP entry out of order')
         if owner in windows:
             if cuts is not None:
                 cuts.append((len(order), window['exit_sequence']))
@@ -596,13 +630,13 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             continue
         _require(type(endpoints) is list and len(endpoints) == 2
                  and all(n is None or _number(n) for n in endpoints), 'invalid frame HP endpoints')
-        if targets[index]['verified']:
+        if targets[index]['verified'] or (closed and key in closed):
             _require(all(_number(n, positive=True) for n in endpoints)
                      and endpoints[0] == balances[index][0], 'disconnected frame HP opening')
         same_instance = node['target_uid'] == targets[index]['target_uid']
         if not same_instance or endpoints[0] is None or endpoints[0] != balances[index][0]:
             reconciled = False
-        if targets[index]['verified']:
+        if targets[index]['verified'] or (through and index in through):
             _require(same_instance, 'transfer frame changed target')
         elif not same_instance:
             uid = node['target_uid']
@@ -653,7 +687,7 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             _require(not target['verified'], 'target differs from its transfer journal')
     if 'write_windows' in body:
         _replay_write_windows(body, nodes, trace, owner_steps)
-    return _MovementEvidence(debits, linked, stationary, bounds, hp_gap, reconciled)
+    return _MovementEvidence(debits, linked, stationary, bounds, hp_gap, reconciled, closed)
 
 
 def _nonnegative_fixed_bits(value):
