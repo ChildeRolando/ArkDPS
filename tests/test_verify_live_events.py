@@ -1745,8 +1745,17 @@ def test_generic_native_f32_profiles_share_identical_math_but_bind_the_actual_re
     pc = module.check_pc_f32_counters(events, publications, source_domain='owned')
     assert pc == module.check_native_f32_counters(events, publications, reader_profile='native_pc', source_domain='owned')
     android = module.check_native_f32_counters(events, publications, reader_profile='android', source_domain='owned')
+    from event_probe import assemble_probe_source
+    root = Path(module.__file__).resolve().parents[1]
+    pc_writer = assemble_probe_source('native_pc', directory=root)
+    android_writer = assemble_probe_source('mumu', directory=root)
+    assert pc['source_domain_evidence']['shared_runtime_path'] == str(root / pc_writer.runtime_file)
+    assert pc['source_domain_evidence']['shared_runtime_sha256'] == pc_writer.runtime_sha256
+    expected = deepcopy(pc)
+    expected['source_domain_evidence'].update(shared_runtime_path=str(root / android_writer.runtime_file),
+                                              shared_runtime_sha256=android_writer.runtime_sha256)
     different_evidence = {'scope', 'reader_profile', 'storage_dtype_evidence'}
-    assert {k:v for k,v in pc.items() if k not in different_evidence} == {k:v for k,v in android.items() if k not in different_evidence}
+    assert {k:v for k,v in expected.items() if k not in different_evidence} == {k:v for k,v in android.items() if k not in different_evidence}
     assert android['reader_profile'] == 'android' and android['scope'] == 'independently_audited_android_published_counter_window'
     assert Path(android['storage_dtype_evidence']['reader_path']).name == 'collector.py'
     assert Path(pc['storage_dtype_evidence']['reader_path']).name == 'probe_native_pc_rows.py'
@@ -1755,6 +1764,24 @@ def test_generic_native_f32_profiles_share_identical_math_but_bind_the_actual_re
         assert result['source_identity_verified'] is result['native_counter_from_zero_verified'] is False
         assert result['independent_input_guard_required'] is True
         assert result['closed_source_update_instructions_verified'] is result['tolerance_fallback_used'] is False
+
+
+@pytest.mark.parametrize('profile,other,filename', [
+    ('native_pc', 'android', 'event_probe_runtime.js'),
+    ('android', 'native_pc', 'mumu/event_probe_runtime.js'),
+])
+def test_owned_counter_rule_cannot_be_borrowed_from_the_other_writer(monkeypatch, profile, other, filename):
+    events, publications = owned_f32_model_window()
+    broken = Path(module.__file__).resolve().parents[1] / filename
+    original = Path.read_bytes
+
+    def read(path):
+        return b'// missing own contract' if path == broken else original(path)
+
+    monkeypatch.setattr(Path, 'read_bytes', read)
+    with pytest.raises(ValueError, match='owned-source contract changed'):
+        module.check_native_f32_counters(events, publications, reader_profile=profile, source_domain='owned')
+    assert module.check_native_f32_counters(events, publications, reader_profile=other, source_domain='owned')['exact']
 
 
 @pytest.mark.parametrize('profile', ['mumu', 'unknown', None, True, []])

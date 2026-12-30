@@ -102,9 +102,11 @@ def check_native_f32_counters(events, publications, *, source_domain='all', read
     root = Path(__file__).resolve().parents[1]
     if reader_profile == 'native_pc':
         reader = root / 'native_pc' / 'probe_native_pc_rows.py'
+        runtime = root / 'event_probe_runtime.js'
         scope = 'selected_guarded_native_pc_published_counter_window'
     elif reader_profile == 'android':
         reader = root / 'collector.py'
+        runtime = root / 'mumu' / 'event_probe_runtime.js'
         scope = 'independently_audited_android_published_counter_window'
     else:
         raise ValueError('unknown native f32 reader profile; choose native_pc or android')
@@ -117,9 +119,11 @@ def check_native_f32_counters(events, publications, *, source_domain='all', read
 
     if source_domain not in ('all', 'owned'):
         raise failure('unknown PC f32 source domain; choose all or owned')
-    runtime = Path(__file__).resolve().parents[1] / 'event_probe_runtime.js'
+    # The owned-source rule is shared, but each platform ships its own writer.
+    # Check and fingerprint the same bytes. Never borrow the other platform's rule.
+    runtime_bytes = runtime.read_bytes()
     own_contract = "function own(id){return id!==null&&(id.startsWith('char_')||id.startsWith('token_'));}"
-    if source_domain == 'owned' and own_contract not in runtime.read_text(encoding='utf-8').splitlines():
+    if source_domain == 'owned' and own_contract not in runtime_bytes.decode('utf-8').splitlines():
         raise failure('shared owned-source contract changed; PC f32 owned domain requires review')
     from source_classification import classify_unmapped_source
 
@@ -266,7 +270,7 @@ def check_native_f32_counters(events, publications, *, source_domain='all', read
                 all_native_rows_format_validated=True, validated_native_row_count=validated_rows,
                 ordered_raw_event_count=len(events), original_event_order_preserved=True,
                 source_domain_evidence=dict(shared_runtime_path=str(runtime),
-                    shared_runtime_sha256=sha256(runtime.read_bytes()).hexdigest(),
+                    shared_runtime_sha256=sha256(runtime_bytes).hexdigest(),
                     owned_source_rule=own_contract,
                     classification_path=str(Path(__file__).resolve().parents[1] / 'source_classification.py'),
                     classification_sha256=sha256((Path(__file__).resolve().parents[1] / 'source_classification.py').read_bytes()).hexdigest()),
