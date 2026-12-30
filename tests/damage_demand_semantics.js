@@ -73,7 +73,7 @@ function nestedBuff(kind,capture){
    }
   }finally{c.__arkdpsOwnedRead=read;held.restore();}
  }
- assert.equal(evaluate('stacks.has(1)||atomicShieldBuffScopes.has(1)'),false);
+ assert.equal(evaluate('stacks.has(1)||atomicShieldCopyQuality().atomic_shield_copy_diagnostics.pending_buff_windows!==0'),false);
  if(child.atomicFrameId){f.write(inner.add(0x48),-10n<<32n);writeHp(second,90);}
  apply.onLeave.call(child);f.write(outer.add(0x48),-10n<<32n);writeHp(first,90);apply.onLeave.call(parent);
  assert.equal(evaluate('activeApplyScopes.has(1)||activeModifiers.has(1)||active!==0'),false);

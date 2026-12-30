@@ -168,6 +168,18 @@ function applyBlocks(f, {source,explicit,target,mod,incoming,layers,fault,type=1
     if(ref)f.write(ref,generation+1);
     buffTake.onEnter.call(owner,[buff,mod]);
     if(ref)f.write(ref,generation);
+    // A re-entrant call can use the identical Buff and Modifier addresses.
+    // Invalidate only its opening. Restore the fields before BlockDamage.
+    let inner;
+    if(fault==='nested_stale'||fault==='nested_no_modifier'||fault==='sibling_closed'||fault==='crossed_buff'){
+      inner=call();
+      const targetUid=mod.add(0x18).readU32();
+      if(fault==='nested_stale')f.write(mod.add(0x18),targetUid+1);
+      buffTake.onEnter.call(inner,[buff,['nested_no_modifier','sibling_closed'].includes(fault)?f.ptr(0):mod]);
+      f.write(mod.add(0x18),targetUid);
+      if(fault==='sibling_closed'){buffTake.onLeave.call(inner);inner=null;}
+      if(fault==='crossed_buff')buffTake.onLeave.call(owner);
+    }
     if(fault==='replaced_key')f.write(buff.add(0x208),f.text(keyPrefix+i));
     if(fault==='replaced_buff')f.write(buff.add(0x218),900+i);
     if(fault==='replaced_caster')f.write(buff.add(0x18),explicit);
@@ -177,7 +189,11 @@ function applyBlocks(f, {source,explicit,target,mod,incoming,layers,fault,type=1
       writeModifier(cp,oracle.assign_copy);
       assign.onEnter.call(a,[node,bb,cp,f.ptr(BigInt(oracle.resource_bits)),f.ptr(BigInt(oracle.absorbed_bits))]);
       f.write(slots.add(0x28),oracle.blackboard_after.dynamic);
+      if(fault==='crossed_assign'){
+        inner=call();buffTake.onEnter.call(inner,[buff,f.ptr(0)]);
+      }
       assign.onLeave.call(a);
+      if(fault==='crossed_assign'){buffTake.onLeave.call(inner);inner=null;}
     } else f.write(slots.add(0x28),oracle.blackboard_after.dynamic);
     writeModifier(embedded,oracle.final);
     if (!oracle.assign_copy) {
@@ -185,11 +201,15 @@ function applyBlocks(f, {source,explicit,target,mod,incoming,layers,fault,type=1
       if (fault === 'mutated_extra') f.write(embedded.add(0x50),BigInt(oracle.final.extra)+1n);
       if (fault === 'mutated_value') f.write(embedded.add(0x30),BigInt(oracle.final.value)+1n);
     }
+    if(fault==='crossed_execute'){
+      inner=call();buffTake.onEnter.call(inner,[buff,f.ptr(0)]);
+    }
     block.onLeave.call(exec);
     state=oracle.final;
     writeModifier(mod,state);
     if(fault==='late_key')f.write(buff.add(0x208),f.text(keyPrefix+i));
-    buffTake.onLeave.call(owner);
+    if(inner)buffTake.onLeave.call(inner);
+    if(fault!=='crossed_buff')buffTake.onLeave.call(owner);
     observations.push({entry:oracle.initial,exit:oracle.final,assignment:oracle.absorbed_bits});
   }
   return {state,observations};

@@ -35,7 +35,8 @@ for (const fault of ['skip_assignment','foreign_copy','mutated_extra','mutated_v
 for (const fault of ['late_entry','early_debit','late_change','late_extra','ambiguous','no_formula'])
   configs['layer_'+fault]={layers:[5,11],incoming:61,fault};
 for(const fault of ['stale_buff_source','stale_modifier_source','stale_modifier_target','replaced_key',
-                    'replaced_buff','replaced_caster','late_key'])configs[fault]={layers:[10],fault};
+                    'replaced_buff','replaced_caster','late_key','nested_stale','nested_no_modifier',
+                    'sibling_closed','crossed_buff','crossed_assign','crossed_execute'])configs[fault]={layers:[10],fault};
 const cases={};
 for (const [name,config] of Object.entries(configs)) {
   const owned=run(config), direct=run({...config,owned:false});
@@ -91,7 +92,9 @@ def test_only_positive_assignments_move_the_accumulator(flows, case, loss, shiel
 
 
 @pytest.mark.parametrize('fault', ['stale_buff_source', 'stale_modifier_source', 'stale_modifier_target',
-                                   'replaced_key', 'replaced_buff', 'replaced_caster', 'late_key'])
+                                   'replaced_key', 'replaced_buff', 'replaced_caster', 'late_key',
+                                   'nested_stale', 'nested_no_modifier', 'crossed_buff',
+                                   'crossed_assign', 'crossed_execute'])
 def test_buff_opening_is_required_but_cannot_prove_a_payment(flows, fault):
     sample = flows[fault]
     hp, result = resolve(sample)
@@ -99,6 +102,14 @@ def test_buff_opening_is_required_but_cannot_prove_a_payment(flows, fault):
     assert not result.shield_total_known
     assert receipt(sample)['hit_accumulator'] is None
     assert sample['mark']['atomic_shield_copy_diagnostics']['linked_layers'] == 0
+    assert sample['mark']['atomic_shield_copy_diagnostics']['pending_buff_windows'] == 0
+
+
+def test_empty_nested_invocation_releases_its_own_position(flows):
+    hp, decision = resolve(flows['sibling_closed'])
+    assert hp == 30 and decision.shield_total_known and decision.shield == 10
+    diag = flows['sibling_closed']['mark']['atomic_shield_copy_diagnostics']
+    assert diag['linked_layers'] == 1 and diag['pending_buff_windows'] == 0
 
 
 @pytest.mark.parametrize('fault', ['skip_assignment', 'foreign_copy', 'mutated_extra', 'mutated_value', 'late_extra'])

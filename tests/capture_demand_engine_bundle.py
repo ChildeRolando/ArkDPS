@@ -336,7 +336,7 @@ if(OPTIONS_OBJECT.callbacks && OPTIONS_OBJECT.pub_every<OPTIONS_OBJECT.count){
 }
 // Snapshot outside the measured callback interval. The quality helper copies
 // nested reasons and samples so the closing state cannot mutate the opening.
-const callbackState=()=>f.vm.runInContext('({sequence,epoch,active,captureCallbacks,stacks:stacks.size,activeHooks:activeHooks.size,atomicShieldBuffScopes:atomicShieldBuffScopes.size,...atomicShieldCopyQuality()})',f.context);
+const callbackState=()=>f.vm.runInContext('({sequence,epoch,active,captureCallbacks,stacks:stacks.size,activeHooks:activeHooks.size,activeApplyScopes:activeApplyScopes.size,...atomicShieldCopyQuality()})',f.context);
 const opening=OPTIONS_OBJECT.atomic_pressure?callbackState():null;
 // A local consumer. Exercise the real bounded journal, wire serialization,
 // served watermark, producer ACK and certificate retirement. Save what was

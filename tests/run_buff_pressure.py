@@ -211,7 +211,7 @@ def verify_callback_state(data, counts, disable_buff_leaf):
             ('after', 1 + delta, outcome['sequence'], min(windows, 1_000_000))):
         snapshot = state[when]
         expect(snapshot, sequence=sequence, epoch=epoch, active=0, captureCallbacks=0,
-               stacks=0, activeHooks=0, atomicShieldBuffScopes=0,
+               stacks=0, activeHooks=0, activeApplyScopes=0,
                atomic_shield_copy_ready=True, atomic_shield_copy_error=None)
         expect(snapshot['atomic_shield_copy_diagnostics'], buff_windows=opened,
                buff_windows_closed=opened, pending_buff_windows=0, execute_windows=0,
