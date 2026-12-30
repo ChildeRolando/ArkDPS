@@ -155,6 +155,11 @@ def test_native_hooks_missing_from_portable_fail_before_loading(tmp_path):
     metadata.mkdir()
     (metadata / 'release.json').write_text('{}')
     source = event_source.PcEventSource(tmp_path / 'state', collector_root=tmp_path / 'collector')
+    for backend in ('native', 'frida'):
+        with pytest.raises(ValueError, match='requires a C8 manifest'):
+            source.select(enabled=True, backend=backend)
+        assert source.runtime is None
+    (metadata / 'release.json').write_text('{"pc_settlement_version":8}')
     factory = source.select(enabled=True, backend='native')
     with pytest.raises(RuntimeError, match='缺少 ArkPie PC 采集组件'):
         factory(object(), None)

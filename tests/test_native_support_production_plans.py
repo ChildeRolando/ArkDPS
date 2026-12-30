@@ -28,7 +28,10 @@ _ORDINARY_PLAN_NAMES=frozenset(('AttackInfo.GetFinalAtk','BObject.OnRecycle','Ba
 
 @pytest.fixture(scope='module')
 def walker(tmp_path_factory):
-    tmp_path = tmp_path_factory.mktemp('ledger-plans')
+    return _build_walker(tmp_path_factory.mktemp('ledger-plans'))
+
+
+def _build_walker(tmp_path, *, historical=False):
     clang=Path('C:/Program Files/AMD/ROCm/6.2/bin/clang++.exe')
     compiler=([str(clang),'--target=x86_64-w64-windows-gnu','--sysroot=C:/msys64/ucrt64',
                '-femulated-tls','-fuse-ld=lld','--rtlib=libgcc','-pthread','-Wl,--stack,16777216']
@@ -39,8 +42,15 @@ def walker(tmp_path_factory):
     if compiler is None or header is None or node is None:pytest.skip('requires cached compiler/JSON and Node; no download')
     assert sha256(header.read_bytes()).hexdigest()=='9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6'
     native=ROOT/'native_pc/native_event_runtime';binary=tmp_path/'all-support-plans.exe'
+    includes=[]
+    if historical:
+        # The v5 fixture uses the last mixed adapter from legacy_probe_inputs.js.
+        # Only its plan decoder differs. Keep the byte walker and inputs intact.
+        path='9272b9271786672fb9980710ccedb8d5ad540688:native_pc/native_event_runtime/engine_capture_plan.h'
+        (tmp_path/'engine_capture_plan.h').write_bytes(subprocess.check_output(['git','show',path], cwd=ROOT))
+        includes=['-I',str(tmp_path)]
     build=subprocess.run([*compiler,'-std=c++17','-static','-O2','-Wall','-Wextra','-Werror',
-        '-I',str(native),'-I',str(header.parent),str(ROOT/'tests/native_support_production_plan_walk.cpp'),
+        *includes,'-I',str(native),'-I',str(header.parent),str(ROOT/'tests/native_support_production_plan_walk.cpp'),
         str(native/'native_capture.cpp'),'-o',str(binary)],capture_output=True,text=True,timeout=60)
     assert build.returncode==0,build.stdout+build.stderr
     caps=tmp_path/'capabilities.json';caps.write_bytes(subprocess.check_output([str(binary)],timeout=10))
@@ -223,6 +233,14 @@ def test_native_hp_core_has_no_total_graph_but_keeps_original_sources_and_receip
                for p in inputs['plans'])
     assert not any(f['role'].startswith(('total.raw_', 'total.gates.', 'trace.', 'support.'))
                    for p in inputs['plans'] for f in p['fields'])
+    # The current PC collector must fail closed for an archived v1 Buff plan.
+    buff=next(p for p in inputs['plans'] if p['name']=='Buff.OnTakeDamage')
+    assert buff['buff_identity_demand']==1 and len(buff['fields'])==42
+    rejected=subprocess.run([str(binary), str(fixture)], capture_output=True, timeout=20)
+    assert rejected.returncode==5
+    assert json.loads(rejected.stdout)=={'result':'PRODUCTION_COMPILE_REJECTED','errors':[
+        {'name':'Buff.OnTakeDamage','error':'unsupported Buff identity demand'}]}
+    _, binary, _ = _build_walker(tmp_path, historical=True)
     result = json.loads(subprocess.check_output([str(binary), str(fixture)], timeout=20))
     assert result['result'] == 'PASS_COMPILE_AND_AVAILABLE_OWNED_WALKS'
     assert len(result['walks']) == len(inputs['observations']) == 58

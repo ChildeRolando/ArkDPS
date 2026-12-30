@@ -1,4 +1,4 @@
-"""Unmodified real helper + real C++ capture/QuickJS owned primitives; no game."""
+"""Retired shield helper + current C++ capture/QuickJS owned primitives; no game."""
 from pathlib import Path
 from hashlib import sha256
 import json
@@ -19,7 +19,12 @@ else:
     from native_ledger_quickjs import native_ledger_stage
     stage=native_ledger_stage(OUT)
 assert sha256((stage/'json.hpp').read_bytes()).hexdigest()=='9bea4c8066ef4a1c206b2be5a36302f8926f7fdc6087af5d20b417d0cf103ea6'
-runtime=(ROOT/'event_probe_runtime.js').read_text(encoding='utf-8')
+# The retired full-shield observer is a test input, never part of the PC package.
+# Keep its actual source and digest with the receipt alongside the current C++.
+runtime_path=OUT/'archived_runtime.js'
+runtime_path.write_bytes(subprocess.check_output(['node', '-e',
+    "process.stdout.write(require('./tests/legacy_probe_inputs').archivedProbe('event_probe_runtime.js'))"], cwd=ROOT))
+runtime=runtime_path.read_text(encoding='utf-8')
 def extract(start,end):return runtime[runtime.index(start):runtime.index(end,runtime.index(start))]
 helper=extract('function atomicShieldChainReentry(', 'function atomicShieldChainReentryEqual(')
 bulk=extract('function atomicShieldChainBytes(', 'function atomicShieldCaptureReject(')
@@ -57,7 +62,7 @@ print(JSON.stringify({result,full_helper_result:control}));
 '''
 objects=[stage/f'object-{i}.o'for i in range(5)]
 sources={**({'old':args.legacy_source.resolve()}if args.legacy_source else{}),'new':native/'native_capture.cpp'}
-reports={};commands={};inputs=[Path(__file__),ROOT/'tests/shield_reentry_quickjs.cpp',ROOT/'event_probe_runtime.js',stage/'json.hpp',*objects,*(stage/'quickjs-headers').glob('*.h'),*native.glob('*.h')]
+reports={};commands={};inputs=[Path(__file__),ROOT/'tests/shield_reentry_quickjs.cpp',runtime_path,stage/'json.hpp',*objects,*(stage/'quickjs-headers').glob('*.h'),*native.glob('*.h')]
 for name,capture in sources.items():
     script=OUT/f'{name}.js';script.write_text(prelude+bulk+helper+bench.replace('MODES','[false]'if name=='old'else'[false,true]'),encoding='utf-8')
     binary=OUT/f'{name}.exe'

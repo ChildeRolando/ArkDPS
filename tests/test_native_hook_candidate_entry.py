@@ -25,7 +25,7 @@ def candidate(monkeypatch, tmp_path):
     meta = tmp_path / 'metadata'
     meta.mkdir()
     manifest = meta / 'release.json'
-    manifest.write_text(json.dumps(dict(native_pc_native_hooks=PROFILE)), encoding='utf-8')
+    manifest.write_text(json.dumps(dict(pc_settlement_version=8, native_pc_native_hooks=PROFILE)), encoding='utf-8')
     from native_pc import native_hook_source
     verified = []
     monkeypatch.setattr(native_hook_source, 'native_hook_binary', lambda path: verified.append(path) or root / 'owned-test.dll')
@@ -211,6 +211,10 @@ def test_other_portable_variants_keep_denial_without_importing_absent_hook_modul
         return original_import(name, *args, **kwargs)
     monkeypatch.setattr(builtins, '__import__', guarded_import)
     source = PcEventSource(tmp_path / 'state', collector_root=root)
+    with pytest.raises(ValueError, match='requires a C8 manifest'):
+        source.select(enabled=True, backend='native')
+    assert source.runtime is None
+    (metadata / 'release.json').write_text(json.dumps(dict(manifest, pc_settlement_version=8)))
     factory = source.select(enabled=True, backend='native')
     with pytest.raises(RuntimeError, match='不从便携包加载'):
         factory(None, None)
@@ -219,7 +223,7 @@ def test_other_portable_variants_keep_denial_without_importing_absent_hook_modul
 
 def test_release_backend_keeps_saved_platform_and_backend_selectable(candidate, tmp_path):
     root, manifest, verified = candidate
-    manifest.write_text(json.dumps(dict(native_pc_native_hooks=dict(PROFILE,
+    manifest.write_text(json.dumps(dict(pc_settlement_version=8, native_pc_native_hooks=dict(PROFILE,
         scope='official-pc', experimental=False, performance_verified=True,
         autochess_handoff_verified=True))), encoding='utf-8')
     assert entry.native_hook_package_profile(root)['scope'] == 'official-pc'
@@ -239,7 +243,7 @@ def test_release_backend_keeps_saved_platform_and_backend_selectable(candidate, 
 def test_release_no_game_root_reports_configuration(candidate, tmp_path):
     from native_pc.event_source import PcEventSource
     root, manifest, verified = candidate
-    manifest.write_text(json.dumps(dict(native_pc_native_hooks=dict(PROFILE,
+    manifest.write_text(json.dumps(dict(pc_settlement_version=8, native_pc_native_hooks=dict(PROFILE,
         scope='official-pc', experimental=False, performance_verified=True,
         autochess_handoff_verified=True))), encoding='utf-8')
     source = PcEventSource(tmp_path / 'release-state', collector_root=root)
