@@ -22,7 +22,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from release_identity import candidate_head
-from native_pc.internal_entry import HOST_NAME, HOST_PATH
+from native_pc.internal_entry import DEV_LABEL, HOST_NAME, HOST_PATH
 # The vendored upstream also owns a regular package named tools.
 sys.path.insert(0, str(ROOT / 'tools'))
 from frida_gadget_asset import stage_gadget, gadget_metadata
@@ -357,7 +357,7 @@ def verify_native_hooks_candidate(bundle, inputs, environment):
                 worker_commands=list(commands), frida=None, frida_import_blocked=True,
                 effective_platform='native_pc', effective_backend='native', game_connected=False,
                 desktop_started=False, performance_verified=False, autochess_handoff_verified=False,
-                atomic_hit_evidence=True)
+                pc_settlement_version=8)
 
 
 def verify_native_hooks_release(bundle, inputs, environment):
@@ -370,9 +370,9 @@ from event_probe import assemble_probe_source
 from event_observer import NativePcFridaObserver
 from native_pc.frida_runtime import NativePcFridaRuntime
 from native_pc.native_hook_source import prepare_native_hook_material
-from native_pc.internal_entry import atomic_hit_evidence
+from native_pc.internal_entry import pc_ledger_installed
 root = Path.cwd() / 'collector'
-assert atomic_hit_evidence(root)
+assert pc_ledger_installed(root)
 material = prepare_native_hook_material(root)
 pc = assemble_probe_source('native_pc')
 android = assemble_probe_source('mumu')
@@ -528,9 +528,6 @@ def verify_cooperative_candidate(bundle, inputs, environment):
     return dict(runtime_source=identity, frida=FRIDA_VERSION, saved_backend='frida',
                 effective_backend='native', packaged_cli_options=True, packaged_cooperative_producer=True,
                 game_connected=False)
-
-
-DEV_LABEL = re.compile(r'[1-9][0-9]{0,8}')
 
 
 def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
@@ -779,10 +776,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         if not with_native_events:
             manifest['update_protocol'] = UPDATE_PROTOCOL
         manifest['frida_server'] = dict(path=FRIDA_SERVER_PATH, source=FRIDA_SERVER_URL, sha256=FRIDA_SERVER_SHA256)
-    if with_native_hooks:
-        manifest.update(atomic_ledger_wire=True, atomic_hp_main=True,
-                        atomic_hp_core=True, atomic_nominal_result=True, atomic_hit_evidence=True)
-    elif with_events:
+    if with_native_hooks or with_events:
         manifest['pc_settlement_version'] = 8
     if dev_label is not None:
         # A development build is not a release: keep the baseline version (no

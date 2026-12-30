@@ -24,8 +24,7 @@ FIXTURE_REQUIRED = (
     'atomic_hp.py', 'atomic_components.py', 'atomic_resources.py', 'damage_settlement.py',
     'terminal_counters.py', 'boss_catalog.py',
 )
-C8 = dict(dev_build_label='61', atomic_ledger_wire=True, atomic_hp_main=True,
-          atomic_hp_core=True, atomic_nominal_result=True, atomic_hit_evidence=True)
+C8 = dict(dev_build_label='61', pc_settlement_version=8)
 
 
 def hashed(path):

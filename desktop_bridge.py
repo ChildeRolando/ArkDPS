@@ -344,11 +344,6 @@ def team_totals(statistics):
 DESKTOP_PER_HIT_LIMIT = 20000
 
 
-def _atomic_ledger_wire_enabled():
-    from native_pc.internal_entry import atomic_hit_evidence
-    return atomic_hit_evidence(ROOT)
-
-
 def _atomic_hp_contact(observation):
     """First observed positive counter, independent of ACK and per-hit logs."""
     if observation.kind != 'sample' or not isinstance(observation.sample, dict):
@@ -2831,7 +2826,8 @@ class CollectionWorker:
                 preserved_read_error = None
                 last_transient_transition = {}
                 # Per-hit logging is bounded independently of payment.
-                atomic_wire = _atomic_ledger_wire_enabled()
+                from native_pc.internal_entry import pc_ledger_installed
+                log_pc_ledger = pc_ledger_installed(ROOT)
                 per_hit_written = 0
                 contact_generation = None
 
@@ -2900,7 +2896,7 @@ class CollectionWorker:
                         observe_environment(value.get('diagnostics', {}), current_config)
                     if kind == 'lifecycle_observation':
                         sampling_observation = (value.feed, value.sequence, value.kind, value.reason)
-                        if (atomic_wire and current_config is not None and current_config.platform == 'native_pc'
+                        if (log_pc_ledger and current_config is not None and current_config.platform == 'native_pc'
                                 and contact_generation != (value.feed, value.generation)):
                             contact = _atomic_hp_contact(value)
                             if contact is not None:
@@ -2915,7 +2911,7 @@ class CollectionWorker:
                                 if 'gap' in transition:
                                     last_transient_transition[transition] = now
                             last_lifecycle = value.kind
-                    if (atomic_wire and current_config is not None and current_config.platform == 'native_pc'
+                    if (log_pc_ledger and current_config is not None and current_config.platform == 'native_pc'
                             and self.debug_mode and per_hit_written < DESKTOP_PER_HIT_LIMIT):
                         if kind == 'lifecycle_observation':
                             batch = (value.events or {}).get('drain')

@@ -244,6 +244,8 @@ def test_safe_candidate_check_runs_only_embedded_python_offline(tmp_path, monkey
         return SimpleNamespace(stdout='\n'.join(json.dumps(v) for v in replies()), returncode=0)
     monkeypatch.setattr(package.subprocess, 'run', run)
     result = package.verify_native_hooks_candidate(bundle, inputs, {})
+    assert result['pc_settlement_version'] == 8
+    assert not any(key.startswith('atomic_') for key in result)
     assert len(calls) == 2  # imports/manifest, then worker hello/snapshot/quit
     assert 'prepare_native_hook_material(root)' in calls[0][0][calls[0][0].index('-c') + 1]
     assert '--offline' in calls[1][0]

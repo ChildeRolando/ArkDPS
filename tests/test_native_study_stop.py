@@ -20,7 +20,7 @@ def test_scaling_arm_is_opt_in_and_invalidates_a_prepared_observer(monkeypatch):
     for name in ('ARKDPS_STUDY_NATIVE_SETTLEMENT', 'ARKDPS_STUDY_NATIVE_SCALE',
                  'ARKDPS_TRACE_HP_CONTEXT', 'ARKDPS_STUDY_APPLY_RESULTS'):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(internal_entry, 'atomic_hit_evidence', lambda root: True)
+    monkeypatch.setattr(internal_entry, 'portable_manifest', lambda root: dict(pc_settlement_version=8))
     monkeypatch.setattr(source, 'assemble_probe_source', lambda *args, **kw: SimpleNamespace(source='LEDGER'))
     root = Path(__file__).resolve().parents[1]
     def material():

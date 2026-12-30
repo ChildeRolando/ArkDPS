@@ -4,13 +4,17 @@ import json
 from pathlib import Path
 import re
 
-from native_pc.internal_entry import (
-    ATOMIC_DIAGNOSTICS_KEY, ATOMIC_HP_CORE_KEY, ATOMIC_HP_MAIN_KEY, ATOMIC_LEDGER_WIRE_KEY,
-    ATOMIC_NOMINAL_RESULT_KEY, ATOMIC_SHIELD_TOTAL_KEY, ATOMIC_SUPPORT_BATCH_KEY,
-    ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY, DEV_BUILD_LABEL_KEY, portable_manifest,
-)
+from native_pc.internal_entry import DEV_BUILD_LABEL_KEY, portable_manifest
 
 
+ATOMIC_LEDGER_WIRE_KEY = 'atomic_ledger_wire'
+ATOMIC_HP_MAIN_KEY = 'atomic_hp_main'
+ATOMIC_HP_CORE_KEY = 'atomic_hp_core'
+ATOMIC_NOMINAL_RESULT_KEY = 'atomic_nominal_result'
+ATOMIC_SHIELD_TOTAL_KEY = 'atomic_shield_total'
+ATOMIC_DIAGNOSTICS_KEY = 'atomic_diagnostics'
+ATOMIC_SUPPORT_BATCH_KEY = 'atomic_support_batch'
+ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY = 'atomic_support_batch_collection_only'
 ATOMIC_SUPPORT_UNIVERSE_SHA256 = 'c0381daa9d685c913c4a30131ffd70cda35b87d5903e559f1f901d78b39eee22'
 ATOMIC_SUPPORT_CATALOG = Path(__file__).with_name('atomic_support_catalog.json')
 

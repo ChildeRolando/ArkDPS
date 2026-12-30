@@ -333,8 +333,7 @@ def setup_probe(tmp_path, monkeypatch):
                  'event_probe_autochess.js'):
         (source_root / name).write_bytes((ROOT / name).read_bytes())
     from native_pc import internal_entry
-    manifest = dict(dev_build_label='61', atomic_ledger_wire=True, atomic_hp_main=True,
-                    atomic_hp_core=True, atomic_nominal_result=True, atomic_hit_evidence=True)
+    manifest = dict(dev_build_label='61', pc_settlement_version=8)
     monkeypatch.setattr(internal_entry, 'portable_manifest',
                         lambda root: manifest if root == source_root else None)
     binary = source_root / 'source.dll'

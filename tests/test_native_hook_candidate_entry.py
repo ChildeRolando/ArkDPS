@@ -25,7 +25,8 @@ def candidate(monkeypatch, tmp_path):
     meta = tmp_path / 'metadata'
     meta.mkdir()
     manifest = meta / 'release.json'
-    manifest.write_text(json.dumps(dict(pc_settlement_version=8, native_pc_native_hooks=PROFILE)), encoding='utf-8')
+    manifest.write_text(json.dumps(dict(pc_settlement_version=8, dev_build_label='61',
+                                       native_pc_native_hooks=PROFILE)), encoding='utf-8')
     from native_pc import native_hook_source
     verified = []
     monkeypatch.setattr(native_hook_source, 'native_hook_binary', lambda path: verified.append(path) or root / 'owned-test.dll')

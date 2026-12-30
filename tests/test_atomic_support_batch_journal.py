@@ -16,7 +16,7 @@ def test_private_batch_startup_note_has_no_live_writer_or_authority():
     assert not hasattr(internal_entry, 'atomic_support_batch')
     assert not hasattr(desktop_bridge, '_atomic_support_batch_marker')
     with pytest.raises(ValueError, match='mixed PC'):
-        internal_entry._pc_ledger_manifest(dict(pc_settlement_version=8, atomic_support_batch={
+        internal_entry.require_standard_pc_ledger(dict(pc_settlement_version=8, atomic_support_batch={
             'version': 1, 'universe_sha256': 'a' * 64, 'selected_names': ['Chain.first.123', 'Chain.second.456']
         }))
 

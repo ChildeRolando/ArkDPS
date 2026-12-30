@@ -10,59 +10,35 @@ HOST_NAME = 'ArkDPS.NativeEventHost.exe'
 HOST_PATH = f'collector/native_pc/internal_event_host/{HOST_NAME}'
 NATIVE_HOOK_CANDIDATE_KEY = 'native_pc_native_hooks'
 PC_SETTLEMENT_KEY = 'pc_settlement_version'
-# The previous isolated PC build recorded a bundle of development capabilities.
-ATOMIC_LEDGER_WIRE_KEY = 'atomic_ledger_wire'
-ATOMIC_HP_MAIN_KEY = 'atomic_hp_main'
-ATOMIC_HP_CORE_KEY = 'atomic_hp_core'
-ATOMIC_NOMINAL_RESULT_KEY = 'atomic_nominal_result'
-ATOMIC_SHIELD_TOTAL_KEY = 'atomic_shield_total'
-ATOMIC_HIT_EVIDENCE_KEY = 'atomic_hit_evidence'
-ATOMIC_DIAGNOSTICS_KEY = 'atomic_diagnostics'
-ATOMIC_SUPPORT_BATCH_KEY = 'atomic_support_batch'
-ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY = 'atomic_support_batch_collection_only'
 # A development build carries this label instead of an rc version. The desktop
 # treats it as a non-release and disables in-app update.
 DEV_BUILD_LABEL_KEY = 'dev_build_label'
-
-
-def atomic_hit_evidence(root):
-    """Check the platform-specific wire identity, never a runtime or environment switch."""
-    return _pc_ledger_manifest(portable_manifest(Path(root)))
+DEV_LABEL = re.compile(r'[1-9][0-9]{0,8}')
 
 
 def require_standard_pc_ledger(manifest):
-    """Both installation and release checks use the same PC writer contract."""
+    """Every PC build uses this wire contract, including isolated study builds."""
+    if not isinstance(manifest, dict):
+        raise ValueError('invalid PC C8 manifest')
     version = manifest.get(PC_SETTLEMENT_KEY)
     if type(version) is not int or version != 8 or any(k.startswith('atomic_') for k in manifest):
         raise ValueError('invalid or mixed PC C8 manifest')
-    if 'update_protocol' in manifest and DEV_BUILD_LABEL_KEY in manifest:
-        raise ValueError('PC C8 release cannot be a development build')
+    profile = manifest.get(NATIVE_HOOK_CANDIDATE_KEY)
+    study = isinstance(profile, dict) and profile.get('scope') == 'official-pc-startup-test'
+    if study or DEV_BUILD_LABEL_KEY in manifest:
+        label = manifest.get(DEV_BUILD_LABEL_KEY)
+        if type(label) is not str or DEV_LABEL.fullmatch(label) is None:
+            raise ValueError('invalid PC C8 manifest development label')
+        if 'update_protocol' in manifest:
+            raise ValueError('PC C8 release cannot be a development build')
 
 
-def _pc_ledger_manifest(manifest):
-    if manifest is None:
+def pc_ledger_installed(root):
+    """Only installed PC builds write the bounded per-hit diagnostic log."""
+    manifest = portable_manifest(Path(root))
+    if manifest is None or (isinstance(manifest, dict) and PC_SETTLEMENT_KEY not in manifest):
         return False
-    if not isinstance(manifest, dict):
-        raise ValueError('invalid PC ledger manifest')
-    if PC_SETTLEMENT_KEY in manifest or 'update_protocol' in manifest:
-        require_standard_pc_ledger(manifest)
-        return True
-    if ATOMIC_HIT_EVIDENCE_KEY not in manifest:
-        return False
-    requested = manifest[ATOMIC_HIT_EVIDENCE_KEY]
-    if type(requested) is not bool:
-        raise ValueError('invalid atomic hit evidence declaration')
-    if not requested:
-        return False
-    if not all(manifest.get(key) is True for key in (
-            ATOMIC_LEDGER_WIRE_KEY, ATOMIC_HP_MAIN_KEY, ATOMIC_HP_CORE_KEY, ATOMIC_NOMINAL_RESULT_KEY)):
-        raise ValueError('atomic hit evidence requires the explicit HP core development profile')
-    if (any(manifest.get(key, False) is not False for key in (ATOMIC_SHIELD_TOTAL_KEY, ATOMIC_DIAGNOSTICS_KEY))
-            or ATOMIC_SUPPORT_BATCH_KEY in manifest or ATOMIC_SUPPORT_BATCH_COLLECTION_ONLY_KEY in manifest):
-        raise ValueError('atomic hit evidence excludes the complete shield and diagnostic profiles')
-    label = manifest.get(DEV_BUILD_LABEL_KEY)
-    if type(label) is not str or re.fullmatch(r'[1-9][0-9]{0,8}', label) is None:
-        raise ValueError('atomic hit evidence requires a labeled development build')
+    require_standard_pc_ledger(manifest)
     return True
 
 
@@ -73,8 +49,9 @@ def require_pc_ledger(root):
     if (root.name.casefold() != 'collector' and not (root.parent / 'metadata').exists()
             and manifest is None):
         return
-    if not _pc_ledger_manifest(manifest):
+    if not isinstance(manifest, dict) or PC_SETTLEMENT_KEY not in manifest:
         raise ValueError('PC live collection requires a C8 manifest')
+    require_standard_pc_ledger(manifest)
 
 
 def native_hook_package_profile(root):

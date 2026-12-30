@@ -90,7 +90,7 @@ def embedded_smoke(tmp_path, monkeypatch, **retired):
     assert calls == []
     receipt = package.verify_native_hooks_release(*args)
     assert len(calls) == 2
-    assert 'assert atomic_hit_evidence(root)' in calls[0][-1]
+    assert 'assert pc_ledger_installed(root)' in calls[0][-1]
     assert "pc.audit()['settlement_writer'] == 'ledger'" in calls[0][-1]
     assert "android.runtime_file != pc.runtime_file" in calls[0][-1]
     assert receipt['pc_settlement_version'] == 8 and receipt['mumu_assembly_version'] == 3
