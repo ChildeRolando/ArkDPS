@@ -77,9 +77,9 @@ class PcEventSource:
         key = Path(game_root).expanduser().resolve() if use_runtime else None
         if self.runtime is not None and (not use_runtime or key != self.game_root or backend != self.backend):
             self.close()
-        if enabled and (Path(self.collector_root).parent / 'metadata' / 'release.json').is_file():
-            # Validate the installed profile before selecting a transport or
-            # starting its watcher. Disabled and source-only feeds stay inert.
+        if use_runtime or (enabled and (Path(self.collector_root).parent / 'metadata' / 'release.json').is_file()):
+            # A missing manifest must not turn a damaged installation into a
+            # source checkout. Check before creating either live watcher.
             from native_pc.internal_entry import require_pc_ledger
             require_pc_ledger(self.collector_root)
         if enabled and self.observer_factory is not None:

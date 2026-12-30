@@ -150,6 +150,25 @@ def test_live_host_manifest_is_separate_from_the_controlled_build(tmp_path):
         internal_host(tmp_path / 'collector')
 
 
+@pytest.mark.parametrize('backend', ['frida', 'native'])
+@pytest.mark.parametrize('missing', ['metadata', 'release.json'])
+def test_partial_pc_install_cannot_start_a_watcher(tmp_path, monkeypatch, backend, missing):
+    root = tmp_path / 'collector'
+    root.mkdir()
+    if missing == 'release.json':
+        (tmp_path / 'metadata').mkdir()
+    calls = []
+    runtime = SimpleNamespace(start=lambda: calls.append('start'), close=lambda: calls.append('close'),
+                              observer_factory=object())
+    for name in ('_native_pc_hook_runtime', '_native_pc_frida_runtime'):
+        monkeypatch.setattr(event_source, name, lambda *_a, **_kw: runtime)
+    source = event_source.PcEventSource(tmp_path / 'state', collector_root=root)
+    with pytest.raises(ValueError, match='requires a C8 manifest'):
+        source.select(enabled=True, backend=backend, game_root=tmp_path / 'game')
+    assert not calls and source.runtime is None
+    assert source.select(enabled=False, backend=backend) is None
+
+
 def test_native_hooks_missing_from_portable_fail_before_loading(tmp_path):
     metadata = tmp_path / 'metadata'
     metadata.mkdir()
