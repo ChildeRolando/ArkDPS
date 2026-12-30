@@ -5099,7 +5099,11 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     }
     const closedSource=(this.tracksModifier||this.atomicSourceOwner)&&atomicCloseHpSource(this);
     if(this.ignore&&this.name!=='Entity.ApplyModifier')return;
-    const end=endStamp=time();
+    // Every observation still closes its own clock. Only a publisher uses
+    // the battle/round/owner graph. Unit, output and internal copy callbacks
+    // verify this invocation, but never supply the original's event scope.
+    const publishes=this.name==='Entity.ApplyModifier'||this.skillStart||this.skillEnd||this.friendlyShield;
+    const end=endStamp=time(false,!!publishes);
     if((this.name==='Entity.ApplyModifier')&&this.tracksModifier)this.atomicHpReturn=end;
     // Unwind the shield role even when this callback contradicted the owner.
     // No target/output fallback may attribute a hit to either identity.
