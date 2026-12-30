@@ -1546,9 +1546,9 @@ class DesktopState:
                 operator['recent_dps'] = None
 
         events_current = sample.get('event_status') in (None, 'ready', 'recording', 'finished')
-        observed, all_rates_observed = None, False
+        observed, contributions = None, {}
         if not character_counters and not terminal and team_recent is None:
-            observed, all_rates_observed = observed_live_damage_rate(
+            observed, contributions = observed_live_damage_rate(
                 statistics, operators, game_time, events_current=events_current)
 
         segment = previous['segment'] if same_battle else 0
@@ -1557,6 +1557,7 @@ class DesktopState:
             # A new deployment can shorten the window. A current hit ledger
             # can also keep the trace continuous when a counter is unavailable.
             had_rate = previous['team_recent_dps'] is not None or 'observed_team_recent_dps' in previous
+            all_rates_observed = observed is not None and len(contributions) == len(operators)
             lost_coverage = (
                 previous['team_total_damage'] is not None and team_total is None and not all_rates_observed
                 or had_rate and team_recent is None and observed is None and not terminal
@@ -1575,6 +1576,8 @@ class DesktopState:
             self.live_analysis['scope_label'] = scope_label
         if observed is not None:
             self.live_analysis['observed_team_recent_dps'] = observed
+            if observed > 0:
+                self.live_analysis['observed_contributions'] = contributions
         # A partial peak is a display fallback only. Never seed the full-team
         # maximum with a short window, even when its rate is higher.
         if peak is None and not character_counters:
