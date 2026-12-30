@@ -121,10 +121,27 @@ function run(first,count,mode,slots) {
     return result;
 }
 
+// Keep the whole batch on the guest. Only the completed receipt crosses ADB.
+// This primes the installed hooks. Each measured producer thread is new.
+function measure(name, first, count, mode, slots) {
+    const listeners = select(name);
+    let result, restored;
+    try {
+        const warm = run(0, 4, name === 'plain' ? 0 : 1, 64);
+        if (warm.error || warm.published !== (name === 'plain' ? 0 : 40))
+            throw Error('Fixture warmup failed');
+        result = run(first, count, mode, slots);
+    } finally {
+        restored = detach();
+    }
+    return {listeners, restored, result};
+}
+
 const finish = exclusive(detach);
 rpc.exports = {
     identity() {return {pid:Process.id,arch:Process.arch,platform:Process.platform,
                        frida:Frida.version,pointer_size:Process.pointerSize,library:lib.name};},
+    measure: exclusive(measure, true),
     select: exclusive(select),
     run: exclusive(run, true),
     finish,

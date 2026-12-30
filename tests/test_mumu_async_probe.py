@@ -40,6 +40,16 @@ const context = {
 };
 vm.runInNewContext(require('node:fs').readFileSync(process.argv[1], 'utf8'), context);
 const api = rpc.exports, run = () => api.run(0,1,1,16);
+assert.throws(() => api.measure('native',0,1,1,16), /warmup failed/);
+assert.equal(live.size,0);
+answer = '{"error":0,"published":40}';
+const sample = api.measure('native',0,4,1,64);
+assert.equal(sample.restored,true);
+assert.equal(sample.listeners,5);
+assert.equal(sample.result.published,40);
+assert.equal(live.size,0);
+disposals = 0;
+answer = '{"error":0}';
 assert.equal(api.select('native'),5);
 let checks = 0;
 during = () => {

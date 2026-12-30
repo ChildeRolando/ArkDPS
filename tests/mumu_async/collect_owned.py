@@ -15,14 +15,9 @@ def collect(api, receipt):
         raise RuntimeError('fixture changed')
 
     def case(name, backend, first, count, mode, slots):
-        listeners = api.select(backend)
-        try:
-            api.run(0, 4, int(backend != 'plain'), 64)
-            result = api.run(first, count, mode, slots)
-        finally:
-            restored = api.finish()
+        sample = api.measure(backend, first, count, mode, slots)
         receipt['cases'].append(dict(name=name, backend=backend, first=first, count=count, mode=mode,
-                                     slots=slots, listeners=listeners, restored=restored, result=result))
+                                     slots=slots, **sample))
 
     for i, order in enumerate(permutations(('plain', 'native', 'js'))):
         for backend in order:
