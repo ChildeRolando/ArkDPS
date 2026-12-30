@@ -85,11 +85,23 @@ struct ReplayWork {
         return result;
     }
 };
+struct TimingTable;
+struct PreparedReplay;
+struct BoundedReplayBatch {
+    bool active=false;unsigned issued=0,finalized=0,limit=32;
+    std::size_t first_size=0;
+    std::chrono::steady_clock::time_point deadline;
+    JSValue controller=JS_UNDEFINED,header=JS_UNDEFINED;
+    std::unique_ptr<PreparedReplay> pending;
+    std::exception_ptr native_failure;
+};
 struct Runtime {
     arkdps::Interceptor interceptor;
     std::uint64_t replayed_snapshot_bytes=0;
     ReplayWork replay_work;
     arkdps::EngineWorker worker;
+    std::unique_ptr<TimingTable> timing_table;
+    BoundedReplayBatch batch;
     std::unique_ptr<arkdps::capture::CaptureLanes> lanes;
     std::atomic<arkdps::capture::CaptureLanes*> ingress{nullptr};
     arkdps::capture::CaptureConfigurations configurations;
@@ -466,9 +478,11 @@ struct TimingThread {
     std::atomic<DWORD> owner{0};
     std::array<TimingCell, timing_cells> cells;
 };
+// Transport framing outlives a retired Frida worker for stop retries. Only
+// the flags belong to the pinned image, never the large per-thread counters.
+struct TimingTable { std::array<TimingThread, timing_threads> threads; };
 struct TimingState {
     std::atomic<bool> enabled{false}, thread_overflow{false};
-    std::array<TimingThread, timing_threads> threads;
 };
 TimingState timing_state;
 std::uint64_t ticks_now() noexcept {
@@ -545,10 +559,15 @@ private:
     std::optional<std::uint64_t> snapshot_elapsed_;
 };
 TimingThread* timing_slot() noexcept {
+    // Only the worker and its serial transport use these cells. The server
+    // waits for each job and joins the worker before deleting its owner.
+    auto* runtime=runtime_owner();
+    if (!runtime || !runtime->timing_table) return nullptr;
+    auto& threads=runtime->timing_table->threads;
     const auto id = GetCurrentThreadId();
-    for (auto& slot : timing_state.threads)
+    for (auto& slot : threads)
         if (slot.owner.load(std::memory_order_relaxed)==id) return &slot;
-    for (auto& slot : timing_state.threads) {
+    for (auto& slot : threads) {
         DWORD empty=0;
         if (slot.owner.compare_exchange_strong(empty,id,std::memory_order_relaxed)) return &slot;
     }
@@ -567,8 +586,11 @@ struct TimingSpan {
     std::uint64_t start = 0, child = 0, wait = 0, hold = 0, js = 0;
     std::uint64_t reads = 0, bytes = 0, read_ticks = 0;
     bool sampled = false, detail_sampled = false;
-    explicit TimingSpan(unsigned id, bool full = false) noexcept {
+    explicit TimingSpan(std::string_view operation, bool full = false) noexcept {
         if (!timing_state.enabled.load(std::memory_order_relaxed)) return;
+        // Match the four request rows exported by timing_snapshot().
+        const auto id=timing_request + (operation=="mark" ? 0u :
+            operation=="read" || operation=="terminal_read" ? 1u : operation=="ack" ? 2u : 3u);
         auto* slot = timing_slot();
         if (!slot || id >= timing_cells) return;
         cell = &slot->cells[id];
@@ -613,7 +635,7 @@ nlohmann::json timing_snapshot() {
     LARGE_INTEGER frequency; QueryPerformanceFrequency(&frequency);
     Json rows = Json::array();
     unsigned skipped = 0, omitted = 0;
-    for (const auto& thread : timing_state.threads) {
+    for (const auto& thread : state().timing_table->threads) {
         const auto owner = thread.owner.load(std::memory_order_relaxed);
         if (!owner) continue;
         for (unsigned id=0; id<timing_cells; ++id) {
@@ -2109,15 +2131,7 @@ bool pop_replay_record(std::size_t& size) {
     const auto ready=runtime.lanes->next_ready(runtime.processed_ticket+1);
     return ready && pop_replay_record(*ready,size);
 }
-struct BoundedReplayBatch {
-    bool active=false;unsigned issued=0,finalized=0,limit=32;
-    std::size_t first_size=0;
-    std::chrono::steady_clock::time_point deadline;
-    JSValue controller=JS_UNDEFINED,header=JS_UNDEFINED;
-    std::unique_ptr<PreparedReplay> pending;
-    std::exception_ptr native_failure;
-};
-BoundedReplayBatch& replay_batch_state(){static auto* value=new BoundedReplayBatch;return *value;}
+BoundedReplayBatch& replay_batch_state(){return state().batch;}
 arkdps::capture::DirectHpReason direct_record_reason(const arkdps::capture::RecordHeader& header) {
     using namespace arkdps::capture;auto& runtime=state();
     if(header.planned_hp_omission||header.hook_id>=runtime.hooks.size())return DirectHpReason::unsupported_plan;
@@ -3446,16 +3460,19 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         return true;
     });
     const auto operation=command.value("operation",std::string());
+    TimingSpan timing(operation,true);
     if (operation=="queue_reset") return reset_queue_on_worker(runtime,command);
     if (operation!="stop" && queue_recovery_pending(runtime)) return queue_recovery_retry(runtime);
     if (operation=="capture_control") return capture_control(runtime,command);
     const bool stopping=operation=="stop";
-    TimingSpan timing(timing_request,true);
     bool diagnostic=false, diagnostic_snapshot=false;
     if (operation=="mark" && command.contains("native_timing")) {
         const auto& control=command.at("native_timing");
         if (control.is_object() && control.value("version",nlohmann::json())==1
             && control.contains("enabled") && control.at("enabled").is_boolean()) {
+            // Allocate only on a diagnostic request. Keep counters cumulative
+            // across disable/enable and transport resumes in the same session.
+            if (!runtime.timing_table) runtime.timing_table=std::make_unique<TimingTable>();
             timing_state.enabled.store(control.at("enabled").get<bool>(),std::memory_order_relaxed);
             diagnostic=true; diagnostic_snapshot=control.value("snapshot",false);
         }
@@ -3925,7 +3942,7 @@ static void dispose_frida_worker() noexcept {
     auto& r=state();
     if (auto* c=r.context) {
         JS_UpdateStackTop(r.runtime);
-        owned_js::end();
+        if (owned_js::binding_slot()) owned_js::end();
         for (auto& lane:r.receivers) for (auto& call:lane) JS_FreeValue(c,call.receiver);
         for (auto& hook:r.hooks) {
             for (auto value:{hook->callbacks,hook->direct_entry,hook->direct_leave,
@@ -3940,6 +3957,7 @@ static void dispose_frida_worker() noexcept {
         JS_FreeContext(c);
     }
     if (r.runtime) JS_FreeRuntime(r.runtime);
+    owned_js::retire_binding();
     for (const auto& allocation:r.allocations)
         VirtualFree(reinterpret_cast<void*>(allocation.base),0,MEM_RELEASE);
 }
@@ -3948,6 +3966,7 @@ void retire_frida() {
     auto*& owner=runtime_owner();
     if (!owner) return;
     owner->worker.close(dispose_frida_worker);
+    timing_state.enabled.store(false,std::memory_order_relaxed);
     delete owner;
     owner=nullptr;
     FridaCall::mark_retired();
