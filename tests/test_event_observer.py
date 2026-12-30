@@ -363,7 +363,7 @@ def test_native_baseline_reads_only_the_watermark_before_releasing_the_prefix(mo
 
     monkeypatch.setattr(observer, '_request', request)
     assert observer.read_baseline(50)['events'] == []
-    assert requests == [('read', {'after': 50, 'through': 50})]
+    assert requests == [('read', {'after': 50, 'through': 50, 'baseline': True})]
     observer.commit_events(50)
     assert observer.read_through(51)['events'] == [51]
     assert requests[1:] == [('ack', {'sequence': 50}), ('read', {'after': 50, 'through': 51})]
@@ -372,7 +372,7 @@ def test_native_baseline_reads_only_the_watermark_before_releasing_the_prefix(mo
 def native_collector():
     value = collector(VersionStatus.COMPATIBLE)
     value.diagnostics.version_actual = BUILD_ID
-    value.process = SimpleNamespace(pid=123, process_instance=(123, 456), process_alive=lambda: True)
+    value.process = SimpleNamespace(pid=123, process_instance=(123, 456), process_alive=lambda: True, observer_boot_ready=lambda: True)
     return value
 
 
@@ -383,7 +383,12 @@ def test_observer_reads_scope_preference_at_start_and_existing_marks(monkeypatch
     observer = NativePcFridaObserver(value) if platform == 'native_pc' else FridaEventObserver(value, 'fixture')
     calls, sources = [], []
     choices = [False]
-    monkeypatch.setattr(observer, 'start', lambda: sources.append(observer._probe_source()))
+    def assembled():
+        if platform == 'native_pc':
+            from native_pc.native_hook_source import _native_source
+            return _native_source(observer.root, observer._autochess_enabled)[1]
+        return observer._probe_source()
+    monkeypatch.setattr(observer, 'start', lambda: sources.append(assembled()))
     if platform == 'native_pc':
         monkeypatch.setattr(observer.binding, 'bind', lambda _op, result: result)
         # This case checks preference transport, not terminal proof admission.
@@ -393,7 +398,10 @@ def test_observer_reads_scope_preference_at_start_and_existing_marks(monkeypatch
         calls.append((operation, timeout, arguments))
         return dict(partial_damage_version=8, atomic_hp_settlement_version=8) if platform == "native_pc" else {}
 
-    monkeypatch.setattr(FridaEventObserver, '_request', request)
+    if platform == 'native_pc':
+        monkeypatch.setattr(NativePcFridaObserver, '_raw_request', request)
+    else:
+        monkeypatch.setattr(FridaEventObserver, '_request', request)
     session = CollectionSession(None, None, collector=value, observer_factory=lambda *_: observer,
                                 frida_remote=None, autochess_enabled=lambda: choices[0])
     assert session._attach_observer()
@@ -403,6 +411,10 @@ def test_observer_reads_scope_preference_at_start_and_existing_marks(monkeypatch
     observer.mark()
     observer.read_terminal_mark()
     observer.read_through(42)
+    if platform == 'native_pc':
+        assert calls[0][2].pop('native_publication_version') == calls[1][2].pop('native_publication_version') == 1
+        assert 0 < calls[-1][1] <= observer.request_timeout
+        calls[-1] = (calls[-1][0], None, calls[-1][2])
     assert calls == [
         ('mark', None, {'autochess_enabled': False}),
         ('mark', None, {'autochess_enabled': True}),
@@ -423,7 +435,9 @@ def test_native_pc_uses_local_native_device_without_android_endpoint(monkeypatch
         NativePcFridaObserver(observer.collector, '127.0.0.1:27043')
 
 
-def test_native_pc_start_loads_pc_probe_and_reuses_full_cleanup(monkeypatch):
+def test_native_pc_start_loads_pc_probe_and_reuses_full_cleanup(monkeypatch, tmp_path):
+    from pc_frida_fakes import FridaCore
+    core = FridaCore(tmp_path, monkeypatch)
     calls = []
     class Script:
         is_destroyed = False
@@ -433,7 +447,7 @@ def test_native_pc_start_loads_pc_probe_and_reuses_full_cleanup(monkeypatch):
             self.notify = callback
 
         def load(self):
-            self.notify({'type': 'send', 'payload': {'ready': True, 'arch': 'x64'}}, None)
+            self.notify(core.loaded(123), None)
 
         def stop(self):
             calls.append('stop')
@@ -453,7 +467,7 @@ def test_native_pc_start_loads_pc_probe_and_reuses_full_cleanup(monkeypatch):
             assert event == 'detached'
 
         def create_script(self, source):
-            assert "Process.platform!=='windows'" in source and 'GameAssembly.dll' in source
+            core.check_script(source)
             return Script()
 
         def detach(self):
@@ -463,12 +477,12 @@ def test_native_pc_start_loads_pc_probe_and_reuses_full_cleanup(monkeypatch):
     frida = SimpleNamespace(__version__='17.26.1', get_local_device=lambda: SimpleNamespace(
         attach=lambda pid, **kwargs: Session()))
     monkeypatch.setitem(sys.modules, 'frida', frida)
-    observer = NativePcFridaObserver(native_collector())
+    observer = core.bind(NativePcFridaObserver(native_collector()), calls)
     observer.start()
     assert observer.status == ObserverStatus.READY
-    assert observer.mumu_attach_step is None
+    assert observer.interceptor == 'frida' and 'GameAssembly.dll' in core.pipes[0].config['source']
     observer.stop()
-    assert calls == ['stop', 'unload', 'detach']
+    assert calls == ['initialize', 'select_transport_resume', 'stop', 'unload', 'detach']
     assert observer.script is observer.session is None
 
 
@@ -479,19 +493,21 @@ def test_native_diagnostic_prefixes_match_except_retired_coalescing_switch(monke
     monkeypatch.setenv('ARKDPS_TRACE_HP_CONTEXT', hp)
     monkeypatch.setenv('ARKDPS_TRACE_NESTED_PARENT', nested)
     monkeypatch.setenv('ARKDPS_COALESCE_ENEMY_HP', '0')
-    sources = []
-    observer = NativePcFridaObserver(native_collector())
+    from pc_frida_fakes import FridaCore
+    core = FridaCore(tmp_path, monkeypatch)
+    observer = core.bind(NativePcFridaObserver(native_collector()))
 
     class Script:
+        is_destroyed = False
         def on(self, _event, notify):
             self.notify = notify
 
         def load(self):
-            self.notify({'type': 'send', 'payload': {'ready': True, 'arch': 'x64'}}, None)
+            self.notify(core.loaded(123), None)
 
     script = Script()
-    session = SimpleNamespace(on=lambda *_: None,
-        create_script=lambda source: (sources.append(source) or script))
+    session = SimpleNamespace(on=lambda *_: None, is_detached=False,
+        create_script=lambda source: (core.check_script(source) or script))
     monkeypatch.setitem(sys.modules, 'frida', SimpleNamespace(__version__='17.26.1'))
     monkeypatch.setattr(observer, '_attach_session', lambda _: session)
     observer.start()
@@ -500,7 +516,9 @@ def test_native_diagnostic_prefixes_match_except_retired_coalescing_switch(monke
     root = installed_manifest(tmp_path, **PROFILE)
     program, source = _native_source(root, read_file=lambda path: (ROOT / path.name).read_bytes())
     assert program.audit()['settlement_writer'] == 'ledger'
-    assert sources == ['globalThis.arkdpsCoalesceEnemyHp = false;\n' + source]
+    sources = [pipe.config['source'] for pipe in core.pipes]
+    assert sources == [source]
+    assert 'globalThis.arkdpsCoalesceEnemyHp = false;' not in source
     assert ('globalThis.arkdpsTraceHpContext = true;\n' in source) is (hp == '1')
     assert ('globalThis.arkdpsTraceNestedParent = true;\n' in source) is enabled
     assert ('globalThis.arkdpsTraceNestedParent = true;\n' in sources[0]) is enabled
@@ -554,7 +572,7 @@ def test_native_pc_mark_binds_raw_clock_and_rejects_generation_reassignment(monk
                  native_process_pid=123, native_generation=1, native_identity={'controller': '0x10000'},
                  native_stage_id='stage', native_frame=30, native_fixed_time=str(1 << 32),
                  frame=30, game_time=1.0, sequence=4, epoch=8, active=0)
-    monkeypatch.setattr(FridaEventObserver, '_request', lambda *args, **kwargs: dict(reply))
+    monkeypatch.setattr(NativePcFridaObserver, '_raw_request', lambda *args, **kwargs: dict(reply))
     observer = NativePcFridaObserver(value)
     result = observer.mark()
     assert result['native_session'] == binding['native_session']
@@ -580,7 +598,7 @@ def test_native_pc_stale_pair_is_retryable_and_unstable_mark_is_retained(monkeyp
     reply = dict(partial_damage_version=8, atomic_hp_settlement_version=8,
                  native_process_pid=123, native_generation=1, native_frame=0,
                  native_fixed_time='0', frame=0, game_time=0.0)
-    monkeypatch.setattr(FridaEventObserver, '_request', lambda *args, **kwargs: dict(reply))
+    monkeypatch.setattr(NativePcFridaObserver, '_raw_request', lambda *args, **kwargs: dict(reply))
     observer = NativePcFridaObserver(value)
     with pytest.raises(ObserverReadRetry, match='lifecycle pending'):
         observer.mark()

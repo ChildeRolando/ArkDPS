@@ -8,7 +8,7 @@
 
 从 dev.66 起，PC C8 不再为归属发布 `elemental_bar`，也不在嵌套命中返回前抢先读取积条。所有已知 HP 伤害操作使用同一原击登记条件。显式空来源与读取失败、实例冲突分开，前者在独立身份和资源证据通过后可以登记原击，但不能据此给玩家或角色分配。未知伤害语义仍可进入资源流水。元素条变化的原生研究独立于正式事件。早期协议的解码和已存档结果仍可读。
 
-PC 的 `Buff.OnTakeDamage` 入口仅保留直接字段、引用与实例编号。没有执行挡伤的调用无需跟随角色和字符串指针。真正执行时再读取并核对目标、原击来源、Buff 来源与键，贯穿赋值和写回。身份冲突只使相应的盾证明失效，不能覆盖独立 HP。ArkPie 的入口协议为 `buff_identity_demand: 2`，两端都要识别。Frida 直接读取遵守相同的判定。见[资源流水回归](../tests/test_ledger_resource_flow.py)和[原生传输测试](../tests/test_owned_buff_transport.py)。
+PC 的 `Buff.OnTakeDamage` 入口仅保留直接字段、引用与实例编号。没有执行挡伤的调用无需跟随角色和字符串指针。真正执行时再读取并核对目标、原击来源、Buff 来源与键，贯穿赋值和写回。身份冲突只使相应的盾证明失效，不能覆盖独立 HP。PC 两种入口均要求原生核心和重放端识别 `buff_identity_demand: 2`。见[资源流水回归](../tests/test_ledger_resource_flow.py)和[原生传输测试](../tests/test_owned_buff_transport.py)。
 
 `atomic_hp_commit.observations[]` 可以附带 `source_identity`，保留已采到的来源键、实体实例 UID 和可用的角色数据 UID（`version=1,key,instance_uid,character_uid`）。这两个 UID 不可互换。凭据只在同一次调用的目标、来源、操作和作用域验证通过后生成，沿用采集端已有值，不再读游戏。明确空、不可读、冲突仍由 `source_status` 区分。资源转移和已有分量先写入，剩余空间不足时先舍弃来源明细。观测缺失或凭据不全保留未知。
 
@@ -19,12 +19,12 @@ PC 的 `Buff.OnTakeDamage` 入口仅保留直接字段、引用与实例编号�
 ### PC 事件后端
 
 标准便携包支持 Frida 与 ArkPie 后端，在设置页「PC 事件后端」选择。若遇“检测到环境存在异常”报错，选择「ArkPie」。
-应用设置后等待监听就绪，再正常启动或重启游戏。两个后端使用共用的事件探查与统计接口，提供逐次伤害、治疗、实际吸盾、技能起止及敌情。
-ArkPie 后端已于 2026-11-24 获得用户实机验收通过，证据与构建记录见[ArkPie 后端](native-pc-native-hooks.md)。
+应用设置后等待监听就绪，再正常启动或重启游戏。Frida 和 ArkPie 通过各自的原生回调接入[同一采集核心](native-capture-worker.md#两种-pc-接入方式)，后台重放后发布逐次伤害、治疗、实际吸盾、技能起止及敌情。
+[ArkPie 后端](native-pc-native-hooks.md)保留了 2026-11-24 的用户实机验收记录。本次统一后的版本尚无实机验收。
 
 ### ArkDPS 本机 Frida 探针
 
-当前发布整合基线 2208 已通过 CE-5 逐实例扣血、治疗、实际吸盾和技能效果对账，具体数值、源提交及未观测弹药结束的限制见 [rc.14 维护者验收记录](release-evidence/rc14.md#原始记录完整保留)。下面保留早期排障记录，其中的失败与待验收状态属于各自旧候选。
+历史整合基线 2208 已通过 CE-5 逐实例扣血、治疗、实际吸盾和技能效果对账，具体数值、源提交及未观测弹药结束的限制见 [rc.14 维护者验收记录](release-evidence/rc14.md#原始记录完整保留)。下面保留早期排障记录，其中的失败与待验收状态属于各自旧候选。
 
 「卫戍队友DPS」支持具有多战场视野的官服和 B 服 PC 客户端。MuMu 及其它端的防御按本家统计，协防和首领按各自战场处理。队友输出对比使用原生身份接口。`event_probe_native_pc.js` 在既有 envelope 的五根与精确时钟边界内读取完整玩家、ChessInst 和 data UID；每个事件的阶段 scope 在原始时钟处生成，不能在延迟入队时用当前阶段补标签。`nativeGeneration` 的原有进程/战局绑定保持独立。接收端通过 `autochess_context.py` 校验完整单帧身份，再把同一份已接受批次送入各玩家已有统计核心；没有复制 MuMu 的金额、技能或减伤公式。
 
@@ -40,7 +40,7 @@ rc.17 在同一游戏进程重新连接后，已于第 11 轮防御取得四家�
 
 2026-11-22 已在普通官服 PC 新进程中跑通独立 Gadget 启动加载，随后通过 ArkDPS 原有 `CollectionSession` 加载完整 `event_probe_native_pc.js`。一局 CE-5 已完成四类事件对账。正常 CLI 与桌面 worker 现由 `NativePcFridaRuntime` 在连接快照前管理启动和重连。普通 worker 在第二个新游戏进程中自动载入了组件，修正启动阶段访问快照的时序后，已在同一进程验证完整探针重连就绪及清理。[首次启动加载](../runtime/native-pc/frida-development/watch-game-20261122.json) · [完整探针就绪](../runtime/native-pc/frida-development/game-capture-20261122-01/READY.json) · [正常 worker 初始失败](../runtime/native-pc/frida-development/normal-worker-smoke-initial-failure.json) · [正常 worker 重连](../runtime/native-pc/frida-development/normal-worker-smoke-reconnect.json)
 
-官服 PC 的「启用观察者」使用 `NativePcFridaRuntime` 在新游戏启动早期装入固定版本官方 Gadget，再通过本机随机令牌认证连接，将 `NativePcFridaObserver` 与 `event_probe_native_pc.js` 绑定到已验证的 Windows x64 进程。源码与桌面入口共用此默认路径。`--no-events` 关闭观察及启动监听，`--frida-remote` 继续用于 MuMu。
+现行 Frida 入口由 `NativePcFridaRuntime` 在新游戏启动早期装入固定版本的官方 Gadget。端点认证后，`NativePcFridaObserver` 加载安装脚本和共享 DLL，PC 业务脚本只在 DLL 的后台引擎内运行。源码与桌面入口共用此默认路径。`--no-events` 关闭观察及启动监听，`--frida-remote` 继续用于 MuMu。
 
 早期生命周期候选曾在首次探针中出现类元数据展开缺陷，见 [2026-11-22 字段表失败及重连](#2026-11-22-字段惰性展开与手动重连)。
 

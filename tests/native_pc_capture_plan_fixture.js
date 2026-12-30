@@ -18,7 +18,35 @@ for(const name of names){
 const hp=context.nativeCapturePlan('hp.Entity.SetHpInternal',{toString:()=> '0x9000'},meta);assert.equal(hp.arg_mask,1);
 const shield=context.nativeCapturePlan('BlockDamage._AssignDynamicVar',{toString:()=> '0x9000'},meta);assert.equal(shield.arg_mask,22);
 assert.throws(()=>context.nativeCapturePlan('unknown',{toString:()=> '0x9000'},meta),/unplanned/);
-const shared=fs.readFileSync('event_probe_runtime.js','utf8');assert.equal((shared.match(/Interceptor\.attach\(/g)||[]).length,1);
+const shared=fs.readFileSync('event_probe_runtime.js','utf8');
+assert.equal((shared.match(/__arkdpsRegisterCaptureHook\(/g)||[]).length,1);
+assert(!/\bInterceptor\b|\brecv\b|arkdps-event-(request|response)|\breceiveEventRequest\b/.test(shared));
+assert(!/\b(markEvents|readEvents|readTerminalEvents)\b/.test(shared));
+assert(!/\b(readEnvelope|markEnvelope|markEntryCallbacks|prepareEventEnvelope)\b/.test(text));
+// The old Frida globals, even with diagnostic or async flags forged, must
+// fail before a game read or hook installation. A missing worker cannot be
+// replaced with the caller's Interceptor or a direct message transport.
+for(const async of [undefined,false,true]){
+ let calls=0;
+ const forbidden=()=>{calls++;throw Error('unexpected direct observation');};
+ const legacy={Process:{platform:'windows',arch:'x64',getModuleByName:forbidden},
+  probeAdapter:{moduleName:'GameAssembly.dll'},rpc:{exports:{}},Interceptor:{attach:forbidden},
+  recv:forbidden,send:forbidden,arkdpsNativeAsyncCapture:async,__arkdpsNativeCaptureControl:true,
+  arkdpsTraceHpContext:true,arkdpsTraceNestedParent:true,arkdpsStudyApplyResults:true};
+ assert.throws(()=>vm.runInNewContext(shared,legacy),/requires the Windows x64 native capture worker/);
+ assert.equal(calls,0);assert.deepEqual(legacy.rpc.exports,{});
+}
+const worker=vm.createContext({__pid:()=>1});
+vm.runInContext(fs.readFileSync('native_pc/native_event_runtime/bridge.js','utf8'),worker);
+let registered=0;
+const register=()=>vm.runInContext('__arkdpsRegisterCaptureHook(1n,{})',worker);
+worker.__attach=()=>++registered;
+assert.throws(register,/native capture worker unavailable/);
+worker.arkdpsNativeAsyncCapture=true;
+assert.throws(register,/native capture worker unavailable/);
+assert.equal(registered,0);
+worker.__arkdpsPublicationRequest=()=>{};
+register();assert.equal(registered,1);
 console.log('PASS_CAPTURE_PLAN_INVENTORY '+names.length+' hook names; resolved metadata/independent guard fields/arg masks');
 
 context.ptr=value=>({toString:()=>value,add:offset=>({toString:()=> '0x'+(BigInt(value)+BigInt(offset)).toString(16)})});

@@ -9,7 +9,7 @@ import pytest
 
 from atomic_hp import preflight_settlements
 from collection_session import CollectionSession
-from event_observer import FridaEventObserver, NativePcFridaObserver
+from event_observer import NativePcFridaObserver
 from event_probe import StreamGap, assemble_probe_source
 from native_pc.native_hook_source import NativePipe, PcLedgerPipe
 from test_atomic_ledger_build_flag import package
@@ -45,10 +45,12 @@ def test_pc_transports_settle_same_owned_writes_and_ack_complete_roots():
 @pytest.mark.parametrize('operation', ['mark', 'read', 'terminal_read'])
 def test_both_pc_transports_reject_foreign_live_receipts_even_on_retry(monkeypatch, operation):
     response = {}
-    monkeypatch.setattr(FridaEventObserver, '_request', lambda *a, **kw: response)
     monkeypatch.setattr(NativePipe, 'request', lambda *a, **kw: response)
-    for fn, cls in ((NativePcFridaObserver._raw_request, NativePcFridaObserver), (PcLedgerPipe.request, PcLedgerPipe)):
-        observer = object.__new__(cls)
+    from native_pc.native_hook_source import NativeHookEventProbe
+    for cls in (NativePcFridaObserver, NativeHookEventProbe):
+        probe = cls(SimpleNamespace())
+        assert probe.pipe_factory is PcLedgerPipe
+        fn, observer = probe.pipe_factory.request, object.__new__(probe.pipe_factory)
         for reply in ({'partial_damage_version': 7}, {'retry': True, 'events': [{}]},
                       {'stopped': True, 'terminal_boundary': {}},
                       {'partial_damage_version': 8, 'atomic_hp_settlement_version': 8.0}):

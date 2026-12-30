@@ -7,18 +7,44 @@ import time
 import pytest
 
 from acceptance import capture_pc_probe_pair as pair
+import native_pc_pair_fixture as fixture
 
 
-def test_pair_requires_explicit_dual_hook_opt_in_before_any_runtime(tmp_path, monkeypatch):
-    binary = tmp_path / 'controlled.dll'
-    binary.write_bytes(b'not loaded')
-    monkeypatch.setattr(pair, 'native_hook_binary', lambda _: binary)
+def test_pair_requires_explicit_dual_hook_opt_in_before_any_runtime(tmp_path):
     args = SimpleNamespace(allow_dual_hooks=False, output_dir=tmp_path / 'evidence')
     def forbidden(*args, **kwargs):
         raise AssertionError('must not start a runtime')
     with pytest.raises(ValueError, match='allow-dual-hooks'):
         pair.run_pair(args, runtime_factory=forbidden, capture=forbidden)
     assert not args.output_dir.exists()
+
+
+@pytest.mark.parametrize('mode', ['fresh', 'reuse', 'preload'])
+def test_same_pid_pair_is_retired_even_with_old_opt_in(tmp_path, monkeypatch, capsys, mode):
+    def forbidden(*args, **kwargs):
+        pytest.fail('dual capture must fail before startup, DLL resolution or candidate evidence')
+
+    monkeypatch.setattr(pair, 'candidate_identity', forbidden)
+    output = tmp_path / 'new'
+    cli = ['--game-root', str(tmp_path / 'game'), '--output-dir', str(output), '--allow-dual-hooks']
+    bootstrap = None
+    if mode == 'reuse':
+        bootstrap = tmp_path / 'old'
+        (bootstrap / 'native-pc-frida').mkdir(parents=True)
+        (bootstrap / 'native-pc-frida/lease.json').write_text('{}')
+        cli.extend(['--bootstrap-dir', str(bootstrap)])
+    if mode == 'preload':
+        cli.append('--preload-native')
+    with pytest.raises(SystemExit) as caught:
+        pair.main(cli)
+    assert caught.value.code == 2
+    error = capsys.readouterr().err
+    assert '同一 PID' in error and 'acceptance.compare_pc_live_probes' in error
+    args = SimpleNamespace(allow_dual_hooks=True, output_dir=output, bootstrap_dir=bootstrap,
+                           preload_native=mode == 'preload')
+    with pytest.raises(ValueError, match='同一 PID'):
+        pair.run_pair(args, runtime_factory=forbidden, capture=forbidden, on_unsafe_wait=forbidden)
+    assert not output.exists()
 
 
 def test_pair_uses_separate_capture_and_state_directories_without_ui_control(tmp_path):
@@ -45,12 +71,10 @@ def test_pair_releases_native_before_frida_and_keeps_frida_until_exit_on_failure
     both_ready = Event()
     binary = tmp_path / 'controlled.dll'
     binary.write_bytes(b'not loaded')
-    monkeypatch.setattr(pair, 'native_hook_binary', lambda _: binary)
-    monkeypatch.setattr(pair, 'candidate_identity', lambda: {'head': 'controlled'})
     def print_status(message, *args, **kwargs):
         if message.startswith('BOTH_READY'):
             both_ready.set()
-    monkeypatch.setattr(pair, 'print', print_status, raising=False)
+    monkeypatch.setattr(fixture, 'print', print_status, raising=False)
     prepared_instances = []
 
     class Prepared:
@@ -68,7 +92,6 @@ def test_pair_releases_native_before_frida_and_keeps_frida_until_exit_on_failure
             events.append('prepared-close-claimed-noop')
         def diagnostics(self):
             return dict(prepared=self.process_instance is not None, claimed=self.claimed)
-    monkeypatch.setattr(pair, '_prepared_native_hooks', Prepared)
 
     class Native:
         def __init__(self, collector, remote, **kwargs):
@@ -84,7 +107,6 @@ def test_pair_releases_native_before_frida_and_keeps_frida_until_exit_on_failure
             if native_failure:
                 raise RuntimeError('controlled disable failure')
             self.hook_disable_confirmed = True
-    monkeypatch.setattr(pair, 'NativeHookEventProbe', Native)
     bootstrap_dir = tmp_path / 'previous-runtime'
     if reuse_bootstrap:
         (bootstrap_dir / 'native-pc-frida').mkdir(parents=True)
@@ -115,7 +137,7 @@ def test_pair_releases_native_before_frida_and_keeps_frida_until_exit_on_failure
     def captured(options, *, native_pc_observer_factory, state_dir, native_pc_bootstrap,
                  before_session_close, after_session_close, session_factory, baseline_poll_seconds):
         assert isinstance(native_pc_bootstrap, Runtime)
-        assert session_factory is pair.PrefixAuditSession and baseline_poll_seconds == .01
+        assert session_factory is fixture.PrefixAuditSession and baseline_poll_seconds == .01
         label = options.native_pc_event_backend
         collector = SimpleNamespace(process=SimpleNamespace(process_instance=(42, 100)))
         observer = native_pc_observer_factory(collector, None)
@@ -145,16 +167,19 @@ def test_pair_releases_native_before_frida_and_keeps_frida_until_exit_on_failure
     args = SimpleNamespace(allow_dual_hooks=True, output_dir=tmp_path / 'pair', game_root=tmp_path / 'game',
                            seconds=1, wait_seconds=3, stage='CE-5',
                            bootstrap_dir=bootstrap_dir if reuse_bootstrap else None, preload_native=preload_native)
+    factories = dict(runtime_factory=Runtime, capture=captured, on_unsafe_wait=protected_wait,
+                     binary=binary, identity={'head': 'controlled'}, observer_factory=Native, prepare_factory=Prepared)
     if native_failure:
         with pytest.raises(RuntimeError, match='controlled disable failure'):
-            pair.run_pair(args, runtime_factory=Runtime, capture=captured, on_unsafe_wait=protected_wait)
+            fixture.simulate_pair(args, **factories)
     else:
-        result = pair.run_pair(args, runtime_factory=Runtime, capture=captured, on_unsafe_wait=protected_wait)
+        result = fixture.simulate_pair(args, **factories)
         assert result['status'] == 'captured'
     assert events.index('native-stop') < events.index('frida-stop') < events.index('runtime-close')
     if native_failure:
         assert events.index('native-stop') < events.index('game-exit-confirmed') < events.index('frida-stop')
     result = json.loads((args.output_dir / 'pair-receipt.json').read_text(encoding='utf-8'))
+    assert result['offline_fixture'] is True and result['live_parity_verified'] is False
     assert result['native_hook_disable_confirmed'] is not native_failure
     assert result['protected_game_exit_wait'] is native_failure
     assert result['game_exit_confirmed'] is native_failure
@@ -169,10 +194,7 @@ def test_pair_releases_native_before_frida_and_keeps_frida_until_exit_on_failure
         assert (bootstrap_dir / 'native-pc-frida/lease.json').read_text() == '{"controlled":"previous lease"}'
 
 
-def test_explicit_bootstrap_directory_requires_previous_lease_before_starting(tmp_path, monkeypatch):
-    binary = tmp_path / 'controlled.dll'
-    binary.write_bytes(b'not loaded')
-    monkeypatch.setattr(pair, 'native_hook_binary', lambda _: binary)
+def test_explicit_bootstrap_directory_requires_previous_lease_before_starting(tmp_path):
     args = SimpleNamespace(allow_dual_hooks=True, output_dir=tmp_path / 'pair', bootstrap_dir=tmp_path / 'missing')
     with pytest.raises(ValueError, match='lease.json'):
         pair.run_pair(args, runtime_factory=lambda *_args, **_kwargs: pytest.fail('must not start'))
@@ -201,9 +223,7 @@ def test_unclaimed_preparation_cleanup_is_owned_by_pair_and_pending_owner_is_ret
     events, prepared_instances = [], []
     binary = tmp_path / 'controlled.dll'
     binary.write_bytes(b'not loaded')
-    monkeypatch.setattr(pair, 'native_hook_binary', lambda _: binary)
-    monkeypatch.setattr(pair, 'candidate_identity', lambda: {'head': 'controlled'})
-    monkeypatch.setattr(pair, '_RETAINED_PREPARATIONS', [])
+    monkeypatch.setattr(fixture, '_RETAINED_PREPARATIONS', [])
     class Prepared:
         def __init__(self, *args, **kwargs):
             self.process_instance = None
@@ -219,7 +239,6 @@ def test_unclaimed_preparation_cleanup_is_owned_by_pair_and_pending_owner_is_ret
                 raise RuntimeError('controlled ordinary loader still pending')
         def diagnostics(self):
             return dict(prepared=False, claimed=False, cleanup_pending=pending_cleanup)
-    monkeypatch.setattr(pair, '_prepared_native_hooks', Prepared)
     class Runtime:
         def __init__(self, *args, **kwargs):
             self.prepare_process = kwargs['prepare_process']
@@ -238,10 +257,11 @@ def test_unclaimed_preparation_cleanup_is_owned_by_pair_and_pending_owner_is_ret
     args = SimpleNamespace(allow_dual_hooks=True, output_dir=tmp_path / 'pair', game_root=tmp_path / 'game',
                            seconds=1, wait_seconds=3, stage='CE-5', preload_native=True)
     with pytest.raises(RuntimeError, match='controlled ordinary preload failure'):
-        pair.run_pair(args, runtime_factory=Runtime, capture=lambda *_args, **_kwargs: pytest.fail('no Gadget ready'))
+        fixture.simulate_pair(args, runtime_factory=Runtime, binary=binary, identity={'head': 'controlled'},
+                              prepare_factory=Prepared, capture=lambda *_args, **_kwargs: pytest.fail('no Gadget ready'))
     assert events[0] == 'prepare' and events[-1] == 'runtime-close'
     assert events.count('prepared-close') == (2 if pending_cleanup else 1)
-    assert pair._RETAINED_PREPARATIONS == (prepared_instances if pending_cleanup else [])
+    assert fixture._RETAINED_PREPARATIONS == (prepared_instances if pending_cleanup else [])
     result = json.loads((args.output_dir / 'pair-receipt.json').read_text(encoding='utf-8'))
     assert result['native_preloaded'] is False
     assert bool(result['native_preload_cleanup_error']) is pending_cleanup
@@ -251,8 +271,6 @@ def test_unclaimed_preparation_cleanup_is_owned_by_pair_and_pending_owner_is_ret
 def test_preload_binds_parent_cancellation_and_mutation_gate_before_prepare(tmp_path, monkeypatch, cancel_source):
     binary = tmp_path / 'controlled.dll'
     binary.write_bytes(b'not loaded')
-    monkeypatch.setattr(pair, 'native_hook_binary', lambda _: binary)
-    monkeypatch.setattr(pair, 'candidate_identity', lambda: {'head': 'controlled'})
     preparations = []
     class Prepared:
         def __init__(self, *args, **kwargs):
@@ -266,7 +284,6 @@ def test_preload_binds_parent_cancellation_and_mutation_gate_before_prepare(tmp_
             assert self.commit == runtime_instance[0]._commit
         def diagnostics(self):
             return dict(prepared=False)
-    monkeypatch.setattr(pair, '_prepared_native_hooks', Prepared)
     runtime_instance = []
     class Runtime:
         def __init__(self, *args, **kwargs):
@@ -290,7 +307,8 @@ def test_preload_binds_parent_cancellation_and_mutation_gate_before_prepare(tmp_
     args = SimpleNamespace(allow_dual_hooks=True, output_dir=tmp_path / 'pair', game_root=tmp_path / 'game',
                            seconds=1, wait_seconds=3, stage='CE-5', preload_native=True)
     with pytest.raises(RuntimeError, match='cancelled (before|after) process preparation'):
-        pair.run_pair(args, runtime_factory=Runtime, capture=lambda *_args, **_kwargs: pytest.fail('no ready capture'))
+        fixture.simulate_pair(args, runtime_factory=Runtime, binary=binary, identity={'head': 'controlled'},
+                              prepare_factory=Prepared, capture=lambda *_args, **_kwargs: pytest.fail('no ready capture'))
 
 
 def test_capture_cleanup_gate_can_retain_session_and_reports_actual_outcome(tmp_path, monkeypatch):

@@ -75,7 +75,7 @@ def parser_for():
     parser.add_argument('--native-game-root',
                         help='set the directory containing the PC client Arknights.exe')
     parser.add_argument('--event-queue-memory-mib', type=event_queue_memory_argument,
-                        help='ArkPie 全进程采集队列内存上限（512–2048 MiB，默认1024；下次游戏启动生效）')
+                        help='PC Frida 和 ArkPie 的进程采集队列上限（512–2048 MiB，默认 1024，下次游戏启动生效）')
     parser.add_argument('--native-pc-event-backend', choices=PC_EVENT_BACKENDS,
                         help='override the saved PC event kernel for this launch')
     parser.add_argument('--native-pc-event-feed', type=native_event_feed_path,

@@ -42,7 +42,7 @@ MuMu 的事件观察者可以补充有效伤害、被减伤率、技能期伤害
 
 PC 的累计采样支持分类伤害、治疗、召唤物归属、独立 HUD 与战绩。在开局和编队成员采样完整时，可查看全周期 DPS/HPS。敌情显示当前在场敌人的 HP 和当前名单 HP 合计，实例详情保留已观测最高 HP。关卡配置通过核对后也会显示固定波次计数。逐次结算由事件观察者提供。[官服 PC 实机证据与覆盖范围](docs/native-pc-feasibility.md)
 
-PC 的 Frida 和 ArkPie 后端共用事件探查接口与统计逻辑，逐次采集伤害、治疗、实际吸盾和技能起止。ArkPie 后端已于 2026-11-24 通过实机验收；用户在 `aed70d7` 的卫戍对局中确认战斗数据正常、几乎没有卡顿。[ArkPie 后端实机记录](docs/native-pc-native-hooks.md)
+PC 上的 Frida 和 ArkPie 分别安装监听器，共用[原生采集核心](docs/native-capture-worker.md#两种-pc-接入方式)，后台处理伤害、治疗、实际吸盾和技能起止。本次统一后的版本尚无实机验收。[2026-11-24 的 ArkPie 实机记录](docs/native-pc-native-hooks.md)对应当时的构建 `aed70d7`。
 
 2026-11-22 的 CE-5 实机对账中，42 个敌人的实际扣血合计 221000，与入场总血量一致。104 笔治疗均记录了结算量与实际回血。闪灵的护盾实际吸收了 316.5 点伤害。该局记录了 25 次干员技能效果结束，新约能天使的「使命必达！」在终局前未观察到实际结束，相关技能期统计保留为不完整。其他护盾机制的覆盖需各自的实测记录。[官服 PC 实机覆盖](docs/event-capture.md#arkdps-本机-frida-探针)
 
@@ -70,7 +70,7 @@ PC 的 Frida 和 ArkPie 后端共用事件探查接口与统计逻辑，逐次�
 
 安装 Python 和 .NET 10 SDK 后，双击仓库根目录的 [start.cmd](start.cmd)。`main` 与预发布包可能对应不同提交，实际版本所用的源码见 [GitHub Releases](https://github.com/ChildeRolando/ArkDPS/releases) 中的构建提交。
 
-源码运行 PC 事件采集前，在项目 Python 环境安装 `requirements-windows.txt`。Frida 后端执行 `python tools/frida_gadget_asset.py` 准备官方 Gadget；ArkPie 后端执行 `python native_pc/native_event_runtime/build.py` 构建采集组件。标准便携包已包含两个后端所需组件。采集组件随游戏正常退出结束。
+源码运行 PC 事件采集前，在项目 Python 环境安装 `requirements-windows.txt`，执行 `python native_pc/native_event_runtime/build.py` 构建两个入口共用的采集 DLL。选择 Frida 时还需执行 `python tools/frida_gadget_asset.py` 准备官方 Gadget。标准便携包包含所需组件。采集 DLL 随游戏正常退出结束。
 
 ## 了解更多
 

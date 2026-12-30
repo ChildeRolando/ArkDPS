@@ -9,7 +9,7 @@ vm.runInContext(fs.readFileSync(fixtureRoot+'/event_probe_store.js','utf8'),cont
 const shared=fs.readFileSync(fixtureRoot+'/event_probe_runtime.js','utf8');vm.runInContext(shared.slice(shared.indexOf('function capturedUtf16('),shared.indexOf('function buff(')),context);
 vm.runInContext(shared.slice(shared.indexOf('function validatedClockValues('),shared.indexOf('function validatedClockStamp(')),context);
 const autoSource=fs.readFileSync('event_probe_autochess.js','utf8');vm.runInContext(autoSource.slice(autoSource.indexOf('function scopeBlock('),autoSource.indexOf('function scopeGuardGroup(')),context);
-vm.runInContext(shared.slice(shared.indexOf('function __arkdpsPublicationServed('),shared.indexOf('function receiveEventRequest(')),context);
+vm.runInContext(shared.slice(shared.indexOf('function __arkdpsPublicationServed('),shared.indexOf('rpc.exports={')),context);
 context.primitiveFlatSource=process.env.ARKDPS_SOURCE_GRAPH_PRIMITIVES_LEGACY!=='1';
 context.graphPrimitiveSource=process.env.ARKDPS_SOURCE_GRAPH_PRIMITIVES==='1';
 context.graphCheckSource=process.env.ARKDPS_SOURCE_GRAPH_CHECK==='1'||context.graphPrimitiveSource;

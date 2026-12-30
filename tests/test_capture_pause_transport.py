@@ -100,6 +100,24 @@ def test_control_timeout_and_late_frida_reply_do_not_confirm_pause(observer_type
     probe = observer_type(SimpleNamespace(), **({'remote': 'unused'} if observer_type is FridaEventObserver else {}))
     probe.status = ObserverStatus.READY
     probe.probe_modes = {'capture_pause_version': 1}
+    if observer_type is NativePcFridaObserver:
+        probe.probe_modes['native_capture_pause_version'] = 1
+        lifetime, requests = probe._cursor_lifetime, []
+        def request(operation, **arguments):
+            assert operation == 'capture_control'
+            requests.append(arguments)
+            if len(requests) == 1:
+                raise ObserverReadRetry('response timed out')
+            return reply()
+        probe._raw_request = request
+        with pytest.raises(ObserverReadRetry, match='timed out'):
+            probe.set_capture_paused(True, 1)
+        # No script message has authority to acknowledge a pipe operation.
+        probe._message({'type': 'send', 'payload': dict(kind='arkdps-event-response', id=1, result=reply())}, None)
+        assert not probe.capture_paused and probe._cursor_lifetime is lifetime
+        assert probe.set_capture_paused(True, 1)['paused']
+        assert requests[0]['revision'] == requests[1]['revision'] == 1
+        return
     probe.request_timeout = 0
     requests = []
     probe.script = SimpleNamespace(post=lambda request: requests.append(request), is_destroyed=False)

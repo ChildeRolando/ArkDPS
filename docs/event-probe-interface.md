@@ -4,17 +4,17 @@ MuMu 与官服 PC 的探针负责采集和证明事件；它们将相同口径�
 
 ## 边界与口径
 
-`event_probe.py` 中的探针契约集中处理批次身份、序号与重放验证、质量声明、确认范围和终局身份。`event_observer.py` 保持 Frida 传输与资源清理所有权；`event_capture.py` 与生命周期入口消费同一个契约。探针不计算面板统计，WPF 不重新计算事件指标。
+`event_probe.py` 中的探针契约集中处理批次身份、序号与重放验证、质量声明、确认范围和终局身份。`event_observer.py` 管理 Frida 会话与脚本清理，PC 两种入口通过 `native_pc/native_hook_source.py` 管理同一套采集管道和游标。`event_capture.py` 与生命周期入口消费同一个契约。探针不计算面板统计，WPF 不重新计算事件指标。
 
-实时Frida与ArkPie共用宿主前缀游标及ACK判定；本地已消费与生产者已确认分别保存。丢失ACK回复时保留已消费水位并累计重试，不重新读取/归约该前缀。游标绑定observer的实际stream寿命：重新加载脚本建立新寿命，旧回复不得确认或污染新游标；普通战局reset不借mark重建ACK身份。cooperative host继续保留自己的锁、单字段回复及重放边界，只复用相同ACK值校验。JSON有限数及唯一字段校验属于公共探针契约，不依赖测试host模块。
+PC Frida 与 ArkPie 共用宿主前缀游标及 ACK 判定。本地已消费与生产者已确认分别保存。丢失 ACK 回复时保留已消费水位并重试，不重新读取或归约该前缀。游标绑定实际事件源寿命，旧回复不得确认或污染新游标。普通战局 reset 不借 mark 重建 ACK 身份。合作输入保留自己的锁、单字段回复及重放边界，只复用 ACK 值校验。JSON 有限数及唯一字段校验属于公共探针契约。
 
 采样准入与观察器寿命分别判断。明确报告 `READY` 的传输不会因某次观测中的 `events.error` 或小局世代变化被停止；错误样本仍由原有屏障拒收，不确认未消费前缀。未提供传输状态的外部 provider 没有就绪证明，继续使用原有错误恢复规则。
 
-ArkPie 声明 `can_restart_in_process=False`：已经交给会话的原生输入无论暂时拒收还是实际失效，都不能通过自动“先 stop 再新建”恢复。失效状态保持失效，清理所有权仍在原观察器；显式关闭、重连释放或已确认的进程变化沿用既有停钩和排空证明。可重建且确已失效的其他传输仍只在确认新战局后重试一次。普通日志记录 `observer_recovery_deferred` 的世代、传输状态和决策代码，不开启逐事件调试。
+PC 两个实时入口均声明 `can_restart_in_process=False`。已经交给会话的原生输入无论暂时拒收还是实际失效，都不能通过自动“先 stop 再新建”恢复。失效状态保持失效，清理所有权仍在原观察器；显式关闭、重连释放或已确认的进程变化沿用既有停钩和排空证明。可重建且确已失效的其他传输仍只在确认新战局后重试一次。普通日志记录 `observer_recovery_deferred` 的世代、传输状态和决策代码，不开启逐事件调试。
 
-临时事件暂停通过可选 `capture_pause_version:1` 能力和 `set_capture_paused(paused, revision)` 控制；ArkPie 另要求原生 hello 同版本，不能仅凭新 JS 的能力声明启用旧 DLL。线协议为 `capture_control {paused:bool,revision:1..2147483647}`。确认回复含 `capture_pause_version/paused/revision/capture_generation/sequence/epoch/active/active_hooks/retry/error/stopped`；暂停须回调排空、无错误、同编号且状态匹配。`retry:true` 只表示等待，不改变宿主确认状态；过期或冲突编号拒绝。`capture_generation` 仅记录控制转换，不替代原生战局世代。
+临时事件暂停通过可选 `capture_pause_version:1` 能力和 `set_capture_paused(paused, revision)` 控制。PC 两个入口都要求原生 hello 同版本，不能仅凭新 JS 的能力声明启用旧 DLL。线协议为 `capture_control {paused:bool,revision:1..2147483647}`。确认回复含 `capture_pause_version/paused/revision/capture_generation/sequence/epoch/active/active_hooks/retry/error/stopped`；暂停须回调排空、无错误、同编号且状态匹配。`retry:true` 只表示等待，不改变宿主确认状态；过期或冲突编号拒绝。`capture_generation` 仅记录控制转换，不替代原生战局世代。
 
-Frida 暂停时撤销事件 listener，恢复相同回调；ArkPie 在 VM 锁外实际禁用／启用非永久 detached 的 MinHook 钩子，排空后才提交 JS 边界，保留 QuickJS 与认证管道。暂停不调用永久 `stop`，不重置事件序号、epoch、队列或 ACK。继续前清除跨漏采区间的结算、技能调用、HP 合并及终局临时上下文；已排队记录及其结算 provenance 保留。永久撤销的可选钩子不能被继续操作复活。忙碌、无回复和错误均不能证明已经暂停。
+MuMu 暂停时撤销事件监听，恢复时重新注册。PC Frida 保留监听器，通过原生准入标志暂停和恢复。ArkPie 在 VM 锁外禁用或启用尚未永久撤销的 MinHook 钩子。PC 两者均排空后才提交 JS 边界，保留 QuickJS 与认证管道。暂停不调用永久 `stop`，不重置事件序号、epoch、队列或 ACK。继续前清除跨漏采区间的结算、技能调用、HP 合并及终局临时上下文；已排队记录及其结算 provenance 保留。永久撤销的可选钩子不能被继续操作复活。忙碌、无回复和错误均不能证明已经暂停。
 
 | 接口 | 职责 |
 | --- | --- |
@@ -32,7 +32,7 @@ Frida 暂停时撤销事件 listener，恢复相同回调；ArkPie 在 VM 锁外
 
 卫戍 playing 状态的事件专用采样共用 `verified_autochess_event_window`，平台只解析独立快照及观察者原始身份、时钟证据。
 PC 的当次 `native_window_guard` 与 MuMu 原 `guard` 不互相冒充；验证窗口后仅投影 `events_only` 样本，独立快照锚点保留且累计 rows/global 清空。
-普通关卡和终局仍走原屏障。采集后端选择不进入伤害、父子结算或技能公式；Frida 与 ArkPie 继续运行同一份共同 JS。
+普通关卡和终局仍走原屏障。采集后端选择不进入伤害、父子结算或技能公式。Frida 与 ArkPie 通过[共享采集核心](native-capture-worker.md#两种-pc-接入方式)在后台运行同一份 PC 脚本。
 
 公开 profile 的能力字段必须为布尔值；`raw_replay` 与 `strict_batches` 必须同时启用或同时关闭，以保持原始记录存储与重放比较一致。注册和解析都拒绝不一致组合，避免静默跳过冲突重放，或把同一重放的不同存储格式误判为冲突。
 

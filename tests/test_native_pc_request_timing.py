@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from collection_session import CollectionSession
-from event_observer import FridaEventObserver, NativePcFridaObserver
+from event_observer import NativePcFridaObserver
 from event_probe import CallbackBusyMark, ObserverReadRetry
 from native_pc import frida_runtime as native
 
@@ -150,7 +150,7 @@ def test_real_native_binding_failure_is_inside_the_request_measurement(monkeypat
         clock[0] += .2
         raise failure
 
-    monkeypatch.setattr(FridaEventObserver, '_request', transport)
+    monkeypatch.setattr(NativePcFridaObserver, '_raw_request', transport)
     monkeypatch.setattr(native, 'time', SimpleNamespace(monotonic=lambda: 30., perf_counter=lambda: clock[0]))
     current.binding = SimpleNamespace(bind=bind)
     current.set_request_timing_audit(lambda kind, value: records.append(value))
@@ -172,7 +172,7 @@ def test_transport_rejection_is_identified_without_logging_the_exception(monkeyp
         assert operation == 'mark' and arguments == {'with_presence': True}
         raise failure
 
-    monkeypatch.setattr(FridaEventObserver, '_request', transport)
+    monkeypatch.setattr(NativePcFridaObserver, '_raw_request', transport)
     current.set_request_timing_audit(lambda kind, value: records.append(value))
     with pytest.raises(ObserverReadRetry) as caught:
         current._request('mark', with_presence=True)
@@ -195,7 +195,7 @@ def test_transport_rejection_is_identified_without_logging_the_exception(monkeyp
 def test_producer_mark_retry_audit_preserves_only_fixed_labels(monkeypatch, reply, expected, error_type):
     current = observer()
     records = []
-    monkeypatch.setattr(FridaEventObserver, '_request', lambda *_args, **_kwargs: reply)
+    monkeypatch.setattr(NativePcFridaObserver, '_raw_request', lambda *_args, **_kwargs: reply)
     current.set_request_timing_audit(lambda kind, value: records.append(value))
     with pytest.raises(error_type):
         current.mark()
@@ -279,3 +279,15 @@ def test_sink_can_be_disabled_after_use_without_reading_the_clock(monkeypatch):
     monkeypatch.setattr(NativePcFridaObserver, '_request', lambda self, op, **kwargs: calls.append(op))
     current._request('ack')
     assert calls == ['ack']
+
+
+def test_gadget_keeps_native_pipe_diagnostics_without_duplicate_request_timing(monkeypatch):
+    current = observer()
+    records = []
+    current.set_request_timing_audit(lambda kind, data: records.append((kind, data)))
+    monkeypatch.setattr(current, '_raw_request', lambda *a, **kw: dict(acknowledged=7))
+    current._audit_transport_recovery('ack', 'retry')
+    assert current._request('ack', sequence=7)['acknowledged'] == 7
+    assert [kind for kind, _ in records] == ['native_hook_transport_recovery', 'native_pc_request_timing']
+    assert records[0][1] == dict(op='ack', outcome='retry')
+    assert records[1][1]['acknowledgement'] == 'confirmed'

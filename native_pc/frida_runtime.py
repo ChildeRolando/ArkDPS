@@ -1,8 +1,8 @@
 """Own native PC Frida startup and authenticated, process-bound reconnects.
 
 The verified Gadget is loaded through the ordinary Windows loader once per
-new process. Its DLL reference lives until normal game exit. Observers retain
-the shared MuMu event protocol and own their scripts and client sessions.
+new process. Its DLL reference lives until normal game exit. Observers own Frida listeners and client sessions. The common PC runtime
+owns capture, replay, publication and acknowledgement.
 """
 import ctypes
 from ctypes import wintypes
@@ -962,21 +962,20 @@ class _GadgetObserver(NativePcFridaObserver):
     native_autochess_identity_sampling = True
 
     def __init__(self, collector, remote, *, runtime):
-        super().__init__(collector, remote)
+        super().__init__(collector, remote, runtime_dir=Path(runtime.runtime_dir) / 'capture'
+                         if hasattr(runtime, 'runtime_dir') else None)
         self.runtime = runtime
         self._reserved = False
         self._detach_intent = None
         self.script_error = None
-        self._request_timing_audit = None
-        self._request_timing_enabled = None
 
-    def set_request_timing_audit(self, sink=None, *, enabled=None):
-        self._request_timing_audit = sink
-        self._request_timing_enabled = enabled
+    # Keep the existing PC Frida receipt shape while sharing the source,
+    # pressure and transport-recovery audit sink. Time each request only once.
+    _wraps_request_timing = True
 
     def _request(self, operation, *, timeout=None, **arguments):
-        sink = self._request_timing_audit
-        if sink is None or (self._request_timing_enabled is not None and not self._request_timing_enabled()):
+        sink = self._timing_sink
+        if sink is None or (self._timing_enabled is not None and not self._timing_enabled()):
             return super()._request(operation, timeout=timeout, **arguments)
         started = time.monotonic()
         started_perf = time.perf_counter()
@@ -1030,7 +1029,15 @@ class _GadgetObserver(NativePcFridaObserver):
             if self._reserved or self.script is not None or self.session is not None:
                 self.error = str(exc)
                 self.status = ObserverStatus.FAILED
-                self._release()
+                # A cancellation on leaving the RPC scope can follow an
+                # authenticated pipe startup. Never bypass its drain receipt.
+                if self._started or self._transport_endpoint or self._startup_cleanup_endpoint:
+                    try:
+                        self.stop()
+                    finally:
+                        self.status = ObserverStatus.FAILED
+                else:
+                    self._release()
             raise
 
     def _message(self, message, data):
@@ -1049,11 +1056,11 @@ class _GadgetObserver(NativePcFridaObserver):
             self.error = 'PC Frida observer cancelled'
             self.status = ObserverStatus.FAILED
             self.ready.set()
-            self._wake_request()
 
-    def _probe_source(self):
+    def _load_core(self, staged):
         self.runtime._check_cancelled()
-        return super()._probe_source()
+        super()._load_core(staged)
+        self.runtime._check_cancelled()
 
     def _attach_session(self, frida):
         record = self.runtime.wait_ready(self.request_timeout)
@@ -1099,8 +1106,7 @@ class _GadgetObserver(NativePcFridaObserver):
             self._detach_intent.intentional = True
 
     def stop(self):
-        # exports.stop may itself cause a detach before the base finally block
-        # changes ObserverStatus. Intent must precede all owned shutdown work.
+        # Intent must precede all owned shutdown work, including script unload.
         intent = self._detach_intent
         self._expect_detach()
         try:
@@ -1108,7 +1114,6 @@ class _GadgetObserver(NativePcFridaObserver):
         finally:
             if intent is self._detach_intent and self.status == ObserverStatus.STOPPED:
                 self.ready.set()
-                self._wake_request()
 
     def _release(self):
         self._expect_detach()

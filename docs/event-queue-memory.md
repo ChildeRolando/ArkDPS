@@ -4,9 +4,9 @@
 
 ## 配置与实际生效
 
-`ConnectionConfig.event_queue_memory_mib` 唯一保存用户偏好，范围为整数 512–2048 MiB，缺项默认 1024 MiB。WPF 独立保存该值，Python 在新游戏进程的原生观察器初始化前传入 `initialize.event_queue_memory_mib`。已初始化的 ArkPie 源不热调整、不停止重装；界面分别显示计划值与原生 readiness 证明的实际值，变更等待下次游戏启动。
+`ConnectionConfig.event_queue_memory_mib` 唯一保存用户偏好，范围为整数 512–2048 MiB，缺项默认 1024 MiB。WPF 独立保存该值，Python 在新游戏进程的原生观察器初始化前传入 `initialize.event_queue_memory_mib`。PC Frida 与 ArkPie 共用[同一队列实现](native-capture-worker.md#两种-pc-接入方式)。已初始化的采集源不热调整，也不为更改预算而重装。界面分别显示计划值与原生 readiness 证明的实际值，变更等待下次游戏启动。
 
-启动参数 `--event-queue-memory-mib` 可覆盖本次运行的计划值；用户主动保存新预算后，仅清除此字段的启动覆盖。其它连接参数不受影响。未报告预算能力的旧组件或其他后端，其实际预算保持未知或不适用。
+启动参数 `--event-queue-memory-mib` 可覆盖本次运行的计划值；用户主动保存新预算后，仅清除此字段的启动覆盖。其它连接参数不受影响。未报告预算能力的旧组件显示未知，MuMu 与合作文件输入显示不适用。
 
 此值限定**一个游戏进程中全部原生事件队列**的槽位、数据缓冲及队列控制存储总量，不是每个线程各自的容量，也不是进程 RSS 上限。槽位与字节容量分别受限，页对齐和完整缓冲块会留下少量不能使用的预算。
 

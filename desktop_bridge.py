@@ -90,6 +90,17 @@ PC_STARTUP_KEY_EVENTS = frozenset(('target_selected', 'loader_submitted', 'loade
 PC_STARTUP_KEY_STATES = frozenset(('waiting_for_process', 'ready', 'failed', 'process_failed', 'cleanup_pending'))
 
 
+def _pc_capture_interceptor(config):
+    # Only the native backend can select a cooperative file. A saved feed
+    # may remain in the config during a one-off Frida launch.
+    if config.platform == 'native_pc':
+        if config.native_pc_event_backend == 'frida':
+            return 'frida'
+        if config.native_pc_event_backend == 'native' and not config.native_pc_event_feed:
+            return 'arkpie'
+    return None
+
+
 def _write_diagnostic_event(category, event):
     try:
         sys.stderr.write(f'[{category}] ' + json.dumps(event, ensure_ascii=False, separators=(',', ':')) + '\n')
@@ -1936,7 +1947,7 @@ class DesktopState:
     def event_queue_memory_view(self):
         configured = self.event_queue_memory_requested()
         config = self.effective_connection
-        applicable = config.platform == 'native_pc' and config.native_pc_event_backend == 'native' and not config.native_pc_event_feed
+        applicable = _pc_capture_interceptor(config) is not None
         actual = None
         if callable(self._event_queue_memory_status_reader):
             try:
@@ -2667,10 +2678,9 @@ class CollectionWorker:
                 if not can_contain_feature_failure(exc):
                     raise
                 return False
-        if (config.platform != 'native_pc' or config.native_pc_event_backend != 'native'
-                or config.native_pc_event_feed):
-            return False
-        return (isinstance(observer, NativeHookEventProbe)
+        interceptor = _pc_capture_interceptor(config)
+        return (interceptor is not None and isinstance(observer, NativeHookEventProbe)
+                and observer.interceptor == interceptor
                 and observer.collector is getattr(session, 'collector', None)
                 and observer.status == ObserverStatus.READY
                 and observer.can_restart_in_process is False
@@ -2954,8 +2964,9 @@ class CollectionWorker:
                     if current_enabled:
                         backend = 'frida'
                         if current_config.platform == 'native_pc':
-                            backend = ('cooperative' if current_config.native_pc_event_feed else
-                                       current_config.native_pc_event_backend)
+                            backend = current_config.native_pc_event_backend
+                            if backend == 'native' and current_config.native_pc_event_feed:
+                                backend = 'cooperative'
                     pending_capture_health.append(dict(value, platform=current_config.platform,
                         event_backend=backend, observer_status=observer_state[0], lifecycle=sessions.state))
 

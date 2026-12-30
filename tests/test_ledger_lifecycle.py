@@ -147,8 +147,8 @@ const {harness}=require('./tests/event_probe_atomic_ledger_fixture');
 const cases=[];
 for(const directFrida of [false,true])for(const outputObserver of [true,false]){
   require('node:assert/strict').throws(
-    ()=>harness({main:true,hitEvidence:true,directFrida:true,markHooks:{recv:undefined},shieldExecute:true,outputObserver}),
-    /PC ledger requires a supported Windows x64 event transport/);
+    ()=>harness({main:true,hitEvidence:true,directFrida:true,markHooks:{__arkdpsRegisterCaptureHook:undefined},shieldExecute:true,outputObserver}),
+    /PC ledger requires the Windows x64 native capture worker/);
   const {f,source,spawn,apply,writeHp,enemy}=harness({main:true,hitEvidence:true,directFrida,shieldExecute:true,outputObserver});
   const t=enemy('enemy_check',502);
   writeHp(t,90);

@@ -80,7 +80,7 @@ def embedded_smoke(tmp_path, monkeypatch, **retired):
         calls.append(command)
         replies = [dict(kind='hello', ok=True, result=dict(frida=package.FRIDA_VERSION)),
                    dict(kind='snapshot', ok=True, state=dict(effective_connection_config=dict(
-                       platform='native_pc', native_pc_event_backend='native'))), dict(kind='bye', ok=True)]
+                       platform='native_pc', native_pc_event_backend=command[-1]))), dict(kind='bye', ok=True)]
         return SimpleNamespace(stdout='\n'.join(json.dumps(reply) for reply in replies), returncode=0)
 
     monkeypatch.setattr(package.subprocess, 'run', run)
@@ -89,7 +89,10 @@ def embedded_smoke(tmp_path, monkeypatch, **retired):
         package.verify_native_hooks_release(*args, **retired)
     assert calls == []
     receipt = package.verify_native_hooks_release(*args)
-    assert len(calls) == 2
+    assert len(calls) == 3
+    assert [call[-2:] for call in calls[1:]] == [
+        ['--native-pc-event-backend', 'frida'], ['--native-pc-event-backend', 'native']]
+    assert receipt['verified_backends'] == ['frida', 'native']
     assert 'assert pc_ledger_installed(root)' in calls[0][-1]
     assert "pc.audit()['settlement_writer'] == 'ledger'" in calls[0][-1]
     assert "android.runtime_file != pc.runtime_file" in calls[0][-1]

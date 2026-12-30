@@ -965,21 +965,31 @@ class CollectionSession:
                     self.audit('coverage_closed', self.capture.adapter.result())
             except BaseException as exc:
                 errors.append(('capture', exc))
+            retain_collector = False
             for observer in tuple(self._pending_observers) + ((self.observer,)
                                                             if self.observer is not None else ()):
                 try:
                     observer.stop()
                 except BaseException as exc:
                     errors.append(('observer', exc))
+                    # A retry needs the original process handle to authenticate
+                    # the stop endpoint or prove exit, including during startup.
+                    if isinstance(self.collector, NativePcCollector):
+                        from native_pc.native_hook_source import NativeHookEventProbe
+                        if (isinstance(observer, NativeHookEventProbe) and observer.collector is self.collector
+                                and not observer.hook_disable_confirmed
+                                and (observer._transport_endpoint or observer._startup_cleanup_endpoint)):
+                            retain_collector = True
                 else:
                     if observer in self._pending_observers:
                         self._pending_observers.remove(observer)
             if not any(resource == 'observer' for resource, _ in errors):
                 self._release_observer_lease()
-            try:
-                self.collector.close()
-            except BaseException as exc:
-                errors.append(('collector', exc))
+            if not retain_collector:
+                try:
+                    self.collector.close()
+                except BaseException as exc:
+                    errors.append(('collector', exc))
             for resource, exc in errors:
                 self.cleanup_errors.setdefault(resource, []).append(str(exc))
             self._resources_closed = not errors
