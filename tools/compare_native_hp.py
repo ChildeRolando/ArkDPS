@@ -11,6 +11,24 @@ else:
     import native_settlement_study as native
 
 
+def _stable_target(row):
+    """Only a stable instance can prove that an overlapping call concerns a different target."""
+    first, last = row['enter'], row['exit']
+    same = row.get('same_refs')
+    if not first or not last or not same or same[1] is not True:
+        return None
+    if row['role'] == 'execute':
+        actor = native.identity([first['target'], last['target']])
+        if (first.get('receiver') is not True or last.get('receiver') is not True
+                or native.current(actor) != first['values'][9]):
+            return None
+        first, last = first['values'], last['values']
+    elif row.get('receiver') is not True:
+        return None
+    uid = first[9]
+    return uid if native.integer(uid) and native.integer(last[9]) and uid == last[9] else None
+
+
 def _isolated(notes):
     """An execution may change other resources or actors. Reject overlapping claims on this actor."""
     active, shared = {}, set()
@@ -19,9 +37,7 @@ def _isolated(notes):
         if n == r['end']:
             active.pop(r['id'], None)
             continue
-        opening = r.get('enter')
-        v = opening.get('values') if opening and r['role'] == 'execute' else opening
-        uid = v[9] if v and native.integer(v[9]) else None
+        uid = _stable_target(r)
         for prior, (other, target) in active.items():
             if target and uid and uid != target:
                 continue

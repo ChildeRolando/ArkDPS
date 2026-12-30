@@ -105,6 +105,23 @@ def test_nested_overlap_is_about_resources_not_invocation_order(uid, cross_threa
     assert set(audit.execution_proofs(a + b)) == ({1, 3} if uid != 9 else set())
 
 
+@pytest.mark.parametrize('fault', ['uid', 'cached_uid', 'object', 'missing'])
+def test_unstable_nested_target_cannot_exclude_interference(fault):
+    a = call()
+    a[1]['end'], a[2]['id'], a[2]['end'], a[0]['end'] = 9, 10, 11, 12
+    b = call(uid=42, start=3)
+    b[0]['parent'] = 2
+    if fault == 'uid':
+        b[1]['exit']['target'] = ['ok', 9, 2, 0]
+    elif fault == 'cached_uid':
+        b[0]['exit'][9] = 9
+    elif fault == 'object':
+        b[0]['same_refs'][1] = False
+    else:
+        b[1]['exit'] = None
+    assert not audit.execution_proofs(a + b)
+
+
 def test_an_outer_apply_is_not_an_overlapping_execution():
     a = call()
     a[1]['id'], a[1]['end'], a[2]['id'], a[2]['end'], a[0]['end'] = 8, 9, 10, 11, 12
