@@ -17,7 +17,8 @@ PROFILE = dict(dev_build_label='49', atomic_hp_main=True, atomic_hp_core=True,
 
 @pytest.mark.parametrize('manifest', [
     {'pc_settlement_version': n} for n in (True, None, 7, 8.0, '8')
-] + [dict(pc_settlement_version=8, **PROFILE), dict(pc_settlement_version=8, atomic_ledger_wire=False)])
+] + [dict(pc_settlement_version=8, **PROFILE), dict(pc_settlement_version=8, atomic_ledger_wire=False),
+     dict(update_protocol=1, **PROFILE), dict(update_protocol=1, pc_settlement_version=8, dev_build_label='49')])
 def test_public_manifest_rejects_ambiguous_profiles(tmp_path, manifest):
     root = installed_manifest(tmp_path, **manifest)
     with pytest.raises(ValueError):

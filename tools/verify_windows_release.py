@@ -8,6 +8,7 @@ import zipfile
 
 import package_windows as package
 import release_notes as notes
+from native_pc.internal_entry import require_standard_pc_ledger
 
 MANIFEST_PATH = 'metadata/release.json'
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
@@ -56,6 +57,21 @@ def verify_archive(path, target, notes_bytes, *, layered):
         return manifest_bytes
 
 
+def verify_ledger_payload(manifest):
+    """Check the current writer inventory only for new candidates, never old update donors."""
+    require_standard_pc_ledger(manifest)
+    expected = {'collector/' + name for name in package.BACKEND}
+    files = manifest['files']
+    missing = expected.difference(files)
+    if missing:
+        raise ValueError('PC C8 release missing collector files: ' + ', '.join(sorted(missing)))
+    for path in files:
+        key = path.casefold()
+        if (key.startswith(('collector/event_probe', 'collector/mumu/event_probe'))
+                and key.endswith('.js') and path not in expected):
+            raise ValueError('Unexpected PC C8 probe: ' + path)
+
+
 def verify_candidate(directory, version, head, *, test=False):
     expected = notes.committed_notes(package.ROOT, version, head, test=test)
     standalone = directory / notes.notes_asset_name(version)
@@ -71,6 +87,7 @@ def verify_candidate(directory, version, head, *, test=False):
     update_manifest = verify_archive(update, expected['target'], notes_bytes, layered=True)
     if full_manifest != update_manifest:
         raise ValueError('Full and incremental release manifests differ')
+    verify_ledger_payload(notes.read_json(full_manifest))
     assets = {}
     for path in (archive, update, standalone):
         with path.open('rb') as stream:

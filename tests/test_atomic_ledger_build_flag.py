@@ -119,3 +119,47 @@ def test_ledger_wire_switch_removed_from_development_builds(tmp_path, monkeypatc
 
 def test_pc_ledger_present_by_default_in_updateable_release(tmp_path, monkeypatch):
     standard_package(tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize('defect', ['undeclared', 'v7', 'float', 'mixed', 'development',
+                                    'atomic_resources.py', 'mumu/event_probe_runtime.js',
+                                    'event_probe_legacy.js', 'event_probe_study.js'])
+def test_release_rejects_consistent_archives_with_wrong_ledger(tmp_path, monkeypatch, defect):
+    """Both archives, checksums and notes agree. The writer contract must still hold."""
+    import verify_windows_release as gate
+
+    bundle = standard_package(tmp_path, monkeypatch)
+    manifest = json.loads((bundle / 'metadata/release.json').read_bytes())
+    output = tmp_path / 'output'
+    version = manifest['version']
+    full = output / package.archive_name(version, True)
+    name = 'collector/' + defect
+    extra = b'non-production writer'
+    if defect == 'undeclared':
+        del manifest['pc_settlement_version']
+    elif defect == 'v7':
+        manifest['pc_settlement_version'] = 7
+    elif defect == 'float':
+        manifest['pc_settlement_version'] = 8.0
+    elif defect == 'mixed':
+        manifest['atomic_hit_evidence'] = True
+    elif defect == 'development':
+        manifest['dev_build_label'] = '49'
+    elif name in manifest['files']:
+        del manifest['files'][name]
+    else:
+        manifest['files'][name] = gate.notes.sha256(extra)
+    for path in (full, output / package.update_archive_name(full.name)):
+        with zipfile.ZipFile(path) as original:
+            files = {k: original.read(k) for k in original.namelist()}
+        if name in manifest['files']:
+            files['ArkDPS/' + name] = extra
+        else:
+            files.pop('ArkDPS/' + name, None)
+        files['ArkDPS/metadata/release.json'] = json.dumps(manifest).encode()
+        with zipfile.ZipFile(path, 'w') as archive:
+            for key, data in files.items():
+                archive.writestr(key, data)
+        package.write_checksum(path, package.digest(path))
+    with pytest.raises(ValueError, match='PC C8'):
+        gate.verify_candidate(output, version, base.HEAD, test=True)

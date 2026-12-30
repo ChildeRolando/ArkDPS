@@ -30,15 +30,22 @@ def atomic_hit_evidence(root):
     return _pc_ledger_manifest(portable_manifest(Path(root)))
 
 
+def require_standard_pc_ledger(manifest):
+    """Both installation and release checks use the same PC writer contract."""
+    version = manifest.get(PC_SETTLEMENT_KEY)
+    if type(version) is not int or version != 8 or any(k.startswith('atomic_') for k in manifest):
+        raise ValueError('invalid or mixed PC C8 manifest')
+    if 'update_protocol' in manifest and DEV_BUILD_LABEL_KEY in manifest:
+        raise ValueError('PC C8 release cannot be a development build')
+
+
 def _pc_ledger_manifest(manifest):
     if manifest is None:
         return False
     if not isinstance(manifest, dict):
         raise ValueError('invalid PC ledger manifest')
-    if PC_SETTLEMENT_KEY in manifest:
-        version = manifest[PC_SETTLEMENT_KEY]
-        if type(version) is not int or version != 8 or any(k.startswith('atomic_') for k in manifest):
-            raise ValueError('invalid or mixed PC C8 manifest')
+    if PC_SETTLEMENT_KEY in manifest or 'update_protocol' in manifest:
+        require_standard_pc_ledger(manifest)
         return True
     if ATOMIC_HIT_EVIDENCE_KEY not in manifest:
         return False
