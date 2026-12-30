@@ -1020,15 +1020,15 @@ def observed_live_damage_total(rows: Iterable[PanelSourceRow]) -> float | None:
 
 
 def observed_live_damage_rate(statistics: Mapping, operators: list[dict], game_time: float, *,
-                              events_current: bool) -> tuple[float | None, bool]:
-    """Return observed DPS and whether every listed owner still has a current rate.
+                              events_current: bool) -> tuple[float | None, dict[str, float]]:
+    """Return observed DPS and the exact rates counted on its shared time base.
 
-    Coverage of the listed owners lets the trend continue across a counter
-    dropout. It cannot certify that the roster or the team total is complete.
+    Keep measured zeroes and omit unknown owners. Covering all listed owners
+    permits a continuous trace but cannot certify a complete roster or total.
     """
     event_only = statistics.get('event_only_projection') is True
     if event_only and not events_current:
-        return None, False
+        return None, {}
     rows = statistics.get('rows') or {}
     full_windows = set()
     samples = []
@@ -1039,7 +1039,7 @@ def observed_live_damage_rate(statistics: Mapping, operators: list[dict], game_t
         if rate is not None:
             window = lane.get('observed_recent_damage_window') if event_only else row.get('recent_damage_window')
             if not _valid_window(window):
-                return None, False
+                return None, {}
             full_windows.add(tuple(window))
         elif event_only:
             # Event-only scopes have already been checked by live_damage_rates.
@@ -1058,16 +1058,17 @@ def observed_live_damage_rate(statistics: Mapping, operators: list[dict], game_t
                 rate = row.get('recent_damage')
         if (_finite(rate) and rate >= 0 and _valid_window(window)
                 and 0 <= window[0] < window[1] == game_time):
-            samples.append((rate, game_time - window[0]))
+            samples.append((operator['owner_id'], rate, game_time - window[0]))
     if not samples or len(full_windows) > 1:
-        return None, False
+        return None, {}
     # Short windows end at the same instant. Sum their measured damage,
     # not rates with different denominators or extrapolated pre-deployment hits.
-    duration = max(span for _, span in samples)
-    observed = sum(rate * (span / duration) for rate, span in samples)
+    duration = max(span for _, _, span in samples)
+    contributions = {owner: rate * (span / duration) for owner, rate, span in samples}
+    observed = sum(contributions.values())
     if not _finite(observed):
-        return None, False
-    return observed, len(samples) == len(operators)
+        return None, {}
+    return observed, contributions
 
 
 def settled_boss_damage_rates(statistics: Mapping, game_time: float, *, effective: bool, prepared_rows=None):

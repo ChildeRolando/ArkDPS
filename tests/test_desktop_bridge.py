@@ -333,6 +333,27 @@ def test_live_analysis_requires_joint_coverage_for_team_dps(tmp_path, coverage_i
         None if coverage_issue in ('stale_window', 'uncertified') else 0.)
     assert dto['team_total_damage'] == (
         None if coverage_issue in ('unattributed', 'uncertified') else 1730.)
+    if coverage_issue == 'different_window':
+        assert 'observed_contributions' not in dto and 'observed_team_recent_dps' not in dto
+    elif coverage_issue == 'unattributed':
+        assert dto['observed_contributions'] == {'a': 100., 'b': 0.}
+    else:
+        assert dto['observed_contributions'] == {'a': 100.}
+
+
+def test_live_analysis_omits_composition_when_observed_output_falls_to_zero(tmp_path):
+    state = DesktopState(tmp_path)
+    for second, rate in [(10, 100.), (11, 0.)]:
+        data = analysis_sample(second, rate)
+        data['statistics']['rows']['b']['counter_snapshot_complete'] = False
+        state.accept('sample', data)
+        point = state.snapshot()['live_analysis']
+        assert point['observed_team_recent_dps'] == rate
+        assert point['partial_peak_dps'] == 100. and point['observed_peak_dps'] is None
+        if rate:
+            assert point['observed_contributions'] == {'a': 100.}
+        else:
+            assert 'observed_contributions' not in point
 
 
 @pytest.mark.parametrize('partial_lane', [False, True])
@@ -387,6 +408,7 @@ def test_live_overview_keeps_partial_peak_at_settlement_and_clears_it_for_next_b
     state.accept('sample', data)
     point = state.snapshot()['live_analysis']
     assert 'observed_team_recent_dps' not in point and point['partial_peak_dps'] == 120
+    assert 'observed_contributions' not in point
     assert point['observed_team_total_damage'] == 1730  # The hit is already in the counter.
     state.accept('lifecycle', 'live')
     state.accept('sample', analysis_sample(0, battle_id='next'))
@@ -430,9 +452,14 @@ def test_live_analysis_starts_with_first_increment_during_staggered_deployments(
             duration = min(5, second - 1)
             expected = sum(100 * min(duration, second - t) for t in starts.values()) / duration
             assert point['observed_team_recent_dps'] == pytest.approx(expected)
+            assert point['observed_contributions'] == pytest.approx({
+                owner: 100 * min(duration, second - t) / duration
+                for owner, t in starts.items() if second > t})
+            assert sum(point['observed_contributions'].values()) == point['observed_team_recent_dps']
         else:
             assert point['team_recent_dps'] == point['observed_peak_dps'] == 800
             assert 'observed_team_recent_dps' not in point
+            assert 'observed_contributions' not in point
 
 
 def test_new_deployment_keeps_team_trace_continuous_without_inflating_peak(tmp_path):
@@ -511,6 +538,8 @@ def test_aligned_hits_keep_trend_continuous_when_one_counter_drops_out(tmp_path)
     point = state.snapshot()['live_analysis']
     assert point['team_recent_dps'] is point['team_total_damage'] is None
     assert point['observed_team_recent_dps'] == 120
+    assert point['observed_contributions'] == {'a': 100., 'b': 20.}
+    assert point['operators'][1]['recent_dps'] is None
     assert point['observed_team_total_damage'] == 1230 + 100
     assert point['observed_team_average_dps'] == pytest.approx(1330 / 12)
     assert point['segment'] == 0 and point['observed_peak_dps'] == 100

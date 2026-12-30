@@ -88,6 +88,9 @@ def test_idle_six_actor_self_does_not_hide_other_accounts_assist_output(tmp_path
     assert trend['team_total_damage'] is trend['team_average_dps'] is None
     assert trend['team_recent_dps'] is None
     assert trend['observed_team_recent_dps'] == 350
+    assert trend['observed_contributions'] == {
+        op['owner_id']: op['recent_dps'] for op in trend['operators'] if op['recent_dps'] is not None}
+    assert sum(trend['observed_contributions'].values()) == 350
     assert trend['observed_team_total_damage'] == 700
     assert trend['observed_team_average_dps'] == trend['partial_peak_dps'] == 350
     assert len(trend['operators']) == 9

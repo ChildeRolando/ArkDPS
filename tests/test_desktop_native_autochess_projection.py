@@ -81,6 +81,7 @@ def test_accepted_four_account_views_and_local_panels_share_the_existing_rendere
     trend = snapshot['live_analysis']
     assert trend['team_total_damage'] is trend['team_average_dps'] is trend['team_recent_dps'] is None
     assert trend['observed_team_recent_dps'] == 150
+    assert trend['observed_contributions'] == {f'910000003:{CID}#301': 150}
     assert trend['observed_team_total_damage'] == 300
     assert trend['observed_team_average_dps'] == trend['partial_peak_dps'] == 150
     assert trend['operators'] == [dict(owner_id=f'910000003:{CID}#301', name='灰喉', recent_dps=150)]
@@ -95,6 +96,7 @@ def test_event_only_team_trend_requires_current_event_coverage(tmp_path):
     trend = state.snapshot()['live_analysis']
     assert trend['team_recent_dps'] is None
     assert 'observed_team_recent_dps' not in trend
+    assert 'observed_contributions' not in trend
 
 
 def test_known_identity_without_events_stays_unknown_even_in_effective_footer(tmp_path):

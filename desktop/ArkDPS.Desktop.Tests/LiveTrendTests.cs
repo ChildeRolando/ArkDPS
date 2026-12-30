@@ -24,9 +24,55 @@ internal static class LiveTrendTests
         },
     });
 
+    private static JsonElement Partial(double time, object? parts) => JsonSerializer.SerializeToElement(new
+    {
+        status = "live",
+        live_analysis = new
+        {
+            battle_id = "a", game_time = time, segment = 0,
+            observed_team_recent_dps = 400, observed_contributions = parts,
+            operators = new[]
+            {
+                new { owner_id = "a", name = "甲", recent_dps = (double?)100 },
+                new { owner_id = "b", name = "乙", recent_dps = (double?)null },
+                new { owner_id = "c", name = "丙", recent_dps = (double?)null },
+            },
+        },
+    });
+
+    private static void CheckObservedShares()
+    {
+        var model = new LiveTrendModel();
+        model.Apply(Partial(7, new { a = 100, b = 300 }));
+        var point = model.TeamPoints.Single();
+        var shares = LiveTrendView.Participation(point, model.Operators);
+        Check(point.Team == null && point.ObservedTeam == 400 && point.Operators["b"] == null &&
+              point.ContributionTitle == "已观察构成" && model.Contributors.SetEquals(new[] { "a", "b" }) &&
+              shares is [{ Name: "甲", Rate: 100 }, { Name: "乙", Rate: 300 }],
+            "observed shares were lost, promoted to complete, or leaked into operator rates");
+        Check(LiveTrendView.Participation(point, model.Operators.Take(1)) is
+            [{ Name: "甲", Rate: 100 }, { Name: "其他", Rate: 300 }], "hidden contributors lost their share");
+        model.Apply(Partial(7, new { a = 150, b = 250 }));
+        model.Apply(Sample(7, null, status: "ended"));
+        Check(model.TeamPoints.Single().Contributions?["b"] == 250,
+            "same-time revision or settlement lost the latest contribution split");
+
+        foreach (var invalid in new object?[] { null, new { a = 100 }, new { a = -1, b = 401 },
+                                               new { a = 100, d = 300 }, new { a = "100", b = 300 } })
+        {
+            model = new LiveTrendModel();
+            model.Apply(Partial(7, invalid));
+            var unverified = model.TeamPoints.Single();
+            Check(!unverified.CanStack && unverified.ObservedTeam == 400 && model.Contributors.Count == 0 &&
+                  LiveTrendView.Participation(unverified, model.Operators).Count == 0,
+                "missing or inconsistent contributions must leave only the observed trace");
+        }
+    }
+
     internal static void Run()
     {
         if (Application.Current is null) new App().InitializeComponent();
+        CheckObservedShares();
         var model = new LiveTrendModel();
         var view = new LiveTrendView();
         view.Bind(model);
@@ -79,9 +125,28 @@ internal static class LiveTrendTests
             foreach (bool observed in new[] { false, true })
                 Check(!RenderFirst(320, observed).SequenceEqual(RenderFirst(390, observed)),
                     $"{skin}: first point did not change the plot (observed={observed})");
+            // Same total and inspector values. Only the observed breakdown changes.
+            Check(!RenderSplit(100, 520).SequenceEqual(RenderSplit(300, 520)),
+                $"{skin}: observed stack is missing in narrow charts");
+            Check(!RenderSplit(100, 900).SequenceEqual(RenderSplit(300, 900)),
+                $"{skin}: single-point observed ring or ledger is missing");
         }
         Theme.Apply(previous);
         Console.WriteLine("PASS_LIVE_TREND (synthetic samples, four offscreen skins, no window or input)");
+    }
+
+    private static byte[] RenderSplit(int a, int width)
+    {
+        var model = new LiveTrendModel();
+        var view = new LiveTrendView();
+        view.Bind(model);
+        model.Apply(Partial(7, new { a, b = 400 - a }));
+        if (width < 690) model.Apply(Partial(8, new { a, b = 400 - a }));
+        view.RefreshTheme();
+        view.Measure(new Size(width, 200));
+        view.Arrange(new Rect(0, 0, width, 200));
+        view.UpdateLayout();
+        return Screenshot.Capture(((Panel)view.Child).Children.OfType<FrameworkElement>().Single(child => child.Focusable));
     }
 
     private static byte[] RenderFirst(int rate, bool observed)

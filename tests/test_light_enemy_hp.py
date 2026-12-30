@@ -2,16 +2,101 @@
 from copy import deepcopy
 from pathlib import Path
 import subprocess
+import pytest
 from test_enemy_lifecycle_telemetry import Battle, enemy, event
 from enemy_telemetry import EnemyTelemetry
 from test_native_enemy_events import snapshot, state, no_bootstrap
 from stats_core import Statistics
 
 
-def light_sample(battle, frame, *events):
+def light_sample(battle, frame, *events, damage=None, start=10, complete=True):
     battle.events.extend(events)
-    return battle.telemetry.sample(game_time=frame/30, frame=frame, our_damage=0,
-        enemy_state=dict(start_frame=10, complete=True, hp_mode='snapshots', events=battle.events))
+    return battle.telemetry.sample(game_time=frame/30, frame=frame, our_damage=0, enemy_damage=damage,
+        enemy_state=dict(start_frame=start, complete=complete, hp_mode='snapshots', events=battle.events))
+
+
+def test_future_hp_publishes_once_with_damage_at_the_committed_watermark():
+    battle = Battle((13, [enemy('10', hp=90)]), (43, [enemy('10', hp=50)]))
+    damage = dict(complete=True, by_uid={'10': dict(eid='enemy_a', amount=10)})
+    ahead = light_sample(battle, 10, event(1, 10, 'enemy_enter', hp_after=100))
+    assert ahead['rows'][0]['hp'] == 100
+    assert ahead['series'] == []
+    battle.now = 0.2
+    waiting = light_sample(battle, 12, damage=damage)
+    assert waiting['damage_scope'] == 'entered'
+    assert waiting['series'] == []
+    battle.now = 0.4
+    first = light_sample(battle, 20, damage=damage)
+    assert battle.polls == 1
+    assert first['last_point']['game_time'] == 20/30
+    assert first['last_point']['remaining_hp'] == 90
+    assert first['last_point']['our_effective_damage'] == 10
+    assert first['last_point']['recovered_hp'] is None
+    battle.now = 0.8
+    throttled = light_sample(battle, 30, damage=damage)
+    assert throttled['damage_scope'] == 'entered'
+    assert throttled['series'] == first['series']
+    battle.now = 1.2
+    ahead = light_sample(battle, 40)
+    assert ahead['rows'][0]['hp'] == 90
+    assert ahead['series'] == first['series']
+    battle.now = 1.6
+    second = light_sample(battle, 50)
+    assert battle.polls == 2
+    assert [point['remaining_hp'] for point in second['series']] == [90, 50]
+    assert first['rows'][0]['hp'] == 90
+
+
+def test_slow_samples_release_the_previous_hp_before_polling_ahead_again():
+    battle = Battle((13, [enemy('10', hp=90)]), (43, [enemy('10', hp=50)]),
+                    (73, [enemy('10', hp=18)]))
+    assert light_sample(battle, 10)['series'] == []
+    battle.now = 1.5
+    first = light_sample(battle, 40)
+    assert first['rows'][0]['hp'] == first['last_point']['remaining_hp'] == 90
+    battle.now = 3
+    second = light_sample(battle, 70)
+    assert battle.polls == 3
+    assert [(p['game_time'], p['remaining_hp']) for p in second['series']] == [
+        (40/30, 90), (70/30, 50)]
+    battle.now = 3.1
+    terminal = light_sample(battle, 73, event(1, 73, 'enemy_finish', hp_after=0, finish_reason=2))
+    assert terminal['last_point']['remaining_hp'] == 0
+    assert len(terminal['series']) == 3
+
+
+@pytest.mark.parametrize('change', ['gap', 'restart', 'no_observer', 'hp_events'])
+def test_pending_hp_does_not_cross_an_event_stream_change(change):
+    battle = Battle((13, [enemy('10', hp=90)]))
+    light_sample(battle, 10)
+    battle.now = 0.2
+    if change == 'gap':
+        light_sample(battle, 11, complete=False)
+    elif change == 'restart':
+        light_sample(battle, 11, start=11)
+    elif change == 'no_observer':
+        battle.telemetry.sample(game_time=11/30, frame=11, our_damage=0)
+    else:
+        battle.sample(11)
+    battle.now = 0.4
+    resumed = light_sample(battle, 20)
+    assert resumed['series'] == resumed['rows'] == []
+
+
+def test_reset_discards_pending_hp_but_a_failed_poll_preserves_a_just_aligned_point():
+    battle = Battle((13, [enemy('10', hp=90)]), (14, [enemy('20', hp=40)]))
+    light_sample(battle, 10)
+    battle.telemetry.reset()
+    assert light_sample(battle, 10)['rows'] == []
+    battle.now = 1.5
+    failed = light_sample(battle, 20)
+    assert failed['status'] == 'unavailable'
+    assert len(failed['series']) == 1
+    assert failed['last_point']['remaining_hp'] == 40
+    assert not failed['last_point']['total_hp_complete']
+    assert [row['instance_uid'] for row in failed['rows']] == ['20']
+    battle.now = 1.7
+    assert light_sample(battle, 25)['series'] == failed['series']
 
 
 def test_snapshot_policy_polls_after_seed_and_keeps_lifecycle_and_capacity():
