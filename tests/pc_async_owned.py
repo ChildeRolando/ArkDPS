@@ -124,46 +124,29 @@ def child(backend):
         print(json.dumps(reply), flush=True)
 
 
-class Host(Fixture):
-    def __init__(self, root, backend, binary, helper):
-        self.root, self.backend = root, backend
-        self.binary = root / DEFAULT_OUTPUT.name
-        shutil.copyfile(binary, self.binary)
-        shutil.copyfile(helper, root / helper.name)
-        if backend == 'frida':
+class CaptureHost(Fixture):
+    def stage_gadget(self):
+        if self.backend == 'frida':
             assert digest(DEFAULT_ASSET) == GADGET_SHA256
-            shutil.copyfile(DEFAULT_ASSET, root / 'fixture.dll')
+            shutil.copyfile(DEFAULT_ASSET, self.root / 'fixture.dll')
             with socket.socket() as s:
                 s.bind(('127.0.0.1', 0))
                 port = s.getsockname()[1]
             self.endpoint = f'127.0.0.1:{port}'
             self.secret = secrets.token_urlsafe(32)
-            write(root / 'fixture.config', {
+            write(self.root / 'fixture.config', {
                 'interaction': {'type': 'listen', 'address': '127.0.0.1', 'port': port,
                                 'token': self.secret, 'on_load': 'resume', 'on_port_conflict': 'fail'},
                 'teardown': 'full', 'runtime': 'qjs'})
-        self.process = subprocess.Popen(
-            [sys.executable, '-B', '-X', 'utf8', str(Path(__file__).resolve()), '--child', backend],
-            cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
-            creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW)
-        self.lines = Queue()
 
-        def reader():
-            for line in self.process.stdout:
-                self.lines.put(line)
-            self.lines.put(None)
-
-        Thread(target=reader, daemon=True).start()
-        self.identity = self.receive()
-        assert self.identity['pid'] == self.process.pid
-        self.token = secrets.token_urlsafe(48)
-        self.pipe_name = r'\\.\pipe\ArkDPS.NativeEvents.' + secrets.token_hex(16)
+    def load_components(self):
+        self.command('load')
 
     @contextmanager
     def loaded(self, script):
         self.configure(source=script)
         if self.backend == 'arkpie':
-            self.command('load')
+            self.load_components()
             yield
             return
         import frida
@@ -171,7 +154,7 @@ class Host(Fixture):
         assert frida.__version__ == FRIDA_VERSION
         config = self.binary.with_suffix('.json')
         write(config, dict(json.loads(config.read_bytes()), interceptor='frida'))
-        self.command('load')
+        self.load_components()
         manager = frida.get_device_manager()
         device = manager.add_remote_device(self.endpoint, token=self.secret)
         try:
@@ -196,6 +179,31 @@ class Host(Fixture):
                 session.detach()
         finally:
             manager.remove_remote_device(self.endpoint)
+
+
+class Host(CaptureHost):
+    def __init__(self, root, backend, binary, helper):
+        self.root, self.backend = root, backend
+        self.binary = root / DEFAULT_OUTPUT.name
+        shutil.copyfile(binary, self.binary)
+        shutil.copyfile(helper, root / helper.name)
+        self.stage_gadget()
+        self.process = subprocess.Popen(
+            [sys.executable, '-B', '-X', 'utf8', str(Path(__file__).resolve()), '--child', backend],
+            cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
+            creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW)
+        self.lines = Queue()
+
+        def reader():
+            for line in self.process.stdout:
+                self.lines.put(line)
+            self.lines.put(None)
+
+        Thread(target=reader, daemon=True).start()
+        self.identity = self.receive()
+        assert self.identity['pid'] == self.process.pid
+        self.token = secrets.token_urlsafe(48)
+        self.pipe_name = r'\\.\pipe\ArkDPS.NativeEvents.' + secrets.token_hex(16)
 
 
 @contextmanager
