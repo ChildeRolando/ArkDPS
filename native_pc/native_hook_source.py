@@ -1766,6 +1766,10 @@ class NativeHookEventProbe:
     def start(self):
         if self.status != ObserverStatus.STOPPED or self._attempted:
             raise RuntimeError('native hook observer cannot be started twice')
+        # Both PC entries, including a prepared session, must reject a
+        # retired installation before inspecting the target or taking ownership.
+        from native_pc.internal_entry import require_pc_ledger
+        require_pc_ledger(self.root)
         self._attempted = True
         diagnostics, process = self.collector.diagnostics, self.collector.process
         if (not diagnostics.connection_ok or diagnostics.version_status != VersionStatus.COMPATIBLE

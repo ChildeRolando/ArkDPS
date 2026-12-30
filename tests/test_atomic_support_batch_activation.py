@@ -174,11 +174,23 @@ def test_frida_transports_refuse_batch_before_import_or_attach(tmp_path,monkeypa
     import event_observer
     root=installed_manifest(tmp_path,**profile())
     monkeypatch.setattr(event_observer,'__file__',str(root/'event_observer.py'))
-    observer=(event_observer.NativePcFridaObserver(SimpleNamespace())if native_pc
+    observer=(event_observer.NativePcFridaObserver(SimpleNamespace(),root=root)if native_pc
               else event_observer.FridaEventObserver(SimpleNamespace(),'owned-remote'))
     monkeypatch.setattr(observer,'_attach_session',lambda *_:pytest.fail('batch attached Frida'))
     with pytest.raises(ValueError,match='C8 manifest'):observer.start()
     assert observer.status==event_observer.ObserverStatus.STOPPED and observer.session is None
+    if native_pc:
+        assert not observer._attempted
+
+
+@pytest.mark.parametrize('prepared',[False,True])
+def test_arkpie_refuses_retired_manifest_before_process_or_prepared_claim(tmp_path,prepared):
+    root=installed_manifest(tmp_path,**profile())
+    material=SimpleNamespace(_claim=lambda *_:pytest.fail('claimed a prepared session')) if prepared else None
+    observer=native_hook_source.NativeHookEventProbe(SimpleNamespace(),root=root,prepared=material)
+    with pytest.raises(ValueError,match='C8 manifest'):
+        observer.start()
+    assert not observer._attempted and observer.status==native_hook_source.ObserverStatus.STOPPED
 
 
 @pytest.mark.parametrize('variant',['frida','feed','override'])
