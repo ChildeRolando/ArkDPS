@@ -18,18 +18,35 @@ from native_pc.native_hook_source import NativeHookEventProbe
 from test_postcommit_feature_recovery import owned_session
 
 
-def configured_worker(tmp_path):
+def owned_input(tmp_path, backend):
     source, session, probe, pipe = owned_session(tmp_path)
+    if backend == 'frida':
+        # Use the production observer and pipe proof over an isolated source.
+        # Only the physical listener handles are synthetic.
+        observer = NativePcFridaObserver(source.collector)
+        observer.__dict__.update(probe.__dict__)
+        observer._raw_request = NativeHookEventProbe._raw_request.__get__(observer)
+        observer.script = SimpleNamespace(is_destroyed=False)
+        observer.session = SimpleNamespace(is_detached=False)
+        observer._listener_owner = observer.script, observer.session
+        probe = source.observer = session.observer = observer
+        session.capture = LiveEventCapture(source.collector, probe, audit=session.audit)
+    return source, session, probe, pipe
+
+
+def configured_worker(tmp_path, backend='native'):
+    source, session, probe, pipe = owned_input(tmp_path, backend)
     worker = bridge.CollectionWorker(bridge.DesktopState(tmp_path / 'state'))
     worker.session = session
-    config = ConnectionConfig(platform='native_pc', native_pc_event_backend='native',
+    config = ConnectionConfig(platform='native_pc', native_pc_event_backend=backend,
                               native_game_root='owned-offline')
     options = (config.to_dict(), True, worker.endpoint, None, None)
     return worker, source, session, probe, pipe, config, options
 
 
-def test_same_source_eligibility_is_read_only_and_uses_real_transport_proof(tmp_path):
-    worker, source, session, probe, pipe, config, options = configured_worker(tmp_path)
+@pytest.mark.parametrize('backend', ['frida', 'native'])
+def test_same_source_eligibility_is_read_only_and_uses_real_transport_proof(tmp_path, backend):
+    worker, source, session, probe, pipe, config, options = configured_worker(tmp_path, backend)
     pending = session.runtime._pending_event_ack = object()
     transaction = session.runtime.feed._sampling_transaction = {'owned': 'pending'}
     assert worker._can_retry_owned_input(config, True, options)
@@ -89,14 +106,37 @@ def test_unproven_or_changed_source_keeps_original_reconnect_policy(tmp_path, fa
     assert source.commits == []
 
 
+@pytest.mark.parametrize('restore', [False, True])
+@pytest.mark.parametrize('fault', [None, 'detached', 'destroyed', 'new_script', 'new_session', 'unbound', 'wrong_interceptor'])
+def test_frida_rescan_requires_the_same_physical_listener(tmp_path, restore, fault):
+    worker, source, session, probe, pipe, config, options = configured_worker(tmp_path, 'frida')
+    probe._transport_endpoint = ('owner', 'token', probe.collector.diagnostics.version_actual)
+    pipe._poisoned = restore
+    if fault == 'detached':
+        probe.session.is_detached = True
+    elif fault == 'destroyed':
+        probe.script.is_destroyed = True
+    elif fault == 'new_script':
+        probe.script = SimpleNamespace(is_destroyed=False)
+    elif fault == 'new_session':
+        probe.session = SimpleNamespace(is_detached=False)
+    elif fault == 'unbound':
+        probe._listener_owner = None
+    elif fault == 'wrong_interceptor':
+        config = replace(config, native_pc_event_backend='native')
+        options = (config.to_dict(), *options[1:])
+    assert worker._can_retry_owned_input(config, True, options) is (fault is None)
+    assert source.commits == [] and session.observer is probe and pipe._poisoned is restore
+
+
 def test_mutating_original_config_cannot_change_frozen_connection_options(tmp_path):
     worker, _, _, _, _, config, options = configured_worker(tmp_path)
     config.native_game_root = 'changed-in-place'
     assert not worker._can_retry_owned_input(config, True, options)
 
 
-def run_owned_worker(tmp_path, monkeypatch, fault='healthy', *, baseline_run=None):
-    source, _, probe, pipe = owned_session(tmp_path)
+def run_owned_worker(tmp_path, monkeypatch, fault='healthy', *, baseline_run=None, backend='native'):
+    source, _, probe, pipe = owned_input(tmp_path, backend)
     state = bridge.DesktopState(tmp_path / 'state')
     worker = bridge.CollectionWorker(state)
     if baseline_run is not None:
@@ -179,7 +219,7 @@ def run_owned_worker(tmp_path, monkeypatch, fault='healthy', *, baseline_run=Non
                 worker.stop.set()
             return result
     monkeypatch.setattr(bridge, 'CollectionSession', OwnedSession)
-    worker.request(ConnectionConfig(platform='native_pc', native_pc_event_backend='native',
+    worker.request(ConnectionConfig(platform='native_pc', native_pc_event_backend=backend,
                                     native_game_root='owned-offline'), True)
     worker.run()
     events = list(presentation_events(worker.events.queue))
@@ -194,8 +234,9 @@ def run_owned_worker(tmp_path, monkeypatch, fault='healthy', *, baseline_run=Non
 
 
 @pytest.mark.parametrize('fault', ['healthy', 'host_gap', 'pending_confirmation', 'pending_ack'])
-def test_manual_rescan_is_a_retry_of_same_owned_source_and_preserves_pending(tmp_path, monkeypatch, fault):
-    report, events, state = run_owned_worker(tmp_path, monkeypatch, fault)
+@pytest.mark.parametrize('backend', ['frida', 'native'])
+def test_manual_rescan_is_a_retry_of_same_owned_source_and_preserves_pending(tmp_path, monkeypatch, fault, backend):
+    report, events, state = run_owned_worker(tmp_path, monkeypatch, fault, backend=backend)
     assert report['requested'] and report['session_count'] == 1 and report['read3'], report
     assert all(number >= 3 for operation, number in report['trace'] if operation == 'stop'), report
     assert report['commits'][-1] == 1 and report['queue'] == 0 and report['final_damage'] == 75
@@ -218,7 +259,8 @@ def test_manual_rescan_is_a_retry_of_same_owned_source_and_preserves_pending(tmp
 
 
 @pytest.mark.parametrize('fault', ['changed_config', 'new_birth', 'failed'])
-def test_manual_request_reconnects_when_source_no_longer_matches(tmp_path, monkeypatch, fault):
-    report, _, _ = run_owned_worker(tmp_path, monkeypatch, fault)
+@pytest.mark.parametrize('backend', ['frida', 'native'])
+def test_manual_request_reconnects_when_source_no_longer_matches(tmp_path, monkeypatch, fault, backend):
+    report, _, _ = run_owned_worker(tmp_path, monkeypatch, fault, backend=backend)
     assert report['requested'] and report['session_count'] > 1 and not report['read3'], report
     assert ('stop', 2) in report['trace']
