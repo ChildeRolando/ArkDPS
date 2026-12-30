@@ -1,5 +1,6 @@
 """Windows x64 regression for both PC interceptors over owned native children."""
 from argparse import ArgumentParser
+from collections import Counter
 from contextlib import contextmanager, ExitStack
 import ctypes
 from ctypes import wintypes
@@ -229,8 +230,10 @@ def connected(host, script):
         assert host.process.returncode == 0, host.process.returncode
 
 
-def mark(pipe, kind='fresh'):
+def mark(pipe, kind='fresh', *, timing=None):
     options = dict(sampling=kind, native_publication_version=1)
+    if timing is not None:
+        options['native_timing'] = dict(version=1, enabled=timing, snapshot=True)
     deadline = time.monotonic() + 10
     while True:
         reply = pipe.request('mark', **options)
@@ -241,6 +244,18 @@ def mark(pipe, kind='fresh'):
             raise RuntimeError(f"Timed out in {kind} mark: {reply.get('mark_retry_reason')}")
         options['sample_request'] = reply['native_sample_request']
         time.sleep(.02)
+
+
+def request_counts(pipe, enabled, kind='fresh'):
+    result = mark(pipe, kind, timing=enabled)
+    assert result['native_timing_control']['enabled'] is enabled
+    snapshot = result['native_timing']
+    assert snapshot['enabled'] is enabled and snapshot['cumulative'] and not snapshot['thread_overflow']
+    assert not snapshot['skipped_busy_cells'] and not snapshot['omitted_cells']
+    counts = Counter()
+    for row in snapshot['rows']:
+        counts[row['kind']] += row['calls']
+    return counts
 
 
 def check_edges(result, expected):
@@ -330,7 +345,13 @@ class Trial:
         self.payload, self.queued = payload, queued
         return row
 
-    def finish(self):
+    def finish(self, *, verify_timing=False):
+        if verify_timing:
+            # Enable only after all measured batches. Resume must keep the
+            # same table and a disabled interval must not change its counts.
+            assert not request_counts(self.pipe, False)
+            request_counts(self.pipe, True)
+            assert self.pipe.request('capture_status')['paused'] is False
         routes = [0, 1, 2, 3, 0]
         for route in routes:
             self.edges += self.host.command('batch', route=route, count=1)['edges']
@@ -350,6 +371,12 @@ class Trial:
             assert resume['acknowledged'] == resume['delivered'] == self.after
             events = read(pipe, result, self.after)
             check_hits(events, routes)
+            if verify_timing:
+                before = request_counts(pipe, False)
+                assert before['request_mark'] and before['request_other'] == before['request_read'] == 1
+                assert not before['request_ack']
+                assert read(pipe, result, self.after) == events
+                assert request_counts(pipe, True) == before
             self.edges += self.host.command('batch', route=4, count=1)['edges']
             final = mark(pipe, 'terminal')
             payload, queued = check_edges(final, self.edges)
@@ -360,6 +387,10 @@ class Trial:
                 assert read(pipe, final, self.after, terminal=True) == events
             ack = pipe.request('ack', sequence=final['sequence'])
             assert ack['acknowledged'] == final['sequence']
+            if verify_timing:
+                after = request_counts(pipe, True, 'terminal')
+                assert after['request_read'] == 3 and after['request_ack'] == 1
+                assert after['transport_parse'] > before['transport_parse']
             stop = pipe.request('stop')
             assert stop['native_quiet'] and stop['active'] == 0
             # A lost stop response must remain retrievable after retiring
@@ -438,7 +469,7 @@ def paired(binary, helper, directory, pairs, count):
                     assert row['arkpie'][field] == row['frida'][field], (field, row)
                 rows.append(row)
             print(f'Completed pair {pair}', flush=True)
-        tail = {name: trials[name].finish() for name in methods}
+        tail = {name: trials[name].finish(verify_timing=True) for name in methods}
         assert tail['arkpie'] == tail['frida'], 'Final events, boundary, recovery or counters differ'
     errors = {}
     for name in methods:

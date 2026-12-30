@@ -65,7 +65,22 @@ struct Binding {
     std::uint64_t graph_packet_ticket=0,graph_packet_configuration_id=0,graph_packet_revision=0,graph_packet_mode=0;
     std::uint32_t graph_packet_checkpoint=0;
 };
-inline Binding& binding() { static auto* value = new Binding; return *value; }
+// Worker-only. An incomplete startup may have no binding at all. Shutdown
+// must not allocate one or carry its view/role index in a pinned DLL.
+inline Binding*& binding_slot() noexcept {
+    static Binding* value = nullptr;
+    return value;
+}
+inline Binding& binding() {
+    auto*& value=binding_slot();
+    if (!value) value=new Binding;
+    return *value;
+}
+inline void retire_binding() noexcept {
+    auto*& value=binding_slot();
+    delete value;
+    value=nullptr;
+}
 inline void error(capture::Error value) noexcept {
     auto& owner=binding();owner.error=value;
     if (capture::OwnedReplayView::structural(value) && owner.poison) owner.poison();
