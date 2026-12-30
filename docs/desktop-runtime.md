@@ -57,9 +57,9 @@ ArkPie 原生引擎由游戏回调发布有界 owned facts，后台单一 QuickJ
 
 MuMu 的 `guard` 仍属于原快照。PC 的 `native_window_guard` 来自原生探针当次成功读取的前后五根、原始帧/Q32、关卡及两端进程出生核验；采集器以同一份根及 battle serial 形成 session，不读取稍后的缓存补证。共同窗口核验还要求相同构建、出生、世代和交战范围。不能从观察者 mark 反填独立快照 guard，不能把事件结束时钟伪装成该处另读的原生累计。该 PC 路径的实机验收记录见[PC ArkPie 事件后端](native-pc-native-hooks.md#2026-11-24-卫戍实机流畅度验收)。
 
-### 受控 v8 HP 提交
+### PC C8 提交与确认
 
-普通包与 dev.10 保持 v7；仅显式开发清单 `atomic_hp_main: true`（或源码环境 `ARKDPS_ATOMIC_HP_MAIN=1`）启用 v8，并隐含原子账本开关。清单不能直接让旧影子诊断进入统计。共享探针按原顺序首次发布 pending 命中，根关闭另分配 `atomic_hp_commit` 序号；既有 store 与 native journal 继续拥有不可变事件、发布和 ACK。raw ticket 与新业务序号仍不同，新增提交不增加任何 native 捕获字段或 C++ HP 状态。
+标准事件包的 PC Frida 与 ArkPie 均要求清单 `pc_settlement_version: 8`。实时入口核验每份有效批次的 C8 声明，缺失或降级时不提交金额或推进 ACK。MuMu 和历史数据沿用原协议。共享探针按原顺序首次发布 pending 命中，根关闭另分配 `atomic_hp_commit` 序号；既有 store 与 native journal 继续拥有不可变事件、发布和 ACK。raw ticket 与新业务序号仍不同，新增提交不增加任何 native 捕获字段或 C++ HP 状态。
 
 world 和四家接收器在更新 HP/ACK 前分别预检相同完整前缀，依原序号应用分量，提交本身只留回执；同钟技能结束夹在命中与提交之间时仍按原命中顺序处理。合法的已接受原记录片段可按现有回执重放比较后跳过，但新序号提交不能引用旧回执再记一次钱。零起点补读与旧尾段分域也须包含各自根提交，不能在分页中间提前 ACK。缺提交、错引用/边界或能力混用拒收；源根跨钟/作用域、未闭合栈及容量错误不靠重标 scope 或静默截断绕过。v8 是 HP-only 受控预览，不是对所有机制、平台性能或完整结算的放行。
 

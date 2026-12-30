@@ -2,7 +2,7 @@
 
 `stats_core.Statistics` 是单局、由调用方提供可靠游戏时钟和数据的计算器，不读取游戏。窗口与命令行通过 `CollectionSession` 的生命周期模式共用 `BattleRuntime`。生命周期签发的 `feed:generation` 同时用于快照适配器、事件流、冻结结果和归档交接，每局只持有一个统计实例。认证后默认尝试临时事件观察，失败继续原生累计。ARK-5 已完成独立验收并合入；本次 ARK-6 集成候选的跨局实机验收仍未完成，不能借用 ARK-5 日志替代。入口与证据说明见[实时事件采集](event-capture.md)。
 
-## 私有 PC C8 的三项独立判定
+## PC C8 的三项独立判定
 
 离线核对历史时，`tools/audit_ledger_coverage.py` 的 `observed_resources_minus_original` 比较角色已分配量与未分配量之和，逐项核对击数、已证 HP 和已观测的盾量。差值为空只说明这些量在投影时没有丢失。缺证仍查原流水，归属仍查逐人回放、`assigned_minus_original` 与未分配笔数。未分配区没有保存的名义、减伤或过量信息不能从合计倒推。
 
@@ -42,7 +42,7 @@
 
 ### v8 受控 HP 分量接入
 
-开发开关 `atomic_hp_main` 单独启用第八代事件，默认 v7 不变。HP 的生产业务仍只在共享 JS；`atomic_hp.py` 只校验 canonical 根提交的引用与算术，`DamageSettlement.hit` 仍是共享世界及各家已归属分量的唯一金额写者。根提交是零金额协议回执，不增加命中、技能窗口或部署事件。消费端先验证完整有界前缀，再在原命中位置采用 HP；原始命中和提交各自作为不可变 replay_record 保存，不能用诊断 sidecar、跨读取副本缓存或 native 总量差额补金额。
+标准包的两条 PC 路径只生产 C8，MuMu 保持 v7。HP 的生产业务仍只在共享 JS；`atomic_hp.py` 只校验 canonical 根提交的引用与算术，`DamageSettlement.hit` 仍是共享世界及各家已归属分量的唯一金额写者。根提交是零金额协议回执，不增加命中、技能窗口或部署事件。消费端先验证完整有界前缀，再在原命中位置采用 HP；原始命中和提交各自作为不可变 replay_record 保存，不能用诊断 sidecar、跨读取副本缓存或 native 总量差额补金额。
 
 未证的盾、名义、公式和溢出不因 HP 通过而转正；HP 改变时撤去不再适用的旧单区间/击杀关联，整体仍保持未核实。未认证目标保留旧分量；没有帧/事件的已观测正扣血在受控模式中保留既有质量未知，不伪造零命中。现有角色 UID、玩家、召唤宿主、技能/部署与范围验证继续负责归属，不能用根提交绕过。结果在 v8 附加 `damage_settlement_version=8` 和 HP 依据。旧能力 1 保留 `atomic_hp_v1_or_legacy_fallback`，能力 2/3 输出实际 `atomic_hp_settlement_version` 和对应的 `atomic_hp_v2_or_legacy_fallback` / `atomic_hp_v3_or_legacy_fallback`。
 
@@ -62,7 +62,7 @@
 
 独立存活证明可认证过量为零。致死须由自己拥有的实际致死写入和离场提供，禁止借用正扣血后代的终态、治疗后正 HP 或 MaxHP 重设后的端点。正过量还需要已知完整盾、未变化的 canonical HP 与名义金额。各分量成功均不清除旧整体 `complete`、来源或全局覆盖缺口。旧能力 1/2/3 按原规则解释，能力 4 沿用能力 3 的 `hp_evidence` 保存契约。
 
-组件每根最多 8192 条，所有层凭证合计最多 8192 条，序列化组件列表最多 2 MiB UTF-8。生产端超组件预算时显式计入 `component_omitted`，HP 根仍可完整；消费端超限或后段矛盾会在改账与 ACK 前拒收。新能力仅在显式开发开关启用。[集中实机清单](atomic-ledger-dev23-acceptance.md)单列仍缺的现场事实。
+组件每根最多 8192 条，所有层凭证合计最多 8192 条，序列化组件列表最多 2 MiB UTF-8。生产端超组件预算时显式计入 `component_omitted`，HP 根仍可完整；消费端超限或后段矛盾会在改账与 ACK 前拒收。旧协议按档案中的能力解码。[集中实机清单](atomic-ledger-dev23-acceptance.md)单列仍缺的现场事实。
 
 ## 权威来源和顺序
 

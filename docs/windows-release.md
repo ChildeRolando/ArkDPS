@@ -10,18 +10,15 @@ Windows x64 便携包的已发布版本和各版说明见 [GitHub Releases](http
 
 便携包的清单位于 `metadata/release.json`。清单记录发行版本、源提交 `head`、载荷文件的逐文件 SHA-256、协议和运行时版本。启用应用内更新的标准包还包含 `update_protocol: 1`。复核时记录源提交、ZIP 摘要、命令、原始日志和截图。
 
-### 开发诊断采集与正式包
+### PC 账本与平台分隔
 
-定位伤害账本问题的额外内存读取、调用边 trace、首拒副本和 quiet-stop 尾证据由独立 `atomic_diagnostics` 控制，默认关闭，不能由 `atomic_shield_total` 或界面的调试日志开关隐式开启。私有包显式传 `--atomic-diagnostics`，必须同时具有有效 `--dev-label` 和完整护盾开发能力；manifest 与 README 明示诊断模式。正式安装即使继承 `ARKDPS_ATOMIC_DIAGNOSTICS=1` 也拒绝启动该诊断路径。
+默认 Windows 事件包同时提供 PC Frida、PC ArkPie 和 MuMu。两种 PC 后端共享同一套 C8 结算。标准清单声明 `pc_settlement_version: 8`，不允许混入 `atomic_*` 开发声明。客户端选择采集后端不会切换伤害算法。MuMu 继续从 `collector/mumu/` 装配独立 v7 运行时和存储。历史记录按原协议读回。
 
-正式构建不得启用 `--atomic-diagnostics`。未来将账本业务能力转为公开默认时，仍须保留这一独立隔离：无 `trace.*` 原生字段、无额外诊断 observer、无轨迹构造及首拒/停机导出。入账必需的 support、身份、边界与拒绝检查不能作为诊断一起关闭。`tests/test_atomic_diagnostics_activation.py` 检查打包和运行入口，`tests/test_atomic_diagnostics_isolation.py` 从真实生成计划及业务回调检查关闭后的事件与金额等价；私有性能修复包默认也不传诊断参数。
+标准构建使用 `python tools/package_windows.py --output runtime/packages`。本地以 `--version 1.0.0 --dev-label <正整数>` 验证相同装配时禁止应用内升级。切换前分别检查标准构建的更新层和开发包的实际载荷。缺失、矛盾的清单和旧 PC 实时应答均应在记账前失败。参见[平台边界回归](../tests/test_pc_ledger_platform.py)。
 
-既有轻量故障状态、队列压力及独立 FPS 监测保持原有策略；性能计时开关不会随新诊断开关联动。离线微基准、DLL 自有进程测试和打包 smoke 均不代表游戏 FPS 已通过。
+`--with-native-hooks` 仅用于有开发编号、显式提供已核验 DLL 的无 Frida 候选。`--with-native-study` 仅可配合该变体，普通包不加载结算研究。旧文档里的 `--atomic-*` 命令只用于追溯当时版本。额外观察不能由调试日志或环境变量带入标准包。
 
-私有 PC 能力 7 通过 `--atomic-hit-evidence` 明确启用，须同时指定开发版本标签、
-`--atomic-hp-main` 和 `--atomic-nominal-result`。它与完整盾、调用链分批实验及
-`--atomic-diagnostics` 互斥。新声明 `atomic_hit_evidence` 仅写入该配置的清单。
-随原始批次保留的少量对照只使用已取得的业务字段。见[单击核实范围](atomic-settlement-ledger.md#dev49-单击核实与独立有效伤害)。
+离线微基准、DLL 自有进程测试和打包自检均不代表游戏 FPS 已通过。
 
 ## 下载与更新
 

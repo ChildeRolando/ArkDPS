@@ -17,13 +17,13 @@
 
 | 配置 | 能力与准入 |
 |---|---|
-| v7 | 公开默认。L2 通过后可独立送公开审核，无需等待完整盾研究 |
-| v8 能力 5 | 新 HP、普通名义与已验证盾层。L2 通过后可扩大内测 |
+| v7 | MuMu 及旧档沿用。PC 在线不允许回退 |
+| v8 能力 5 | 历史 HP、普通名义与已验证盾层，隔离回归 |
 | v8 能力 6 | 完整盾和最高负载研究。仅限离线和获准的专项验证 |
 | v8 能力 7 | dev.49 的冻结证据，只读兼容 |
-| v8 能力 8 | 逐击账本唯一出账的私有开发入口，必须带逐帧资源流水 |
+| v8 能力 8 | 本分支标准包的 PC 唯一写端，必须带逐目标资源流水 |
 
-合入共享引擎不改变公开默认值。正式发布仍须通过 [Windows 发布流程](windows-release.md) 的 CI、完整包和增量包检查及维护者放行。
+源码默认路径和已发布软件分别登记。正式发布仍须通过 [Windows 发布流程](windows-release.md) 的 CI、完整包和增量包检查及维护者放行。
 
 ## 伤害账本退役路线图
 
@@ -35,9 +35,9 @@
 |---|---|
 | M1　资源流水与所有权 | 从已观测写入独立复算，分开资源、交易、伤害语义和玩家归属。保留影响错付、可信覆盖、运行安全和主要开销的保护。拒付结果不变的异常细分和额外留样后置。 |
 | M2　查清依赖 | 以下表逐项删除、迁移或隔离。检查从真实装配追到历史读回，不能用一个入口开关证明退役。 |
-| M3　独立 PC 候选 | `codex/ledger-pc-c8` 自 `9272b92` 分出。当前 `codex/ledger-pc-rc68` 通过 `b4b2a90` 接收公开 rc.68 的会话恢复和桌面更改。只构建显式标号的开发包。公开产品、MuMu 和历史读者分别保留。 |
+| M3　独立 PC 候选 | 自 `9272b92` 分出，`codex/ledger-pc-rc68` 保留 dev.71。该阶段只构建显式标号的开发包。 |
 | M4　集中实测 | dev.70 普通关自然结算，终局、逐人归档、刷新和受测布局通过。严格 UTC 对时有一处缺口，平台子进程异常退出，高压场景未覆盖。见下方 12 月 30 日记录。异常停测，封存后关闭客户端并核实资源回收。 |
-| M5　生产 PC | 经独立审查，核对同条件帧时间、刷新、最长确认、积压、终局、历史和升级路径后再切换。届时移除公开 PC 的旧写端和过渡配置，失败不得静默降级。此候选不含发布授权。 |
+| M5　生产 PC | `codex/pc-ledger-production` 已将标准构建的两条 PC 入口切到 C8，移除旧 PC 写端和过渡开关。发布审查核对同条件帧时间、采集开销、刷新、最长确认、积压、终局、历史和升级路径。dev.70 的实机不能代替新包验收。 |
 | M6　其他平台 | MuMu 需独立证明采集、绑定和性能，再迁移共用构建。旧档解码继续保留。 |
 
 ### 2026-12-19 的并行研究边界
@@ -94,17 +94,17 @@ dev.66 有可复核的[同一效果内增幅变化](native-settlement-study.md#�
 
 ### PC 旧依赖清单与删除结果
 
-下表按 `147f4c9` 的运行路径核对。全平台基线 `codex/ledger-lifetime` 仍保留原构建和公开 v7。
+下表按标准构建的入口核对。旧候选和其他平台保留各自的版本记录。
 
 | 入口与消费者 | 处理及保留理由 | 验证 |
 |---|---|---|
-| `tools/package_windows.py`、`event_probe.assemble_probe_source`、`native_pc/internal_entry.py`、`native_pc/native_hook_source.py` | 开发包限定 PC C8。一次读入 store、autochess、native_pc、runtime 四个模块，装配版本 5。删除旧模块拼装、源码裁剪和默认旧档位。保留清单布尔声明和摘要核验。 | 在输出目录重算 ZIP 摘要，解压逐文件核对，内置 Python 离线启动。 |
-| `native_pc/event_source.py`、`native_pc/native_event_runtime/cold_plan.js`、`event_probe_native_pc.js` | 移除旧后端选择、旧能力分流和重复取证。`native_pc/native_hook_source.PcLedgerPipe` 拒绝缺失或低版能力的成功数据包。重试、停止、确认仍由传输层负责。 | 启动和重复开局回归，核对 mark、read、terminal_read。 |
+| `tools/package_windows.py`、`event_probe.assemble_probe_source`、`native_pc/internal_entry.py`、`native_pc/native_hook_source.py` | 标准包 PC 装配版本 5，只拼接 store、autochess、native_pc、runtime。清单声明 `pc_settlement_version: 8`，拒绝混入旧开发声明。 | 重新核对 ZIP 与内置文件摘要，启动内置 Python，核对两平台的实际装配。 |
+| `native_pc/event_source.py`、`event_observer.NativePcFridaObserver`、`native_pc/native_hook_source.PcLedgerPipe` | 采集方式可选，结算协议唯一。两条 PC 入口均通过 `event_probe.require_pc_ledger_reply` 检查版本。传输层处理重试、停止和确认。 | 核对 mark、read、terminal_read 以及拒绝旧应答后确认水位不变。 |
 | `event_probe_runtime.js` 的 `registerLedgerHit`、`atomicBeginHpWriter`、`atomicCompleteHpWriter`、`recordShieldDebit` | 原击只登记一次，资源按目标实例归属到活动交易。删除父子差额、旧拓扑图、死亡次序补零、旧盾累计和重复读数。保留写入前后值、同击累计、独立来源冲突与覆盖检查。 | 改父子先后、深度和跨目标交错，核对盾写入先后、无主扣血、恢复与零变化。 |
 | `atomicFrameExit`、`atomicEmitHpCommit` → `atomic_resources.py`、`atomic_hp.preflight_settlements`、`atomic_components.resolve_components` | 目标窗口逐笔核对。去掉角色与伤害类型仍可从 `resource_journal` 复算。名义、护盾、减伤和过量按本击独立取证，未知不能推出零。 | 复算目标收支和未分配余额，拒绝缺提交、重复、冲突或跨窗转移。 |
 | `event_stream.py`、`stats_core.py`、`snapshot_adapter.py`、`multiplayer_battle.py`、`boss_catalog.py` | C8 只用 `_ledger_components` 与已证 HP。角色、技能、元素条、多人和首领为同一原击的投影，身份不足不能抹掉流水。旧金额字段及终局计数均无补账权。 | 核对归属、世界量、逐人战绩及技能时刻。冻结旧金额或污染旧字段，C8 决策须不变。 |
 | `event_capture.py`、`battle_lifecycle.py`、`terminal_counters.py`、`battle_history.py`、`capture_battles.ProductReplay` | 保留顺序确认、终局尾批、独立原生计数和历史读者。`event_probe._replace_legacy_hp` 与 `stats_core._legacy_components` 仅供非 C8 资料。 | 连续两局核对确认水位、终局、存取和重播。原始分片按摘要回放到逐人结果。 |
-| `mumu/`、`event_probe_legacy.js`、`event_probe_android2791.js`、`event_observer.py`、`native_pc/live_event_source.py`、`native_pc/legacy_profiles.py` | 留在源码供历史实验或其他平台隔离使用，均不进 PC 包。模拟器用 rc.68 的原始 runtime 与 store，装配版本 3。两平台在读入脚本前选定写端，缺文件或缺 PC 提供者时终止，不能改走另一平台。 | 对照 `bb2aef4` 的原始文件和装配摘要，在私有包核对排除清单并拒绝公开构建参数。模拟器实机另验。 |
+| `mumu/`、`event_probe_android2791.js`、`tests/legacy_probe_inputs.js` | 删除 `event_probe_legacy.js`。MuMu 从独立目录装配 v7，装配版本 3。实验用的旧 PC 代码按提交读取，不随产品分发。 | 干净 ZIP 检查平台脚本，旧档核对原付款与归属。 |
 
 ### dev.61 PC 独立候选的验收与下一步
 
