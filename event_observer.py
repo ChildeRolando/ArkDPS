@@ -362,6 +362,9 @@ class FridaEventObserver:
     def read_through(self, sequence):
         return self._read_event_range(self._committed_sequence, sequence)
 
+    def read_event_window(self, after, through):
+        return self._read_event_range(after, through)
+
     def read_baseline(self, sequence):
         return self._read_event_range(sequence, sequence)
 

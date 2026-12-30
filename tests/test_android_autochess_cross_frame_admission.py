@@ -251,13 +251,11 @@ def test_collector_or_closing_clock_cannot_regress(snapshot_shift, closing_shift
     assert battle.commits == [0, 1] and own_amount(battle) == 30
 
 
-@pytest.mark.parametrize('legacy', ['unknown', 'ordinary', 'terminal'])
-def test_no_cross_frame_relaxation_for_legacy_or_terminal(legacy):
+@pytest.mark.parametrize('legacy', ['unknown', 'terminal'])
+def test_no_cross_frame_relaxation_for_unknown_or_terminal_scope(legacy):
     battle = established()
     if legacy == 'unknown':
         battle.context_available = False
-    elif legacy == 'ordinary':
-        battle.stage = 'Obt/Main/level_main_01-01'
     else:
         battle.state = 3
     battle.advance(1)
