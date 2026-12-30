@@ -12,7 +12,7 @@ Windows x64 便携包的已发布版本和各版说明见 [GitHub Releases](http
 
 ### PC 账本与平台分隔
 
-默认 Windows 事件包同时提供 PC Frida、PC ArkPie 和 MuMu。两种 PC 后端共享同一套 C8 结算。标准清单声明 `pc_settlement_version: 8`，不允许混入 `atomic_*` 开发声明。客户端选择采集后端不会切换伤害算法。MuMu 继续从 `collector/mumu/` 装配独立 v7 运行时和存储。历史记录按原协议读回。
+默认 Windows 事件包同时提供 PC Frida、PC ArkPie 和 MuMu。两种 PC 后端共用一份原生采集 DLL 和同一套 C8 结算。标准清单声明 `pc_settlement_version: 8`，不允许混入 `atomic_*` 开发声明。客户端选择采集后端不会切换伤害算法。MuMu 继续从 `collector/mumu/` 装配独立 v7 运行时和存储。历史记录按原协议读回。
 
 标准构建使用 `python tools/package_windows.py --output runtime/packages`。本地以 `--version 1.0.0 --dev-label <正整数>` 验证相同装配时禁止应用内升级。切换前分别检查标准构建的更新层和开发包的实际载荷。缺失、矛盾的清单和旧 PC 实时应答均应在记账前失败。参见[平台边界回归](../tests/test_pc_ledger_platform.py)。
 
@@ -36,7 +36,7 @@ Windows x64 便携包的已发布版本和各版说明见 [GitHub Releases](http
 
 ### 观察者
 
-标准便携包内置 PC ArkPie 组件，以及 [Frida 17.26.1](https://github.com/frida/frida/releases/tag/17.26.1) 的 Windows 客户端、PC Gadget 与供 MuMu 12 x86_64 Android 使用的设备端服务。观察者默认开启。MuMu 在选定实例、客户端构建通过校验且游戏完成初始化后，自动准备并启动包内服务；已有可用服务时复用。PC 需要先启动 ArkDPS，再正常启动游戏，在设置页确认自动就绪。首次准备使用本地包内文件，无需联网或手动下载。
+标准便携包内置 PC 共享采集组件，以及 [Frida 17.26.1](https://github.com/frida/frida/releases/tag/17.26.1) 的 Windows 客户端、PC Gadget 与供 MuMu 12 x86_64 Android 使用的设备端服务。观察者默认开启。MuMu 在选定实例、客户端构建通过校验且游戏完成初始化后，自动准备并启动包内服务；已有可用服务时复用。PC 需要先启动 ArkDPS，再正常启动游戏，在设置页确认自动就绪。首次准备使用本地包内文件，无需联网或手动下载。
 
 如果服务准备失败，设置页的连接诊断会显示原因。实时页仍可显示伤害与治疗累计，缺少事件证据的指标显示为未知。修改连接设置后可点击「应用设置并重连」。[事件采集与验收](event-capture.md)
 
@@ -61,7 +61,7 @@ python -m pytest tests -q --assert=plain
 python tools/package_windows.py --output runtime/packages
 ```
 
-构建器先验证「HEAD 精确 + 工作区干净」，构建并核验 ArkPie DLL。WPF 发布为根目录下的单文件应用，使用 `collector/dotnet` 中随所选 SDK 分发的同补丁版本 .NET 运行时。应用启动器只搜索该相对路径，发行清单记录运行时版本与文件摘要。根目录布局兼容 rc.48 的更新器。构建器还会解包固定 SHA-256 的
+构建器先验证「HEAD 精确 + 工作区干净」，构建并核验 PC 共享采集 DLL。WPF 发布为根目录下的单文件应用，使用 `collector/dotnet` 中随所选 SDK 分发的同补丁版本 .NET 运行时。应用启动器只搜索该相对路径，发行清单记录运行时版本与文件摘要。根目录布局兼容 rc.48 的更新器。构建器还会解包固定 SHA-256 的
 CPython 3.12.10 embeddable 运行时、下载并核验固定的 Frida 17.26.1 wheel、PC Gadget 与 Android x86_64 服务端，核验生成 EXE 的管理员 manifest，然后按 `BACKEND` 白名单复制
 worker 源码与资源。`BACKEND` 不含任何 Tk 模块，构建结束前还会断言包内 manifest 不存在
 `tkinter` / Tcl / Tk 文件，并用包内 Python 执行 `import desktop_bridge` 且断言 `"tkinter" not in sys.modules`。
@@ -147,16 +147,18 @@ python tools/verify_windows_release.py record-publication --directory $packageDi
 
 ### PC ArkPie 事件后端
 
-标准 Windows x64 包同时包含 Frida 与 ArkPie 事件后端。ArkPie 后端使用 `ArkDPS.NativeEvents.dll` 执行共用探针，
+标准 Windows x64 包同时包含 Frida 与 ArkPie 事件入口，两者使用同一份 `ArkDPS.NativeEvents.dll` 和[异步处理链](native-capture-worker.md#两种-pc-接入方式)。Frida 另需 `native_pc/frida_capture.py`、客户端和 Gadget。
 设置页可直接选择「ArkPie」。若遇“检测到环境存在异常”报错，选择此选项，应用设置后按提示重启游戏。
 后端选择与游戏目录保存在既有连接配置中，更新继续沿用设置和战绩。
 
-构建标准包时会自动构建 ArkPie DLL。也可显式提供已构建的组件：
+构建标准包时会自动构建共享 DLL。也可显式提供已构建的组件和相邻构建清单。以下命令生成 DLL 并从同一路径打包。
 
 ```powershell
 python native_pc/native_event_runtime/build.py
 python tools/package_windows.py --native-hook-dll runtime/native-pc/native-event-runtime/ArkDPS.NativeEvents.dll --output runtime/packages
 ```
+
+仅在依赖和许可证缓存齐备时可给 `build.py` 增加 `--offline`。默认缓存目录在 DLL 输出目录下的 `dependencies/`，也可用 `--cache` 指定。两种入口不需要分别构建。
 
 DLL 的相邻 `.build.json`、构建清单声明的全部运行时源码及 QuickJS、MinHook、nlohmann-json 三份许可均随包分发。
 `metadata/release.json` 的 `native_pc_native_hooks` 记录 provider、协议、路径、摘要及受支持的客户端构建。

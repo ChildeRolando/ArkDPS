@@ -18,7 +18,7 @@
 - [rc.14 维护者验收记录](release-evidence/rc14.md) — 完整保留原 PC 实机数据、启动迁移与已知问题记录。
 - [H7-4 开局与嵌套结算根因修复](h7-4-root-fixes.md) — rc.46 实机失败证据、普通 PC 冷绑定发布与零帧前缀、敌情血池下限和干员时长。
 - [手动对局性能计时](performance-timings.md) — 低开销开关、原生/宿主/WPF 阶段、日志解释与 rc.43 私有计时包验收。
-- [PC 原生现场采集与单消费者](native-capture-worker.md) — 现场快照、队列、共享归约、采样调度、单一事件存储及重构收口变更控制。
+- [PC 原生现场采集与单消费者](native-capture-worker.md) — Frida 与 ArkPie 的原生入口、共享 DLL、现场复制、队列、C8 重放、发布与恢复。
 - [敌方 HP 轻量采集合同](native-hp-lightweight-contract.md) — 按产品需求取消精确敌方回血指标，保留结算、关键事件与快照刷新；计划边界及严格水位。
 - [原子结算账本](atomic-settlement-ledger.md) — 原击与真实扣款分账、跨目标守恒、逐击盾总量证据、旧版兼容及去旧复核。
 - [dev.30 验收记录](atomic-ledger-dev30-acceptance.md) — 两场 TW-8 严重掉帧并队列耗尽，实机失败，停止重复试打及发布。
@@ -83,7 +83,7 @@
 - [实时事件采集入口与验收](event-capture.md) — 可选观察器、共享采集入口、覆盖语义和宿主机验收命令。
 - [事件探针与共享统计接口](event-probe-interface.md) — MuMu/PC 探针契约、质量声明、共享统计口径和离线一致性回归。
 - [PC 自研事件后端内部候选](internal-event-backend.md) — 合作生产者接入、受控验证及候选包。
-- [PC ArkPie 事件后端](native-pc-native-hooks.md) — 设置与启动、标准便携包集成、同局对账及实机验收记录。
+- [PC ArkPie 事件后端](native-pc-native-hooks.md) — 设置与启动、标准便携包集成、离线同局对账及历史实机验收记录。
 - [事件队列预算与窗口重试](event-queue-memory.md) — 全进程有界内存、待生效设置、后台准备/回收，以及健康观察器的窗口忙重试。
 - [探针复用审计与修复边界](event-probe-reuse.md) — 实际 MuMu 基线、技能与嵌套结算断点、局部缺口及共同业务回归。
 - [GUI/HUD 共用面板模型](panel-model.md) — 面板配置、排序、柱长与占比口径（Tk 实现已封存）。

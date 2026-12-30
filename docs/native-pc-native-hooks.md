@@ -20,9 +20,9 @@
 若遇“检测到环境存在异常”报错，选择此选项。应用设置后，等待「ArkPie 监听已就绪，请启动游戏」，
 再正常启动或重启客户端，进入大厅等待观察者就绪。
 
-ArkPie 后端通过与 MuMu、PC Frida 共用的探针与统计接口提供逐次伤害、治疗、实际吸盾、技能起止和敌情。
-元数据核验、结算与归属逻辑运行于 QuickJS，C++ 适配层使用 MinHook 观察原生调用，提供内存读取、调用上下文及命名管道。
-后端选择、普通更新和历史战绩沿用标准桌面入口。
+两个 PC 入口共用[原生采集核心](native-capture-worker.md#两种-pc-接入方式)。ArkPie 用 MinHook 接收原生调用，Frida 使用自己的原生回调。
+两者按同一份字段计划保存现场，由同一个后台引擎重放、归约和发布。MuMu 保留独立的采集协议。
+本页带日期的实机结果仅适用于当时构建，新版共享采集核心尚未完成实机验收。
 
 客户端指纹统一来自 `native_pc/probe_native_pc.py` 的 `KNOWN_BUILDS`，包含已登记的官服与 B 服 PC 构建。
 ArkPie 启动、预加载和重连接管使用实际核实的构建 ID；组件清单列出同一指纹库中的构建。
@@ -59,32 +59,19 @@ python -m acceptance.capture_pc_native_only --game-root 'D:\Games\Arknights' --o
 ```
 
 构建下载并按固定 SHA-256 核验官方 QuickJS 2025-09-13、MinHook 1.3.4 和 nlohmann/json 3.11.3。
-缓存同样每次验摘要；`--offline` 要求缓存齐备。输出为
-`runtime/native-pc/native-event-runtime/ArkDPS.NativeEvents.dll`，旁边的 `.build.json` 记录 DLL、六个源码输入、依赖与许可摘要。
+缓存同样每次验摘要。`--offline` 要求输出目录下的 `dependencies/` 或 `--cache` 指定目录中已有全部依赖和许可证缓存。输出为
+`runtime/native-pc/native-event-runtime/ArkDPS.NativeEvents.dll`，旁边的 `.build.json` 记录 DLL、源码输入、依赖与许可摘要。
 启动时拒绝源码已变但未重建的 DLL。
 
-标准便携包内置经清单核验的 ArkPie DLL。组件来源、构建摘要和依赖许可按[便携包构建规则](windows-release.md#pc-ArkPie 事件后端)核对。
-早期独立启动测试变体及 `--with-native-events` 合作来源的记录见后文；标准包的 ArkPie 选项直接使用此 DLL。
+标准便携包内置一份经清单核验的 DLL，两个 PC 入口使用同一构建。组件来源、构建摘要和依赖许可按[便携包构建规则](windows-release.md#pc-arkpie-事件后端)核对。
+早期独立启动测试变体及 `--with-native-events` 合作来源的记录见后文。
 
 ## 同一对局对账
 
-先用管理员 PowerShell（仅当目标游戏权限需要时）启动下面的前台命令。
-输出目录必须不存在；脚本不控制鼠标、不启动或退出游戏，不消耗理智。
-两套 Hook 共存仍可能导致初始化失败或游戏异常，先保留游戏现状再按测试安排重启。
+同一 PID 和进程创建时间只允许一个原生采集源。`acceptance.capture_pc_probe_pair` 已停用，旧的 `--allow-dual-hooks`、预加载和复用租约都无法启动同一游戏上的双挂。
+后文的 `BOTH_READY`、逆序拆除及双挂实机结果均为历史记录。单入口采集可分别验证两种接入方式。不同对局的日志不能用于同局比对。
 
-```powershell
-python -m acceptance.capture_pc_probe_pair --game-root 'D:\Games\Arknights' --output-dir 'D:\Captures\native-frida-new' --seconds 300 --wait-seconds 300 --stage LS-1 --allow-dual-hooks --preload-native
-```
-
-1. 看到 `WAITING_GAME` 后正常重启官服 PC，等待大厅初始化。
-2. 官服已验证的启动方式增加 `--preload-native`：先普通加载 ArkPie DLL，再准备 Frida；VM 就绪后串行安装 Frida 和 ArkPie Hook，避免同时改写目标入口。
-3. 看到 **`BOTH_READY`** 后再进入用户选定的测试关卡与模式，开局前不能已有未采到的交战。关卡名称含“演习”不能证明它是免理智的练习模式。
-4. 手动完成对局并等待结算。采集到时间后自动关闭各自会话；也可创建输出目录内的 `STOP` 请求结束。
-5. 检查 `pair-receipt.json`、两侧 `summary.json` 与 `capture.jsonl`，然后执行：
-
-双探针必须按安装相反顺序拆除：先禁用 ArkPie Hook 并等待在途调用结束，再卸载 Frida。
-如果看到 `FATAL_KEEPALIVE`，脚本会保持 Frida 存活，请先从游戏界面正常退出官服 PC，**不要先结束采集器进程**。
-这是异常清理保护，不是已经证明两套 Hook 在实机中安全共存。
+已有同一局两份独立日志时，保留原目录，选择尚不存在的报告文件，执行离线比较和逐份校验。示例沿用历史日志目录名。
 
 ```powershell
 python -m acceptance.compare_pc_live_probes 'D:\Captures\native-frida-new\native' 'D:\Captures\native-frida-new\frida' --left-source native-hooks --right-source frida --output 'D:\Captures\native-frida-new\comparison.json'
@@ -92,12 +79,10 @@ python -m acceptance.verify_live_events 'D:\Captures\native-frida-new\native'
 python -m acceptance.verify_live_events 'D:\Captures\native-frida-new\frida'
 ```
 
-两侧各自持有采集会话、快照句柄、游标、原始日志、历史目录；不会共用一份事件队列来制造相等。
-`candidate.json` 记录提交、分支、工作树差异摘要及未提交文件摘要，区分本次候选与历史提交。
-`captured` 只代表采集命令结束；对账器本身不连接游戏、不认证文件来源。
-两个独立序号不强求相等，比较同进程出生、同构建、同战局、同帧的逐笔语义、重复次数、金额和顺序。
-迟接首帧与无终局尾帧从共同闭合窗口排除；没有零帧空基线、真实终局或完整覆盖时只能 `partial`，不能用空交集通过。
-还须由人确认本次原始记录确实来自这场实机对局。
+比较时两份记录必须来自独立采集。不能复制同一队列的数据到两个目录来证明一致。
+对账器对齐进程出生、构建、战局和帧，再核对逐笔语义、重复次数、金额和顺序，允许独立序号不同。
+迟接首帧与无终局尾帧从共同闭合窗口排除。缺少零帧空基线、真实终局或完整覆盖时最多为 `partial`，不能用空交集通过。
+对账器不连接游戏，也不能认证文件来源。即使历史日志完全匹配，仍不构成新版实机验收。
 
 先测普通伤害和治疗，再单独安排护盾、完整技能起止、嵌套元素击杀、召唤归属、卫戍范围；
 暂停/恢复、1×/2×、换局、迟接、断连、队列溢出与退出清理均需留实机回执。
@@ -105,17 +90,15 @@ python -m acceptance.verify_live_events 'D:\Captures\native-frida-new\frida'
 
 ## 架构与不变量
 
-- **边界**：新增实现位于 `native_pc/native_event_runtime/`、`native_hook_source.py`；仍实现已有 `EventProbe`，不修改统计口径。
-- **权威数据**：原生累计快照仍是累计权威。事件须经 `NativePcBinding` 和同帧前后水位核验，不按事件重复累加累计。
-- **来源**：直接复用 `assemble_probe_source('native_pc')`，记录三段源码及实际提交字节摘要；不是把历史日志转成实时输入。
-- **唯一业务逻辑**：平台与采集后端是独立维度。PC/MuMu 适配仅提供经过验证的原生布局、ABI、身份、时钟和能力；Frida/ArkPie 提供钩子、字段读取与调用上下文。
-  父子结算、HP/护盾、元素、技能判断继续执行同一份共同 JS，不新增平台专属结算算法或第二统计核心。回调内事实必须同步保存，不能事后由 Python 推算。
-- **隔离**：配置绑定 PID/出生时间；管道限本机同用户，随机令牌认证，客户端另核对 server PID；同进程命名互斥体拒绝第二 ArkPie Hook 所有者。
-- **资源**：I/O 有界，超时通道不重用；Windows 未完成的 I/O/加载仍保留资源所有权。停止禁用 Hook，但 DLL 保持映射至游戏退出，防止回调返回到已释放代码。
-- **兼容边界**：通用 Win64 包装器最多转发 16 个参数（现有业务最高访问下标为 8）；保留浮点与大结构返回。单原生地址多个监听器及异常跨 Hook 跳出尚不支持，前者拒绝安装，后者保留活跃缺口；不能据自有 ABI 检查推断这些场景通过。
+- PC 原生核心位于 `native_pc/native_event_runtime/`，宿主管道及恢复位于 `native_pc/native_hook_source.py`。Frida 的安装与调用适配见 `native_pc/frida_capture.py`。
+- 原生累计快照和事件各按对应协议校验。事件须经 `NativePcBinding` 和同帧前后水位核验，不把同一笔伤害重复计入累计。
+- 两种入口均以 `assemble_probe_source('native_pc')` 装配四段源码，记录原始文件与实际提交字节摘要。后台执行同一 PC C8 账本，现场事实不能由 Python 事后推算。
+- 配置绑定 PID 与出生时间。管道限本机同用户，以随机令牌认证，客户端另核对服务端 PID。进程互斥体拒绝同一实例的第二个采集源。
+- I/O 有界，超时通道不重用。Windows 未完成的 I/O 或加载仍保留资源所有权。停止时核对停用回执，DLL 保持映射至游戏退出。
+- ArkPie 的 Win64 包装器最多转发 16 个参数（现有业务最高访问下标为 8）。保留浮点与大结构返回。单原生地址多个监听器及异常跨 Hook 跳出尚不支持，前者拒绝安装，后者保留活跃缺口。不能据自有 ABI 检查推断这些场景通过。
 - **共享加载器**：普通 Windows DLL 加载逻辑从 Frida 启动器提取至 `windows_dll_loader.py`，旧公开类名继续兼容，不让新来源导入 Frida 运行时。
 - **未知处理**：字段/签名、时钟、归属或连续性不足就降级，不补造终局和逐笔记录。现有探针覆盖缺口也会被继承，不因换 runtime 自动消失。
-- **新增实现的必要性**：旧 C++ 宿主只接收已有事件，不能拥有游戏回调；新 DLL 只承担这一缺失职责。合作文件路径和现有 Frida 路径仍可替换、独立验收。
+- 合作文件仍可独立验收。原生 DLL 的回调、队列与重放不依赖合作文件通道。
 
 ## 验证边界
 
