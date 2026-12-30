@@ -9,7 +9,8 @@ import re
 HOST_NAME = 'ArkDPS.NativeEventHost.exe'
 HOST_PATH = f'collector/native_pc/internal_event_host/{HOST_NAME}'
 NATIVE_HOOK_CANDIDATE_KEY = 'native_pc_native_hooks'
-# PC candidate capabilities are declared together in the package manifest.
+PC_SETTLEMENT_KEY = 'pc_settlement_version'
+# The previous isolated PC build recorded a bundle of development capabilities.
 ATOMIC_LEDGER_WIRE_KEY = 'atomic_ledger_wire'
 ATOMIC_HP_MAIN_KEY = 'atomic_hp_main'
 ATOMIC_HP_CORE_KEY = 'atomic_hp_core'
@@ -25,9 +26,21 @@ DEV_BUILD_LABEL_KEY = 'dev_build_label'
 
 
 def atomic_hit_evidence(root):
-    """C8 is an explicit PC development package profile, with no environment override."""
-    manifest = portable_manifest(Path(root))
-    if manifest is None or ATOMIC_HIT_EVIDENCE_KEY not in manifest:
+    """Check the platform-specific wire identity, never a runtime or environment switch."""
+    return _pc_ledger_manifest(portable_manifest(Path(root)))
+
+
+def _pc_ledger_manifest(manifest):
+    if manifest is None:
+        return False
+    if not isinstance(manifest, dict):
+        raise ValueError('invalid PC ledger manifest')
+    if PC_SETTLEMENT_KEY in manifest:
+        version = manifest[PC_SETTLEMENT_KEY]
+        if type(version) is not int or version != 8 or any(k.startswith('atomic_') for k in manifest):
+            raise ValueError('invalid or mixed PC C8 manifest')
+        return True
+    if ATOMIC_HIT_EVIDENCE_KEY not in manifest:
         return False
     requested = manifest[ATOMIC_HIT_EVIDENCE_KEY]
     if type(requested) is not bool:
@@ -44,6 +57,17 @@ def atomic_hit_evidence(root):
     if type(label) is not str or re.fullmatch(r'[1-9][0-9]{0,8}', label) is None:
         raise ValueError('atomic hit evidence requires a labeled development build')
     return True
+
+
+def require_pc_ledger(root):
+    """Allow a source checkout, but never infer a writer from a partial installation."""
+    root = Path(root)
+    manifest = portable_manifest(root)
+    if (root.name.casefold() != 'collector' and not (root.parent / 'metadata').exists()
+            and manifest is None):
+        return
+    if not _pc_ledger_manifest(manifest):
+        raise ValueError('PC live collection requires a C8 manifest')
 
 
 def native_hook_package_profile(root):

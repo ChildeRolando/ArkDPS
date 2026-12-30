@@ -4,17 +4,28 @@ The optional full-scope stage uses the real prepare/layout/cache fixture and
 publication journal. Bounded FIFO/IPC remain a separate required acceptance.
 """
 from pathlib import Path
-import argparse,json
+import argparse,json,subprocess
 from experiments.hp_research_assembly import assemble_research_runtime
 ROOT=Path(__file__).resolve().parents[1]
 
 def bundle(count, owned=False, source_root=ROOT, bridge_root=None, full_scope=False, pub_every=1000, queue=None, light=False, *, ledger_only=False):
     files={name:(source_root/name).read_text(encoding='utf-8') for name in ['event_probe_store.js','event_probe_native_pc.js','event_probe_runtime.js','event_probe_autochess.js']}
-    if not ledger_only and 'function settleDamage(' not in files['event_probe_runtime.js']:
+    if not light and not ledger_only and source_root.resolve() == ROOT:
+        # Full HP history is an old laboratory profile. Never patch today's
+        # writer or ship its dependency just to run those comparisons.
+        files=json.loads(subprocess.check_output([
+            'node', '-e', "const {archivedProbe}=require('./tests/legacy_probe_inputs');"
+            "process.stdout.write(JSON.stringify(Object.fromEntries(process.argv.slice(1).map(k=>[k,archivedProbe(k)]))))",
+            *files, 'event_probe_legacy.js'], cwd=ROOT))
+    elif light and source_root.resolve() == ROOT:
+        ledger_only=True
+    elif not ledger_only and 'function settleDamage(' not in files['event_probe_runtime.js']:
         files['event_probe_legacy.js']=(source_root/'event_probe_legacy.js').read_text(encoding='utf-8')
     if not light:
         files['event_probe_runtime.js']=assemble_research_runtime(files['event_probe_runtime.js'])
     fixture=(ROOT/'tests/native_pc_frida_probe_fixture.js').read_text(encoding='utf-8')
+    if ledger_only:
+        fixture=fixture.replace('context.arkdpsAtomicHitEvidence===true,released);','true,released);')
     fixture=fixture.replace("if(researchHp)runtime=require('./experiments/hp_research_assembly.js').assembleResearchRuntime(runtime);",'// Research source is explicitly assembled by this Python generator.')
     if light:
         fixture=fixture.replace('arkdpsCollectEnemyHpChanges: true', 'arkdpsCollectEnemyHpChanges: false')

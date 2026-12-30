@@ -29,7 +29,7 @@ import tempfile
 import time
 
 from connection import VersionStatus
-from event_probe import ObserverStatus, atomic_hp_settlement_capability
+from event_probe import ObserverStatus, require_pc_ledger_reply
 from event_probe import (NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry, AssembledProbeSource,
                          CallbackBusyMark, PublicationPending, acknowledgement_matches,
                          assemble_probe_source, ready_probe_modes, acquire_native_terminal_tail, native_pc_event_source,
@@ -716,12 +716,7 @@ class PcLedgerPipe(NativePipe):
     """Admit only C8 game data. Transport controls and offline readers own no payment."""
 
     def request(self, operation, **arguments):
-        result = super().request(operation, **arguments)
-        if (operation in ('mark', 'read', 'terminal_read')
-                and not any(result.get(key) for key in ('retry', 'error', 'stopped'))
-                and atomic_hp_settlement_capability(result) != 8):
-            raise StreamGap('PC 实时账本缺少 C8 版本声明，已拒绝本次采样。')
-        return result
+        return require_pc_ledger_reply(operation, super().request(operation, **arguments))
 
 
 def native_hook_binary(root, *, _read_capture=None):
@@ -756,9 +751,8 @@ def _current_native_environment(value):
 
 
 def _native_source(root, autochess_enabled=None, *, read_file=None, effective_env=None):
-    from native_pc.internal_entry import atomic_hit_evidence
-    if not atomic_hit_evidence(root):
-        raise ValueError('PC ledger candidate requires a labeled C8 manifest')
+    from native_pc.internal_entry import require_pc_ledger
+    require_pc_ledger(root)
     assembled = assemble_probe_source('native_pc', directory=root, read_file=read_file)
     source = assembled.source
     if autochess_enabled is not None:

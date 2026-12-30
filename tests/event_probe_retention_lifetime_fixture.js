@@ -176,8 +176,14 @@ for(const stage of ['discard','journal','contexts']){
 const tempParent=path.resolve(os.tmpdir()),temp=fs.mkdtempSync(path.join(tempParent,'arkdps-retention-startup-'));
 assert.equal(path.dirname(temp),tempParent);
 try{
- for(const file of [adapter,'event_probe_runtime.js','event_probe_autochess.js','event_probe_store.js','event_probe_legacy.js']){
-  let source=fs.readFileSync(path.join(root,file),'utf8');
+ const frozen=process.env.ARKDPS_PROBE_FIXTURE_ROOT;
+ const pc=platform==='native_pc';
+ const files=[adapter,'event_probe_runtime.js','event_probe_autochess.js','event_probe_store.js'];
+ if(pc||frozen)files.push('event_probe_legacy.js');
+ for(const file of files){
+  const mumu=!pc&&!frozen&&['event_probe_runtime.js','event_probe_store.js'].includes(file);
+  let source=pc&&!frozen?require('./legacy_probe_inputs').archivedProbe(file):
+      fs.readFileSync(path.join(root,mumu?'mumu':'',file),'utf8');
   if(file==='event_probe_runtime.js'){
    assert.equal(source.split('function resetDamageSettlementScope(){').length,2);
    source=source.replace('function resetDamageSettlementScope(){','resetDamageSettlementScope();\nfunction resetDamageSettlementScope(){');

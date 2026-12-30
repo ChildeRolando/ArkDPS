@@ -21,7 +21,7 @@ HEAD = 'a' * 40
 
 def test_pc_package_contains_only_the_production_probe_modules():
     modules = ('event_probe_store.js', 'event_probe_runtime.js', 'event_probe_native_pc.js', 'event_probe_autochess.js')
-    assert {s for s in package.BACKEND if s.startswith('event_probe') and s.endswith('.js')} == set(modules)
+    assert {s for s in package.PC_BACKEND if s.startswith('event_probe') and s.endswith('.js')} == set(modules)
     for module in modules:
         assert package.BACKEND.count(module) == 1
         assert (ROOT / module).is_file()
@@ -117,12 +117,8 @@ def test_layered_paths_reject_membership_drift():
 def test_invalid_variants_fail_before_any_inputs(tmp_path, monkeypatch, options):
     monkeypatch.setattr(package, 'candidate_head', lambda root: HEAD)
     monkeypatch.setattr(package, 'pinned_input', lambda *a, **kw: pytest.fail('input/network reached'))
-    if set(options) - {'with_native_hooks', 'native_hook_dll'}:
-        with pytest.raises(TypeError, match='unexpected keyword argument'):
-            package.build(tmp_path / 'output', dev_label='61', **options)
-    else:
-        with pytest.raises(ValueError, match='isolated PC candidate'):
-            package.build(tmp_path / 'output', dev_label='61', **options)
+    with pytest.raises(ValueError, match='[Nn]ative-hook'):
+        package.build(tmp_path / 'output', version='1.0.0', dev_label='61', **options)
     assert not (tmp_path / 'output').exists()
 
 
@@ -132,7 +128,7 @@ def test_dirty_candidate_gate_still_precedes_native_inputs(tmp_path, monkeypatch
     monkeypatch.setattr(package, 'candidate_head', dirty)
     monkeypatch.setattr(package, 'pinned_input', lambda *a, **kw: pytest.fail('input/network reached'))
     with pytest.raises(RuntimeError, match='clean committed'):
-        package.build(tmp_path / 'output', dev_label='61', with_native_hooks=True, native_hook_dll=Path('x.dll'))
+        package.build(tmp_path / 'output', version='1.0.0', dev_label='61', with_native_hooks=True, native_hook_dll=Path('x.dll'))
 
 
 def payload(tmp_path, monkeypatch):
@@ -290,9 +286,9 @@ def test_cli_selects_native_hooks_without_frida(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(package, 'build', lambda output, **kw: calls.append((output, kw)))
     monkeypatch.setattr(package.sys, 'argv', ['package_windows.py', '--with-native-hooks', '--native-hook-dll', 'owned.dll',
-                                             '--dev-label', '61', '--output', str(tmp_path)])
+                                             '--dev-label', '61', '--version', '1.0.0', '--output', str(tmp_path)])
     package.main()
-    assert 'with_events' not in calls[0][1]
+    assert calls[0][1]['with_events'] is False
     assert calls[0][1]['dev_label'] == '61' and calls[0][1]['version'] == '1.0.0'
     assert calls[0][1]['with_native_hooks'] is True
     assert calls[0][1]['native_hook_dll'] == Path('owned.dll')
@@ -312,6 +308,7 @@ def fake_build_environment(tmp_path, monkeypatch):
     """Exercise the real copy/manifest/ZIP path, never dotnet or embedded code."""
     root, dll, _ = payload(tmp_path, monkeypatch)
     for name in (*package.BACKEND, 'app.py', 'desktop_launcher.py', 'release_identity.py', 'LICENSE', 'THIRD_PARTY.md'):
+        (root / name).parent.mkdir(exist_ok=True)
         (root / name).write_text('# owned-test-source ' + name)
     for directory in ('assets', 'vendor'):
         (root / directory).mkdir()
@@ -381,7 +378,7 @@ def fake_build_environment(tmp_path, monkeypatch):
 def test_native_hooks_build_integrates_payload_metadata_and_safe_clean_extract(tmp_path, monkeypatch):
     env = fake_build_environment(tmp_path, monkeypatch)
     output = tmp_path / 'output'
-    bundle = package.build(output, dev_label='61', python_zip=env.python_zip,
+    bundle = package.build(output, version='1.0.0', dev_label='61', python_zip=env.python_zip,
                            with_native_hooks=True, native_hook_dll=env.dll)
     release = json.loads((bundle / 'metadata/release.json').read_text())
     files = release['files']
@@ -474,8 +471,12 @@ def test_standard_release_ships_both_backends_and_update_protocol(tmp_path, monk
     assert component['performance_verified'] is False and component['autochess_handoff_verified'] is False
     assert release['update_protocol'] == 1 and release['frida'] == package.FRIDA_VERSION
     assert release['dotnet_runtime_version'] == '10.0.0'
-    # A standard release does not opt into the shadow atomic ledger.
-    assert 'atomic_ledger_wire' not in release
+    assert release['pc_settlement_version'] == 8
+    assert not any(k.startswith('atomic_') for k in release)
+    assert not any('collector/' + name in release['files'] for name in (
+        'event_probe_study.js', 'event_probe_legacy.js', 'native_pc/legacy_profiles.py',
+        'native_pc/atomic_support_catalog.json'))
+    assert all('collector/' + name in release['files'] for name in package.BACKEND)
     command = env.runs[0][0]
     assert '-p:PublishSingleFile=true' in command
     assert '-p:AppHostDotNetSearch=AppRelative' in command

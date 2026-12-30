@@ -1,6 +1,6 @@
 """Frida event transports sharing bounded reads and commit acknowledgements."""
 from copy import deepcopy
-from event_probe import ObserverStatus
+from event_probe import ObserverStatus, ReceiptAckOwner
 from dataclasses import dataclass
 import json
 import os
@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from connection import VersionStatus
 from event_probe import (MUMU_CONTRACT, NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry,
                          ready_probe_modes, assemble_probe_source, acquire_native_terminal_tail, native_pc_event_source,
-                         native_pc_producer_retry_diagnostic,
+                         native_pc_producer_retry_diagnostic, require_pc_ledger_reply,
                          request_capture_pause,
                          reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range)
 
@@ -47,7 +47,7 @@ class _FridaAcceptedAck:
     terminal_key: str | None = None
 
 
-class FridaEventObserver:
+class FridaEventObserver(ReceiptAckOwner):
     contract = MUMU_CONTRACT
     provides_autochess_context = True
     # Frida decodes a fresh event list for every reply. The observer retains no
@@ -213,9 +213,6 @@ class FridaEventObserver:
         if self.status != ObserverStatus.STOPPED or self.session is not None:
             raise RuntimeError('observer is already started')
         self.mumu_attach_step = None
-        from native_pc.legacy_profiles import atomic_support_batch
-        if atomic_support_batch(Path(__file__).resolve().parent) is not None:
-            raise RuntimeError('分批观测包仅支持 PC ArkPie 原生实时采集，不支持 Frida 或模拟器。')
         diagnostics = self.collector.diagnostics
         if not diagnostics.connection_ok or diagnostics.version_status != VersionStatus.COMPATIBLE:
             self.status = ObserverStatus.INCOMPATIBLE
@@ -252,15 +249,6 @@ class FridaEventObserver:
                     source = 'globalThis.arkdpsTraceNestedParent = true;\n' + source
             if os.environ.get('ARKDPS_COALESCE_ENEMY_HP') == '0':
                 source = 'globalThis.arkdpsCoalesceEnemyHp = false;\n' + source
-            from native_pc.legacy_profiles import atomic_ledger_wire, atomic_hp_main, atomic_nominal_result, atomic_shield_total
-            if atomic_shield_total(Path(__file__).resolve().parent):
-                source = 'globalThis.arkdpsAtomicShieldTotal = true;\n' + source
-            if atomic_nominal_result(Path(__file__).resolve().parent):
-                source = 'globalThis.arkdpsAtomicNominalResult = true;\n' + source
-            if atomic_hp_main(Path(__file__).resolve().parent):
-                source = 'globalThis.arkdpsAtomicHpMain = true;\n' + source
-            if atomic_ledger_wire(Path(__file__).resolve().parent):
-                source = 'globalThis.arkdpsAtomicLedgerWire = true;\n' + source
             self._probe_source_manifest['submitted_sha256'] = sha256(source.encode('utf-8')).hexdigest()
             self.probe_modes['probe_source'] = dict(self._probe_source_manifest)
             if android:
@@ -567,15 +555,20 @@ class NativePcFridaObserver(FridaEventObserver):
         if not self.collector.process.process_alive():
             raise RuntimeError('PC 游戏进程已退出，请重新连接')
         self.binding.reset()
+        from native_pc.internal_entry import require_pc_ledger
+        require_pc_ledger(Path(__file__).resolve().parent)
         assembled = assemble_probe_source('native_pc')
         self._probe_source_manifest = assembled.audit()
         source = native_pc_event_source(assembled.source, self.collector.diagnostics.version_actual)
         return self._with_autochess_setting(source)
 
+    def _raw_request(self, operation, **options):
+        return require_pc_ledger_reply(operation, super()._request(operation, **options))
+
     def _request(self, operation, *, timeout=None, _timing_failure=None, **arguments):
         if _timing_failure is not None:
             _timing_failure['stage'] = 'transport'
-        result = super()._request(operation, timeout=timeout, **arguments)
+        result = self._raw_request(operation, timeout=timeout, **arguments)
         if _timing_failure is not None:
             _timing_failure['stage'] = 'host_binding'
             _timing_failure.update(native_pc_producer_retry_diagnostic(operation, result) or {})
@@ -587,13 +580,13 @@ class NativePcFridaObserver(FridaEventObserver):
     def read_terminal_mark(self):
         from copy import deepcopy
         self.last_terminal_response = None
-        raw = super()._request('mark', timeout=self.terminal_mark_timeout, **self._mark_options())
+        raw = self._raw_request('mark', timeout=self.terminal_mark_timeout, **self._mark_options())
         self.last_terminal_response = deepcopy(raw)
         return self.binding.bind_terminal_mark(raw)
 
     def read_terminal_tail(self, after, *, deadline=None):
         self._verified_terminal_read = None
-        result = acquire_native_terminal_tail(self, super()._request, after, deadline=deadline)
+        result = acquire_native_terminal_tail(self, self._raw_request, after, deadline=deadline)
         state = self._accepted_ack_state()
         if state is not None:
             self._verified_terminal_read = result['sequence'], deepcopy(result['after']), state

@@ -41,10 +41,10 @@ def raw_terminal():
                 damage_settlement_scope=2, terminal_boundary=boundary)
 
 
-def cached():
+def cached(**capabilities):
     current = collector()
     binding = NativePcBinding(current)
-    mark = binding.bind('mark', raw_mark())
+    mark = binding.bind('mark', raw_mark(**capabilities))
     assert binding.remember_verified_mark(sample(), mark)
     return binding, current
 
@@ -147,8 +147,9 @@ def test_live_bound_mark_also_binds_a_nested_raw_terminal_without_cache():
 
 @pytest.mark.parametrize('provider', ['native', 'frida'])
 def test_both_observers_use_dedicated_terminal_binding_and_keep_raw(provider, monkeypatch):
-    binding, current = cached()
-    raw = raw_terminal()
+    capabilities = dict(partial_damage_version=8, atomic_hp_settlement_version=8)
+    binding, current = cached(**capabilities)
+    raw = dict(raw_terminal(), **capabilities)
     current.observer_binding = lambda **_: pytest.fail('no new singleton binding allowed')
     if provider == 'frida':
         observer = NativePcFridaObserver(current)

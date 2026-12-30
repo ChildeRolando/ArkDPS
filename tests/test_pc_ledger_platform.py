@@ -1,14 +1,64 @@
 """A PC and a MuMu checkout may share a reader, never a fallback writer."""
+import json
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
 import sys
 
 import pytest
 
+from atomic_hp import preflight_settlements
 from collection_session import CollectionSession
-from event_probe import assemble_probe_source
+from event_observer import FridaEventObserver, NativePcFridaObserver
+from event_probe import StreamGap, assemble_probe_source
+from native_pc.native_hook_source import NativePipe, PcLedgerPipe
 from test_atomic_ledger_build_flag import package
 from test_native_pc_observer_worker import run_worker
+
+
+def test_pc_transports_settle_same_owned_writes_and_ack_complete_roots():
+    source = """
+    const {run}=require('./tests/event_probe_component_fixture');
+    const sample=(mode,owned)=>{
+      const {mark,batch,ack}=run(mode,{owned,directFrida:!owned,hitEvidence:true});
+      return [mark,batch,ack];
+    };
+    const modes=JSON.parse(process.argv[1]);
+    process.stdout.write(JSON.stringify(modes.map(k=>[sample(k,true),sample(k,false)])));
+    """
+    amounts = {'own_finishes': 30, 'partial_shield': 30, 'multi_shield': 10,
+               'full_shield': 0, 'formula_gap': 30, 'parent_gap': 30, 'normal': 30}
+    runs = json.loads(subprocess.check_output(
+        ['node', '-e', source, json.dumps(list(amounts))], cwd=Path(__file__).resolve().parents[1], timeout=45))
+    for (mode, amount), (owned, direct) in zip(amounts.items(), runs, strict=True):
+        for mark, batch, ack in (owned, direct):
+            assert not mark['error'] and not batch['error']
+            assert mark['atomic_hp_settlement_version'] == batch['atomic_hp_settlement_version'] == 8
+            assert ack['acknowledged'] == mark['sequence'] == len(batch['events']) and not ack['error']
+            settled = preflight_settlements(batch['events'], 8, 8)
+            assert sorted(settled.hp.values()) == sorted([amount, 5]), mode
+        # The lost parent sample differs with replay memory, never in HP payment.
+        if mode != 'parent_gap':
+            assert owned[1]['events'] == direct[1]['events']
+
+
+@pytest.mark.parametrize('operation', ['mark', 'read', 'terminal_read'])
+def test_both_pc_transports_reject_foreign_live_receipts_even_on_retry(monkeypatch, operation):
+    response = {}
+    monkeypatch.setattr(FridaEventObserver, '_request', lambda *a, **kw: response)
+    monkeypatch.setattr(NativePipe, 'request', lambda *a, **kw: response)
+    for fn, cls in ((NativePcFridaObserver._raw_request, NativePcFridaObserver), (PcLedgerPipe.request, PcLedgerPipe)):
+        observer = object.__new__(cls)
+        for reply in ({'partial_damage_version': 7}, {'retry': True, 'events': [{}]},
+                      {'stopped': True, 'terminal_boundary': {}},
+                      {'partial_damage_version': 8, 'atomic_hp_settlement_version': 8.0}):
+            response = reply
+            with pytest.raises(StreamGap, match='C8'):
+                fn(observer, operation)
+        for reply in ({'retry': True}, {'stopped': True}, {'error': 'transport'},
+                      {'partial_damage_version': 8, 'atomic_hp_settlement_version': 8}):
+            response = reply
+            assert fn(observer, operation) is reply
 
 
 def test_archived_mumu_program_did_not_change_during_pc_migration():

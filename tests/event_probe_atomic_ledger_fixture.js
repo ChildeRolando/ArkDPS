@@ -13,15 +13,15 @@ const fixed=v=>BigInt(Math.round(v*4294967296));
 const MLYNAR='char_4064_mlynar', BLAZE='char_1040_blaze2', QIU='char_4082_qiubai';
 
 function harness({platform='native_pc',wire=true,main=false,sourceCid=QIU,explicitCid=BLAZE,nativePcLayout,
-                  shieldExecute=false,hitEvidence=false,outputObserver=true,roundResetMethod=false,markHooks={},token=false}={}){
+                  shieldExecute=false,hitEvidence=false,directFrida=false,outputObserver=true,roundResetMethod=false,markHooks={},token=false}={}){
   const f=world({platform,token,fixtureOptions:{settlement:true,enemyHpState:true,researchHpReference:false,
     shieldExecute,outputObserver,roundResetMethod,nativeSourceCallbacks:hitEvidence,globals:{...markHooks,
-      ...(hitEvidence?{arkdpsAtomicNominalResult:true,arkdpsNativeAsyncCapture:true,arkdpsAtomicHitEvidence:true,
+      ...(directFrida?{arkdpsAtomicHitEvidence:true}:hitEvidence?{arkdpsAtomicNominalResult:true,arkdpsNativeAsyncCapture:true,arkdpsAtomicHitEvidence:true,
         __arkdpsReplayActive:()=>false,__arkdpsReplayDisallowQueueRecovery:()=>{},__arkdpsReplayRecordFailed:()=>false,__publishCaptureScope:()=>{},__publishCapturePublication:()=>{}}:{}),
       arkdpsAtomicLedgerWire:wire,arkdpsAtomicHpMain:main,arkdpsNativePcEventLayout:nativePcLayout}}});
   f.write(f.roleData[0].add(0x50),f.text(explicitCid));
   f.write(f.roleData[2].add(0x50),f.text(sourceCid));
-  if(hitEvidence){
+  if(hitEvidence&&!directFrida){
     f.context.fixtureClasses=Object.fromEntries([...f.ownedClasses.values()].map(x=>[x.name,x.klass.toString()]));
     vm.runInContext('nativeCaptureMetadata={classes:fixtureClasses,string_class:fixtureClasses.String,clock,source_reference:nativeSourceReferenceMetadata};',f.context);
   }

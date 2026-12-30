@@ -623,7 +623,7 @@ def test_gadget_observer_reuses_native_event_protocol_and_releases_only_client_r
                 'native_generation': 1, 'native_frame': 7, 'frame': 7, 'game_time': 2.0,
                 'native_fixed_time': str(2 << 32), 'native_process_pid': pid,
                 'native_identity': {'controller': '0x1'}, 'native_stage_id': 'test-stage',
-                'sequence': 1, 'events': []}
+                'sequence': 1, 'events': [], 'partial_damage_version': 8, 'atomic_hp_settlement_version': 8}
             self.callback({'type': 'send', 'payload': {'kind': 'arkdps-event-response',
                            'id': request['id'], 'result': reply}}, None)
         def unload(self):

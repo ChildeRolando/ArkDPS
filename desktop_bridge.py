@@ -2900,7 +2900,8 @@ class CollectionWorker:
                         observe_environment(value.get('diagnostics', {}), current_config)
                     if kind == 'lifecycle_observation':
                         sampling_observation = (value.feed, value.sequence, value.kind, value.reason)
-                        if atomic_wire and contact_generation != (value.feed, value.generation):
+                        if (atomic_wire and current_config is not None and current_config.platform == 'native_pc'
+                                and contact_generation != (value.feed, value.generation)):
                             contact = _atomic_hp_contact(value)
                             if contact is not None:
                                 contact_generation = (value.feed, value.generation)
@@ -2914,7 +2915,8 @@ class CollectionWorker:
                                 if 'gap' in transition:
                                     last_transient_transition[transition] = now
                             last_lifecycle = value.kind
-                    if atomic_wire and self.debug_mode and per_hit_written < DESKTOP_PER_HIT_LIMIT:
+                    if (atomic_wire and current_config is not None and current_config.platform == 'native_pc'
+                            and self.debug_mode and per_hit_written < DESKTOP_PER_HIT_LIMIT):
                         if kind == 'lifecycle_observation':
                             batch = (value.events or {}).get('drain')
                         else:

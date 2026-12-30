@@ -5,9 +5,12 @@ const characterDataOffset=probeAdapter.characterDataOffset??0x538;
 const enemyTileOffset=probeAdapter.enemyTileOffset??0x360;
 const traceHpContext=globalThis.arkdpsTraceHpContext===true;
 const traceNestedParent=globalThis.arkdpsTraceNestedParent===true;
-// The native PC writer has one contract. A different host cannot fall back to old settlement.
-if(globalThis.arkdpsNativeAsyncCapture!==true||probeAdapter.moduleName!=='GameAssembly.dll'||
-   Process.platform!=='windows'||Process.arch!=='x64')throw Error('PC ledger requires the native capture host');
+// Both PC transports use the same settlement contract. Direct callbacks do
+// not have a native publication journal and must never advertise one.
+if(probeAdapter.moduleName!=='GameAssembly.dll'||Process.platform!=='windows'||Process.arch!=='x64'||
+   (globalThis.arkdpsNativeAsyncCapture!==true&&
+    (typeof recv!=='function'||typeof globalThis.Interceptor?.attach!=='function')))
+ throw Error('PC ledger requires a supported Windows x64 event transport');
 
 // Product HP telemetry is snapshot-based; these are fixed capability facts.
 const coalesceEnemyHp=false;

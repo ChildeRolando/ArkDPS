@@ -391,7 +391,7 @@ def test_observer_reads_scope_preference_at_start_and_existing_marks(monkeypatch
 
     def request(self, operation, *, timeout=None, **arguments):
         calls.append((operation, timeout, arguments))
-        return {}
+        return dict(partial_damage_version=8, atomic_hp_settlement_version=8) if platform == "native_pc" else {}
 
     monkeypatch.setattr(FridaEventObserver, '_request', request)
     session = CollectionSession(None, None, collector=value, observer_factory=lambda *_: observer,
@@ -550,7 +550,8 @@ def test_native_pc_mark_binds_raw_clock_and_rejects_generation_reassignment(monk
     binding = {'native_session': '123:456:first-battle', 'source_build': 'checked-build'}
     seen = []
     value.observer_binding = lambda **kwargs: seen.append(kwargs) or dict(binding)
-    reply = dict(native_process_pid=123, native_generation=1, native_identity={'controller': '0x10000'},
+    reply = dict(partial_damage_version=8, atomic_hp_settlement_version=8,
+                 native_process_pid=123, native_generation=1, native_identity={'controller': '0x10000'},
                  native_stage_id='stage', native_frame=30, native_fixed_time=str(1 << 32),
                  frame=30, game_time=1.0, sequence=4, epoch=8, active=0)
     monkeypatch.setattr(FridaEventObserver, '_request', lambda *args, **kwargs: dict(reply))
@@ -576,7 +577,8 @@ def test_native_pc_stale_pair_is_retryable_and_unstable_mark_is_retained(monkeyp
     def pending(**kwargs):
         raise SampleUnavailable('new lifecycle pending')
     value.observer_binding = pending
-    reply = dict(native_process_pid=123, native_generation=1, native_frame=0,
+    reply = dict(partial_damage_version=8, atomic_hp_settlement_version=8,
+                 native_process_pid=123, native_generation=1, native_frame=0,
                  native_fixed_time='0', frame=0, game_time=0.0)
     monkeypatch.setattr(FridaEventObserver, '_request', lambda *args, **kwargs: dict(reply))
     observer = NativePcFridaObserver(value)

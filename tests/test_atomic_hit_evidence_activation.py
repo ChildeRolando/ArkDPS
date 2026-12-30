@@ -1,4 +1,4 @@
-"""Only an explicitly labelled PC HP core package may advertise capability 8, ledger only."""
+"""Public PC C8 and the older isolated PC HP core profile must stay distinct."""
 import hashlib
 import json
 import sys
@@ -13,6 +13,15 @@ from test_native_hooks_package import fake_build_environment
 
 PROFILE = dict(dev_build_label='49', atomic_hp_main=True, atomic_hp_core=True,
                atomic_ledger_wire=True, atomic_nominal_result=True, atomic_hit_evidence=True)
+
+
+@pytest.mark.parametrize('manifest', [
+    {'pc_settlement_version': n} for n in (True, None, 7, 8.0, '8')
+] + [dict(pc_settlement_version=8, **PROFILE), dict(pc_settlement_version=8, atomic_ledger_wire=False)])
+def test_public_manifest_rejects_ambiguous_profiles(tmp_path, manifest):
+    root = installed_manifest(tmp_path, **manifest)
+    with pytest.raises(ValueError):
+        internal_entry.require_pc_ledger(root)
 
 
 @pytest.mark.parametrize('change', [
@@ -58,7 +67,7 @@ def test_source_tree_cannot_opt_in_by_environment(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize('options', [
-    dict(dev_label=None), dict(dev_label='0'), dict(with_native_hooks=False), dict(native_hook_dll=None),
+    dict(dev_label=None), dict(dev_label='0'), dict(with_native_hooks=False, with_native_study=True), dict(native_hook_dll=None),
 ])
 def test_package_rejects_invalid_profile_before_build(tmp_path, options):
     config = dict(dev_label='49', with_native_hooks=True, native_hook_dll=tmp_path / 'missing.dll')
@@ -96,9 +105,9 @@ def test_pc_candidate_cannot_emit_public_release_or_snapshot(tmp_path):
     config = dict(dev_label='61', with_native_hooks=True, native_hook_dll=tmp_path / 'missing.dll')
     with pytest.raises(ValueError, match='must not consume an rc version'):
         package.build(output, version='1.0.0-rc.2026112401', **config)
-    for extra in (dict(test_release_notes=True), dict(with_events=False), dict(with_events=True)):
-        with pytest.raises(TypeError, match='unexpected keyword argument'):
-            package.build(output, **config, **extra)
+    for extra in (dict(test_release_notes=True), dict(with_events=True), dict(internal_backend=True)):
+        with pytest.raises(ValueError):
+            package.build(output, version='1.0.0', **config, **extra)
     assert not output.exists()
 
 

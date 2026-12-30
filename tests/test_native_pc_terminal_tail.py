@@ -567,8 +567,9 @@ def test_v8_terminal_replay_requires_the_declaration_on_its_matching_fence(envel
 
 @pytest.mark.parametrize('provider', ['native', 'frida'])
 def test_both_provider_tail_entrypoints_use_dedicated_raw_binding(provider, monkeypatch):
-    binding, current = cached()
-    raw = tail_mark()
+    capabilities = dict(partial_damage_version=8, atomic_hp_settlement_version=8)
+    binding, current = cached(**capabilities)
+    raw = dict(tail_mark(), **capabilities)
     batch = dict(raw, retry=False, terminal_only=True, after=5, through=8,
                  events=[{'sequence': n} for n in (6, 7, 8)])
     calls = []

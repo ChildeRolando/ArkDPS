@@ -15,8 +15,8 @@ function recordFormula(f, source, target, amount, before) {
   outer.onLeave.call(a, f.ptr(fixed(amount)));
 }
 
-function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owned = platform === 'native_pc', terminalFault = null, main = true, hitEvidence = false} = {}) {
-  const {f, source, explicit, enemy} = harness({main, platform, hitEvidence,
+function run(mode = 'formula_gap', {platform = 'native_pc', nativePcLayout, owned = platform === 'native_pc', terminalFault = null, main = true, hitEvidence = false, directFrida = false} = {}) {
+  const {f, source, explicit, enemy} = harness({main, platform, hitEvidence, directFrida,
     shieldExecute: hitEvidence && terminalFault !== 'during_finish_no_copy',
     nativePcLayout: platform === 'native_pc' ? nativePcLayout : undefined});
   f.installSyntheticMitigation();

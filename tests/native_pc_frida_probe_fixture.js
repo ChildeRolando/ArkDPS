@@ -8,7 +8,7 @@ const path = require('node:path');
 // effective Android layout. Production must receive its host-selected values.
 const LEGACY_ANDROID_FIXTURE_LAYOUT=Object.freeze({native:0x10,nativeOwner:0x28,logger:0xd8,
   loggerOwner:0x18,stats:0x30,level:0x158,state:0x220,levelId:0x18,characterData:0x538,enemyTile:0x360});
-function loadProbeSource(sourcePath,researchHp=false,ledgerOnly=false) {
+function loadProbeSource(sourcePath,researchHp=false,ledgerOnly=true,released=false) {
   // Historical callbacks must use the same writer as their HP patch table.
   // Keep explicit temporary input files (including integrity tests) intact.
   const archive = process.env.ARKDPS_PROBE_FIXTURE_ROOT;
@@ -16,24 +16,35 @@ function loadProbeSource(sourcePath,researchHp=false,ledgerOnly=false) {
       ['event_probe_native_pc.js', 'event_probe_android2791.js'].includes(path.basename(sourcePath))) {
     sourcePath = path.join(archive, path.basename(sourcePath));
   }
-  const adapter = fs.readFileSync(sourcePath, 'utf8').replace(/\r\n?/g, '\n');
+  // A v7 fixture explicitly requests the historical writer. An explicitly
+  // supplied source, including a packaged program, always wins.
+  const repo = !archive && process.versions?.node && typeof __dirname === 'string' &&
+    path.dirname(path.resolve(sourcePath)) === path.resolve(__dirname, '..');
+  const android = repo && path.basename(sourcePath) === 'event_probe_android2791.js';
+  const prior = repo && !ledgerOnly && (android ? researchHp : path.basename(sourcePath) === 'event_probe_native_pc.js');
+  const read = name => {
+    if (prior) return require('./legacy_probe_inputs').archivedProbe(name,released);
+    if (android && ['event_probe_runtime.js', 'event_probe_store.js'].includes(name)) name='mumu/'+name;
+    return fs.readFileSync(path.join(path.dirname(sourcePath), name), 'utf8');
+  };
+  const adapter = (prior ? read(path.basename(sourcePath)) : fs.readFileSync(sourcePath, 'utf8')).replace(/\r\n?/g, '\n');
   if (!adapter.startsWith('// ArkDPS event probe adapter v1;')) return adapter;
-  let runtime = fs.readFileSync(path.join(path.dirname(sourcePath), 'event_probe_runtime.js'), 'utf8')
+  let runtime = read('event_probe_runtime.js')
     .replace(/\r\n?/g, '\n');
   if(researchHp)runtime=require('./experiments/hp_research_assembly.js').assembleResearchRuntime(runtime);
-  const autochess = fs.readFileSync(path.join(path.dirname(sourcePath), 'event_probe_autochess.js'), 'utf8')
+  const autochess = read('event_probe_autochess.js')
     .replace(/\r\n?/g, '\n');
-  const store = fs.readFileSync(path.join(path.dirname(sourcePath), 'event_probe_store.js'), 'utf8')
+  const store = read('event_probe_store.js')
     .replace(/\r\n?/g, '\n');
   const common = store + '\n' + autochess + '\n' + adapter + '\n' + runtime;
   // Frozen compatibility fixtures before assembly v4 ship the writer inline.
   if (ledgerOnly || runtime.includes('function settleDamage(')) return common;
-  const legacy = fs.readFileSync(path.join(path.dirname(sourcePath), 'event_probe_legacy.js'), 'utf8')
+  const legacy = read('event_probe_legacy.js')
     .replace(/\r\n?/g, '\n');
   return common + '\n' + legacy;
 }
 
-function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSourceCallbacks = false,
+function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSourceCallbacks = false, released = false,
   researchHpReference = true, settlement = false, outputObserver = true, enemyHpState = false, traceHpContext = false, traceNestedParent = false, skillCastState = false, characterLifecycle = false, failLifecycleBornHook = false,
   loggerOffset = platform === 'native_pc' ? 0xe0 : 0xd8, stateMethod = true, roundResetMethod = false, nullClassIndex = null,
   unreadableClassIndex = null, extraNullRow = false, lazySkillFields = false,
@@ -368,13 +379,15 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSo
   Object.assign(context,globals);
   vm.createContext(context);
   const source = loadProbeSource(sourcePath,researchHpReference&&context.arkdpsCollectEnemyHpChanges===true,
-                                 context.arkdpsAtomicHitEvidence===true);
+                                 context.arkdpsAtomicHitEvidence===true,released);
   if (nativeSourceCallbacks) {
-    // This host delivers the callbacks directly from owned memory. The DLL's
-    // cold plan and hook registration are covered by the production-plan suite.
     const statics = alloc();
     write(modifierClass.add(0xb8), statics);
     write(statics.add(0xe8), ptr(0));
+  }
+  if (nativeSourceCallbacks && context.arkdpsNativeAsyncCapture === true) {
+    // This host delivers the callbacks directly from owned memory. The DLL's
+    // cold plan and hook registration are covered by the production-plan suite.
     const split = source.indexOf('// Shared ArkDPS event runtime');
     assert(split > 0);
     vm.runInContext(source.slice(0, split), context);

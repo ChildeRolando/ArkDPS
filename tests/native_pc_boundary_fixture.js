@@ -3,7 +3,7 @@ const assert=require('node:assert/strict'),path=require('node:path');
 const {fixture}=require('./native_pc_frida_probe_fixture.js');
 // Generate the historical v7 wire independently of the ledger-only adapter.
 const writer=process.env.ARKDPS_PROBE_FIXTURE_ROOT ?? path.join(__dirname,'..');
-const fresh=()=>fixture({sourcePath:path.join(writer,'event_probe_native_pc.js')});
+const fresh=()=>fixture({sourcePath:path.join(writer,'event_probe_native_pc.js'),released:true,researchHpReference:false});
 function enterPlaying(f,{frame=0,fixed=0n,actual=2}={}){
  f.clock(frame,fixed);f.write(f.controller.add(0x228),1);
  const hook=f.callback('set_state',f.controllerClass),call={threadId:1};

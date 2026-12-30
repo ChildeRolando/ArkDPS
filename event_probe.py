@@ -116,6 +116,10 @@ def native_pc_event_source(source, source_build):
     return 'globalThis.arkdpsNativePcEventLayout = ' + json.dumps(layout, separators=(',', ':')) + ';\n' + source
 
 
+class ReceiptAckOwner:
+    """Only receipt-owning transports can retry a committed prefix after losing a reply."""
+
+
 class ObserverReadRetry(RuntimeError):
     """An available probe needs another guarded read without advancing a cursor."""
 
@@ -1310,6 +1314,17 @@ def atomic_hp_settlement_capability(source):
     if type(wire) is int and wire == 8 and type(capability) is int and capability in (1, 2, 3, 4, 5, 6, 7, 8):
         return capability
     return None
+
+
+def require_pc_ledger_reply(operation, result):
+    """Live PC data is C8 only. Controls and historical reads do not mint payments."""
+    if operation in ('mark', 'read', 'terminal_read'):
+        control_only = (isinstance(result, dict) and not result.get('events')
+                        and result.get('terminal_boundary') is None
+                        and (result.get('retry') is True or result.get('stopped') is True or result.get('error')))
+        if not control_only and atomic_hp_settlement_capability(result) != 8:
+            raise StreamGap('PC 实时账本缺少 C8 版本声明，已拒绝本次采样。')
+    return result
 
 
 def _retained_capability_matches(*sources):

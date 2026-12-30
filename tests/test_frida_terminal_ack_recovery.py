@@ -7,11 +7,31 @@ import pytest
 from event_capture import CaptureRetry
 from event_observer import NativePcFridaObserver, ObserverStatus
 from event_probe import reset_probe_cursor
-from test_native_pc_terminal_tail import damage, owned_battle
+from test_native_pc_terminal_tail import owned_battle
+
+
+def damage(sequence, before, loss):
+    """A live hit and its receipt must be acknowledged together, including the terminal tail."""
+    identity = dict(source='char_a', source_character_uid=1, target_uid='501', damage_type=1)
+    target = dict(target_instance='0x10000', target_uid='501', verified=True,
+                  hp_before=before, hp_after=before-loss, total_hp_debit=loss, total_hp_heal=0,
+                  total_maxhp_rebase=0, attributed_hp_debit=loss, event_bound_hp_debit=loss,
+                  unattributed_hp_debit=0, unbound_hp_debit=0)
+    pending = dict(root_frame_id=sequence, frame_id=sequence, version=1)
+    original = dict(identity, sequence=sequence, frame=31, game_time=11., kind='damage_settlement',
+                    target='enemy_1', target_instance=target['target_instance'], amount=0, source_instance_uid=10,
+                    proof=dict(method='Entity.ApplyModifier', settlement_wire_version=2, atomic_hp_pending=pending))
+    frame = dict(identity, frame_id=sequence, parent_frame_id=0, target_index=0, event_sequence=sequence,
+                 hp_span=[0, 1], hp_endpoints=[before, before-loss], hp_loss=loss)
+    body = dict(root_frame_id=sequence, version=8, complete=True, targets=[target], frames=[frame],
+                transfers=[[sequence, 'hp', before, before-loss, None]], intervals=[], components=[], component_omitted=0)
+    receipt = dict(sequence=sequence+1, frame=31, game_time=11., kind='atomic_hp_commit', source=None,
+                   amount=0, proof=dict(method='atomic_hp_commit', atomic_hp_commit=body))
+    return original, receipt
 
 
 def pending_terminal_ack(*, lost=1):
-    collector, runtime, native, records, calls, closed = owned_battle()
+    collector, runtime, native, records, calls, closed = owned_battle(atomic_hp_version=8)
     probe = NativePcFridaObserver(collector)
     probe.status = ObserverStatus.READY
     probe.request_timeout = probe.terminal_mark_timeout = 0
@@ -30,7 +50,7 @@ def pending_terminal_ack(*, lost=1):
         reply = native._pipe.request(operation, **arguments)
         if operation == 'ack':
             remote_ack[0] = max(remote_ack[0], message['sequence'])
-            if message['sequence'] == 2 and remaining[0]:
+            if message['sequence'] == 4 and remaining[0]:
                 remaining[0] -= 1
                 busy[0] = True
                 return
@@ -39,17 +59,17 @@ def pending_terminal_ack(*, lost=1):
 
     probe.script = SimpleNamespace(is_destroyed=False, post=post)
     runtime.poll(collector, probe)
-    records.append(damage(1, 20))
+    records.extend(damage(1, 100, 20))
     collector.advance(time=11., frame=31, damage=20)
     runtime.poll(collector, probe)
     collector.lifecycle['state'] = 3
     runtime.poll(collector, probe)
-    records.append(damage(2, 5))
+    records.extend(damage(3, 80, 5))
     closed[0] = True
     collector.lifecycle['battle'] = None
     runtime.poll(collector, probe)
-    assert probe._committed_sequence == remote_ack[0] == 2
-    assert probe._acknowledged_sequence == 1
+    assert probe._committed_sequence == remote_ack[0] == 4
+    assert probe._acknowledged_sequence == 2
     return collector, runtime, probe, operations, busy
 
 
@@ -61,12 +81,12 @@ def test_terminal_ack_recovers_without_new_sampling_or_event_replay():
         runtime.poll(collector, probe)
     except CaptureRetry:
         pass
-    assert probe._acknowledged_sequence == 2
+    assert probe._acknowledged_sequence == 4
     assert runtime._pending_event_ack is None
     assert runtime.sessions.metadata['terminal_ack_status'] == 'confirmed'
     assert runtime.sessions.adapter.result() == before
     assert sum(operation in ('read', 'terminal_read') for operation, _ in operations) == reads
-    assert [sequence for operation, sequence in operations if operation == 'ack'] == [1, 2, 2]
+    assert [sequence for operation, sequence in operations if operation == 'ack'] == [2, 4, 4]
 
 
 @pytest.mark.parametrize('fault', ['ordinary', 'forged', 'final', 'sequence', 'script', 'session',
@@ -74,22 +94,22 @@ def test_terminal_ack_recovers_without_new_sampling_or_event_replay():
 def test_terminal_receipt_cannot_borrow_changed_or_ordinary_authority(fault):
     collector, runtime, probe, operations, busy = pending_terminal_ack()
     final = runtime._pending_event_ack[3]
-    receipt = probe.accepted_terminal_ack_receipt(2, final)
+    receipt = probe.accepted_terminal_ack_receipt(4, final)
     assert receipt is not None
     count_before_check = len(operations)
-    assert probe.can_retry_accepted_terminal_ack(2, final, receipt) is True
+    assert probe.can_retry_accepted_terminal_ack(4, final, receipt) is True
     assert len(operations) == count_before_check
-    assert probe.retry_accepted_ack(2, receipt) is None
+    assert probe.retry_accepted_ack(4, receipt) is None
     count = len(operations)
-    sequence = 2
+    sequence = 4
     if fault == 'ordinary':
-        receipt = probe.accepted_ack_receipt(2)
+        receipt = probe.accepted_ack_receipt(4)
     elif fault == 'forged':
         receipt = replace(receipt)
     elif fault == 'final':
         final = dict(final, frame=final['frame'] + 1)
     elif fault == 'sequence':
-        sequence = 3
+        sequence = 5
     elif fault == 'script':
         probe.script = SimpleNamespace(is_destroyed=False)
     elif fault == 'session':
@@ -114,9 +134,9 @@ def test_terminal_receipt_cannot_borrow_changed_or_ordinary_authority(fault):
 def test_unverified_final_object_cannot_issue_terminal_receipt():
     _, runtime, probe, operations, _ = pending_terminal_ack()
     final = runtime._pending_event_ack[3]
-    assert probe.accepted_terminal_ack_receipt(2, dict(final, frame=final['frame'] + 1)) is None
+    assert probe.accepted_terminal_ack_receipt(4, dict(final, frame=final['frame'] + 1)) is None
     probe._verified_terminal_read = None
-    assert probe.accepted_terminal_ack_receipt(2, final) is None
+    assert probe.accepted_terminal_ack_receipt(4, final) is None
 
 
 def test_terminal_unknown_replies_remain_idempotent_then_confirm():
@@ -126,10 +146,10 @@ def test_terminal_unknown_replies_remain_idempotent_then_confirm():
             runtime.poll(collector, probe)
         except CaptureRetry:
             pass
-    assert probe._acknowledged_sequence == 2
+    assert probe._acknowledged_sequence == 4
     assert runtime._pending_event_ack is None
-    assert [sequence for operation, sequence in operations if operation == 'ack'] == [1, 2, 2, 2]
-    assert runtime.sessions.adapter.event_stream.sequence == 2
+    assert [sequence for operation, sequence in operations if operation == 'ack'] == [2, 4, 4, 4]
+    assert runtime.sessions.adapter.event_stream.sequence == 4
 
 
 def archive_session(collector, runtime):

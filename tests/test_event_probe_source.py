@@ -135,7 +135,10 @@ def test_missing_store_cannot_fall_back_to_the_old_three_part_assembly(tmp_path)
 
 def test_amount_skill_and_settlement_logic_has_one_shared_owner():
     common = (ROOT / "event_probe_runtime.js").read_text(encoding="utf-8")
-    legacy = (ROOT / 'event_probe_legacy.js').read_text(encoding='utf-8')
+    assert not (ROOT / 'event_probe_legacy.js').exists()
+    legacy = subprocess.check_output([
+        'node', '-e', "process.stdout.write(require('./tests/legacy_probe_inputs').archivedProbe('event_probe_legacy.js'))"
+    ], cwd=ROOT, encoding='utf-8')
     assert legacy.count('function settleDamage(') == 1 and 'function settleDamage(' not in common
     for name in ("record", "registerLedgerHit", "skillIdentity", "recordHpContext",
                  "markEvents", "readEvents", "ackEvents", "installEnemyStateHooks"):
