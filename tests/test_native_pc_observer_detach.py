@@ -1,7 +1,4 @@
 """Real observer startup/cleanup callbacks against the shared resource ledger."""
-from threading import Event
-from types import SimpleNamespace
-
 import pytest
 
 from event_observer import ObserverStatus
@@ -20,7 +17,7 @@ class CallbackScript(ObservedScript):
     def __init__(self, session):
         super().__init__(session.world)
         self.session = session
-        self.exports_sync = SimpleNamespace(stop=self.stop)
+        self.world.core.on_request = self.during_request
 
     def load(self):
         if self.session.during_load is not None:
@@ -30,9 +27,8 @@ class CallbackScript(ObservedScript):
         else:
             super().load()
 
-    def stop(self):
-        self.world.transport_calls.append('script_stop')
-        if self.session.detach_during_stop:
+    def during_request(self, operation, arguments):
+        if operation == 'stop' and self.session.detach_during_stop:
             self.session.disconnect('application-requested')
 
 
@@ -45,7 +41,7 @@ class CallbackSession(ObservedSession):
         self.delayed = []
 
     def create_script(self, source):
-        assert 'arkdps-event-request' in source
+        self.world.core.check_script(source)
         return CallbackScript(self)
 
     def detach(self):
@@ -124,28 +120,44 @@ def test_late_cleanup_callback_cannot_wake_a_reused_start_or_pending_request(cas
             value.start()
         value.stop()
         assert value.script_error is not None
+        # A native cursor is single-use. A replacement owns its own script
+        # and pipe even when it uses the same process and Gadget registration.
+        retired = value
+        with pytest.raises(RuntimeError, match='started twice'):
+            retired.start()
+        value = case.make_callback_observer()
+        late_detach = old[0].delayed.pop()
+
         def old_event_during_new_load():
             assert value.status == ObserverStatus.ATTACHING and not value.ready.is_set()
             assert value.script_error is None
-            pending = SimpleNamespace(done=Event(), response=None)
-            value._pending_request = pending
-            try:
-                old[0].delayed.pop()('application-requested')
-                assert not value.ready.is_set() and not pending.done.is_set()
+            late_detach('application-requested')
+            assert not value.ready.is_set()
+            assert value.error is None and value.script_error is None
+            assert_registration_unchanged(case, expected)
+
+        def old_event_during_new_request(operation, arguments):
+            if operation == 'mark':
+                pipe = value._pipe
+                late_detach('application-requested')
+                assert value.status == ObserverStatus.READY
+                assert value._pipe is pipe and value.has_live_owned_transport()
                 assert value.error is None and value.script_error is None
                 assert_registration_unchanged(case, expected)
-            finally:
-                value._pending_request = None
+
         case.attach = lambda *_args, **_kwargs: CallbackSession(case, during_load=old_event_during_new_load)
         value.start()
         assert value.status == ObserverStatus.READY and value.script_error is None
+        case.core.on_request = old_event_during_new_request
+        assert value.mark()['native_session'] == 'owned-session'
         value.stop()
+        assert retired.status == ObserverStatus.STOPPED and retired.session is retired.script is None
         assert_registration_unchanged(case, expected)
     case.drive([case.status('waiting_for_process'), case.do('new birth', case.spawn), case.ready(),
-                case.do('reuse observer while old detach callback is delayed', reuse_after_failure)])
+                case.do('replace observer while old detach callback is delayed', reuse_after_failure)])
 
 
-def test_explicit_stop_marks_intent_before_exports_stop_callback(case):
+def test_explicit_stop_marks_intent_before_pipe_stop_callback(case):
     def start_then_stop():
         expected = {'generation': case.runtime.describe()['ready_generation'], 'endpoint': case.runtime._endpoint_owner}
         value = case.make_callback_observer(detach_during_stop=True)
@@ -154,7 +166,7 @@ def test_explicit_stop_marks_intent_before_exports_stop_callback(case):
         assert value.status == ObserverStatus.STOPPED and value.error is None
         assert_registration_unchanged(case, expected)
     case.drive([case.status('waiting_for_process'), case.do('new birth', case.spawn), case.ready(),
-                case.do('script stop triggers session callback before base finally', start_then_stop)])
+                case.do('pipe stop triggers session callback before base finally', start_then_stop)])
 
 
 def test_runtime_cancel_preserves_cancellation_reason_when_session_later_detaches(case):
@@ -196,3 +208,99 @@ def test_genuine_detached_callback_still_recovers_after_physical_release(case):
         case.do('start physical observer', start), case.do('real transport disconnect', disconnect),
         case.do('release failed physical observer', lambda: owned['observer'].stop()), case.ready(),
         *[case.do('only one genuine recovery epoch', recovered) for _ in range(3)]])
+
+
+@pytest.mark.parametrize('bad', ['old_writer', 'wrong_pid', 'boolean_version', 'arm64', 'arkpie', 'missing'])
+def test_frida_requires_both_bootstrap_and_native_interceptor_identity(case, bad):
+    def wrong_endpoint():
+        value = case.make_callback_observer()
+        if bad in ('arkpie', 'missing'):
+            def reply(operation, arguments):
+                assert operation == 'initialize'
+                ready = dict(ready=True, arch='x64')
+                if bad == 'arkpie':
+                    ready['interceptor'] = 'arkpie'
+                return dict(provider='arkdps-native-hooks', protocol=1, ready=ready)
+            case.attach = lambda *_args, **_kwargs: ObservedSession(case)
+            case.core.on_request = reply
+        else:
+            def message(pid):
+                payload = dict(frida_capture=1, arch='x64', pid=pid)
+                if bad == 'old_writer':
+                    payload = dict(ready=True, arch='x64')
+                elif bad == 'wrong_pid':
+                    payload['pid'] += 1
+                elif bad == 'arm64':
+                    payload['arch'] = 'arm64'
+                else:
+                    payload['frida_capture'] = True
+                return dict(type='send', payload=payload)
+            case.core.loaded = message
+        with pytest.raises(RuntimeError, match='采集入口|Windows x64'):
+            value.start()
+        assert value.status == ObserverStatus.FAILED
+        assert value.script is value.session is None
+        assert not case.ledger.live('script') and not case.ledger.live('session')
+        assert not list(value.runtime_dir.rglob('*.json'))
+        assert len(case.core.pipes) == int(bad in ('arkpie', 'missing'))
+        assert all(pipe.handle is None for pipe in case.core.pipes)
+        assert 'select_transport_resume' not in case.transport_calls
+        assert case.runtime.describe()['active_observers'] == 0
+
+    case.drive([case.status('waiting_for_process'), case.do('new birth', case.spawn), case.ready(),
+                case.do('mismatched PC capture entry', wrong_endpoint)])
+
+
+def test_lost_pipe_ack_reuses_frida_observer_and_committed_cursor(case):
+    def retry():
+        value = case.make_callback_observer()
+        value.start()
+        session, script, lifetime = value.session, value.script, value._cursor_lifetime
+        first = value._pipe
+        assert value.mark()['sequence'] == 1
+        value.read_through(1)
+        def lose_response(operation, arguments):
+            if operation == 'ack' and value._pipe is first:
+                first._poisoned = True
+                raise BrokenPipeError('reply lost after commit')
+            if operation == 'resume':
+                assert (arguments['queue_epoch'], arguments['ack_lower'], arguments['ack_upper']) == (1, 0, 1)
+        case.core.on_request = lose_response
+        assert value.commit_events(1) is False
+        assert value._acknowledged_sequence == 0 and value._committed_sequence == 1
+        assert value.can_retry_owned_ack(1) and value.can_restore_owned_transport()
+        assert value.commit_events(1) is True
+        assert value._acknowledged_sequence == value._committed_sequence == 1
+        assert value._cursor_lifetime is lifetime
+        assert first.handle is None and value.has_live_owned_transport()
+        assert value.session is session and value.script is script
+        assert case.transport_calls[-3:] == ['ack', 'resume', 'ack']
+        assert case.transport_calls.count('initialize') == 1
+        value.stop()
+        assert all(pipe.handle is None for pipe in case.core.pipes)
+    case.drive([case.status('waiting_for_process'), case.do('new birth', case.spawn), case.ready(),
+                case.do('retry only the lost acknowledgement', retry)])
+
+
+def test_frida_session_retained_until_backend_confirms_quiet_stop(case):
+    def stop():
+        value = case.make_callback_observer()
+        value.start()
+        session, script = value.session, value.script
+        def still_active(operation, arguments):
+            assert operation == 'stop'
+            return dict(native_quiet=False, active=1)
+        case.core.on_request = still_active
+        with pytest.raises(RuntimeError, match='in-flight callbacks'):
+            value.stop()
+        assert value.session is session and value.script is script
+        assert 'script_unload' not in case.transport_calls and 'session_detach' not in case.transport_calls
+        assert case.runtime.describe()['active_observers'] == 1 and not value.hook_disable_confirmed
+        case.core.on_request = None
+        value.stop()
+        assert value.hook_disable_confirmed and value.status == ObserverStatus.STOPPED
+        assert value.session is value.script is None and case.runtime.describe()['active_observers'] == 0
+        assert case.transport_calls[-3:] == ['stop', 'script_unload', 'session_detach']
+        assert all(pipe.handle is None for pipe in case.core.pipes)
+    case.drive([case.status('waiting_for_process'), case.do('new birth', case.spawn), case.ready(),
+                case.do('quiet stop before unload', stop)])

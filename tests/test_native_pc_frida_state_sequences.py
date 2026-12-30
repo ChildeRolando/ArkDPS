@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from connection import VersionStatus
+from pc_frida_fakes import FridaCore
 from event_observer import ObserverStatus
 from native_pc import frida_runtime as module
 
@@ -283,6 +284,7 @@ class World:
     def __init__(self, tmp_path, monkeypatch):
         self.now = 100.0
         self.state_dir = tmp_path / 'state'
+        self.core = FridaCore(tmp_path, monkeypatch)
         self.root = tmp_path / 'controlled game'
         self.root.mkdir()
         self.asset = tmp_path / module.GADGET_NAME
@@ -728,7 +730,6 @@ class ObservedScript:
         self.world = world
         self.is_destroyed = False
         self.token = world.ledger.take('script', self)
-        self.exports_sync = SimpleNamespace(stop=lambda: world.transport_calls.append('script_stop'))
 
     def on(self, event, callback):
         assert event == 'message'
@@ -738,7 +739,7 @@ class ObservedScript:
         self.world.hook('script_load')
         if self.world.rpc is not None:
             self.world.rpc.check()
-        self.callback({'type': 'send', 'payload': {'ready': True, 'arch': 'x64'}}, None)
+        self.callback(self.world.core.loaded(self.world.loads[-1].pid), None)
 
     def unload(self):
         self.world.transport_calls.append('script_unload')
@@ -757,7 +758,7 @@ class ObservedSession:
         self.detached_callback = callback
 
     def create_script(self, source):
-        assert 'arkdps-event-request' in source
+        self.world.core.check_script(source)
         return ObservedScript(self.world)
 
     def detach(self):
@@ -774,10 +775,11 @@ def make_observer(world):
     birth = world.loads[-1]
     collector = SimpleNamespace(
         process=SimpleNamespace(pid=birth.pid, process_instance=(birth.pid, birth.created),
-                                process_alive=lambda: birth.alive),
+                                process_alive=lambda: birth.alive, observer_boot_ready=lambda: True),
+        observer_binding=lambda **kwargs: dict(native_session='owned-session', source_build=module.access.BUILD_ID),
         diagnostics=SimpleNamespace(connection_ok=True, version_status=VersionStatus.COMPATIBLE,
                                     version_actual=module.access.BUILD_ID))
-    return world.runtime.observer_factory(collector, None)
+    return world.core.bind(world.runtime.observer_factory(collector, None), world.transport_calls)
 
 
 def wait_thread_state(world, predicate):
@@ -910,7 +912,8 @@ def test_transport_recovery_waits_for_physical_observer_release_and_advances_onc
         assert world.transport_calls.count('endpoint_add') == 2
         assert world.transport_calls.count('endpoint_remove') == 1
         calls = world.transport_calls
-        assert calls.index('script_unload') < calls.index('session_detach') < calls.index('endpoint_remove')
+        assert calls.index('stop') < calls.index('script_unload') < calls.index('session_detach') < calls.index('endpoint_remove')
+        assert len(world.core.pipes) == 1 and world.core.pipes[0].handle is None
         assert len(world.loads) == 1
 
     world.drive([world.status('waiting_for_process'), world.do('new birth', world.spawn), world.ready(),

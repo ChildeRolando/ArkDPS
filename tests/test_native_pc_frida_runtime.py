@@ -11,6 +11,7 @@ import pytest
 
 from connection import VersionStatus
 from event_observer import ObserverStatus
+from pc_frida_fakes import FridaCore
 from native_pc import frida_runtime as module
 from native_pc.frida_runtime import NativePcFridaRuntime, RuntimeFailure
 
@@ -604,28 +605,19 @@ def test_authenticated_endpoint_is_pid_bound_and_backend_errors_are_redacted(env
         assert unavailable.value.code == 'endpoint_unavailable' and token not in str(unavailable.value)
 
 
-def test_gadget_observer_reuses_native_event_protocol_and_releases_only_client_resources(environment, monkeypatch):
+def test_gadget_observer_reuses_native_event_protocol_and_releases_only_client_resources(environment, tmp_path, monkeypatch):
     runtime = arm(environment)
     pid = add_new(environment, runtime)
     lease = runtime.wait_ready(2)
     calls = []
+    core = FridaCore(tmp_path, monkeypatch)
     class Script:
         is_destroyed = False
-        exports_sync = SimpleNamespace(stop=lambda: calls.append('stop'))
         def on(self, name, callback):
             assert name == 'message'
             self.callback = callback
         def load(self):
-            self.callback({'type': 'send', 'payload': {'ready': True, 'arch': 'x64'}}, None)
-        def post(self, request):
-            calls.append(request['operation'])
-            reply = {'acknowledged': request['sequence']} if request['operation'] == 'ack' else {
-                'native_generation': 1, 'native_frame': 7, 'frame': 7, 'game_time': 2.0,
-                'native_fixed_time': str(2 << 32), 'native_process_pid': pid,
-                'native_identity': {'controller': '0x1'}, 'native_stage_id': 'test-stage',
-                'sequence': 1, 'events': [], 'partial_damage_version': 8, 'atomic_hp_settlement_version': 8}
-            self.callback({'type': 'send', 'payload': {'kind': 'arkdps-event-response',
-                           'id': request['id'], 'result': reply}}, None)
+            self.callback(core.loaded(pid), None)
         def unload(self):
             calls.append('unload')
             self.is_destroyed = True
@@ -634,7 +626,7 @@ def test_gadget_observer_reuses_native_event_protocol_and_releases_only_client_r
         def on(self, name, callback):
             assert name == 'detached'
         def create_script(self, source):
-            assert 'arkdps-event-request' in source
+            core.check_script(source)
             return Script()
         def detach(self):
             calls.append('detach')
@@ -663,18 +655,25 @@ def test_gadget_observer_reuses_native_event_protocol_and_releases_only_client_r
         runtime._verify_endpoint = lambda record: NativePcFridaRuntime._verify_endpoint(runtime, record)
     runtime.wait_ready(2)
     collector = SimpleNamespace(
-        process=SimpleNamespace(pid=pid, process_instance=(pid, lease['created']), process_alive=lambda: True),
+        process=SimpleNamespace(pid=pid, process_instance=(pid, lease['created']), process_alive=lambda: True,
+                                observer_boot_ready=lambda: True),
         diagnostics=SimpleNamespace(connection_ok=True, version_status=VersionStatus.COMPATIBLE,
                                     version_actual=module.access.BUILD_ID),
         observer_binding=lambda **kw: {'native_session': 'independent-session', 'source_build': module.access.BUILD_ID})
-    observer = runtime.observer_factory(collector, None)
+    observer = core.bind(runtime.observer_factory(collector, None), calls)
     observer.start()
     assert observer.status == ObserverStatus.READY
+    proof = observer.probe_modes['probe_source']
+    assert proof['interceptor'] == 'frida' and proof['frida_required'] is True
+    assert proof['dll_sha256'] == hashlib.sha256(core.binary.read_bytes()).hexdigest()
+    assert proof['submitted_sha256'] == hashlib.sha256(core.pipes[0].config['source'].encode()).hexdigest()
     assert observer.mark()['native_session'] == 'independent-session'
     assert observer.read_through(1)['events'] == []
     observer.commit_events(1)
     observer.stop()
-    assert calls == ['mark', 'read', 'ack', 'stop', 'unload', 'detach']
+    assert calls == ['initialize', 'select_transport_resume', 'mark', 'read', 'ack', 'stop', 'unload', 'detach']
+    assert len(core.pipes) == 1 and core.pipes[0].handle is None
+    assert observer.hook_disable_confirmed and not list(observer.runtime_dir.rglob('*.json'))
     assert runtime.config_path.exists() and runtime.describe()['expected_resident']
     assert len(environment.loaders.loads) == 1
     assert runtime.describe()['endpoint_owned'] and runtime.describe()['active_observers'] == 0
