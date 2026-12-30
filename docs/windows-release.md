@@ -16,6 +16,8 @@ Windows x64 便携包的已发布版本和各版说明见 [GitHub Releases](http
 
 标准构建使用 `python tools/package_windows.py --output runtime/packages`。本地以 `--version 1.0.0 --dev-label <正整数>` 验证相同装配时禁止应用内升级。切换前分别检查标准构建的更新层和开发包的实际载荷。缺失、矛盾的清单和旧 PC 实时应答均应在记账前失败。参见[平台边界回归](../tests/test_pc_ledger_platform.py)。
 
+验证新候选时，`verify_windows_release.py verify-candidate` 在确认完整包和增量包清单一致后，还检查 PC 账本声明、两平台所需的采集文件及探针清单。开发标记、旧 PC 写端和研究脚本均不能进入更新包。旧版安装只作为升级来源时仍按原来的清单核验。PC 版在创建监听器之前检查安装目录，缺少发行清单的残缺安装不能按源码目录启动。
+
 `--with-native-hooks` 仅用于有开发编号、显式提供已核验 DLL 的无 Frida 候选。`--with-native-study` 仅可配合该变体，普通包不加载结算研究。旧文档里的 `--atomic-*` 命令只用于追溯当时版本。额外观察不能由调试日志或环境变量带入标准包。
 
 离线微基准、DLL 自有进程测试和打包自检均不代表游戏 FPS 已通过。
