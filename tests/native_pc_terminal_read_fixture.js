@@ -24,6 +24,22 @@ function destroy(f,{afterEnter}={}){
  hook.onEnter.call(call,[f.controller]);if(afterEnter)afterEnter();hook.onLeave.call(call);
  return f.context.rpc.exports.mark();
 }
+// The C8 producer only builds terminal evidence. Even a valid terminal
+// projection in an offline VM must not authorize ACK before service.
+{
+ const f=fixture({sourcePath,globals:{arkdpsAtomicHitEvidence:true},researchHpReference:false,settlement:true,enemyHpState:true});
+ f.clock(30,4294967296n);
+ const source=f.unit('char_skill',10),hook=f.callback('OnSkillStart',f.character),call={threadId:1};
+ hook.onEnter.call(call,[source]);hook.onLeave.call(call);f.write(f.controller.add(0x228),3);
+ const m=destroy(f);assert.equal(m.sequence,1);assert(m.terminal_boundary);
+ const projection=vm.runInContext('terminalProjection(0,sequence)',f.context);
+ assert.equal(projection.retry,false);assert.equal(projection.events.length,1);
+ assert.equal(projection.terminal_only,true);assert.equal(projection.atomic_hp_settlement_version,8);
+ assert.equal(vm.runInContext('eventStore.readThrough',f.context),0);
+ assert(f.context.rpc.exports.ackEvents(1).error);
+ vm.runInContext('__arkdpsPublicationServed(1)',f.context);
+ assert.equal(f.context.rpc.exports.ackEvents(1).acknowledged,1);
+}
 let cases=0;
 {
  const f=make();assert.equal(f.context.rpc.exports.readTerminalEvents(1,4).retry,true);
@@ -188,14 +204,14 @@ console.log(JSON.stringify({owned_terminal_read_cases:cases,live_game:false}));
  try{
   projection=vm.runInContext(`
    __arkdpsReplayBegin(ownedTerminalRecord);
-   let terminalProjection;
+   let closedProjection;
    try{
     destroyCallbacks.onLeave.call(destroyReceiver);
     if(probeAdapter.capturedTerminalRecord({...ownedTerminalRecord}))throw Error('forged record qualified');
-    terminalProjection=__arkdpsOnClosedRecord(ownedTerminalRecord);
+    closedProjection=__arkdpsOnClosedRecord(ownedTerminalRecord);
    }
    finally{globalThis.terminalReplaySummary=__arkdpsReplayEnd();}
-   terminalProjection;
+   closedProjection;
   `,c);
  }finally{for(const name of names)P.prototype[name]=original[name];}
  assert(projection,'closed terminal publication unavailable');

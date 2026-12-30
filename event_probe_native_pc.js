@@ -564,25 +564,10 @@ const probeAdapter={
  terminalReadVersion:1,captureTerminalBinding:captureNativeTerminalBinding,
  validateTerminalBinding:validateNativeTerminalBinding,
  supportsAutoChessAllDefense:true,
- setAutoChessMode,
  eventCollectionOwner:autoEventOwner,
  stampClock(when){stampAutoChessClock(when);},
  baselineEnvelope(fields,records,acknowledged,through){return discardedAutoChessSkills(fields,records,acknowledged,through);},
- prepareEventEnvelope(){return prepareAutoChessRetryBody(typeof __nativeActive==='function');},
  pendingMarkCallbacks(){return typeof __nativeActive==='function'?__nativeActive():0;},
- markEntryCallbacks(){return typeof __arkdpsMarkEntryActive==='function'?__arkdpsMarkEntryActive():this.pendingMarkCallbacks();},
- readEnvelope(prepared){
-  const binding=nativeBinding(prepared);
-  return {fields:{scoped_trace_count:scopedTraceCount,scoped_trace_dropped:scopedTraceDropped,
-   ...binding,...nativeInitialEnvelope(binding),retry:binding===null,
-   ...(!binding&&nativeAutoBindingDiagnostic?{autochess_binding_diagnostic:nativeAutoBindingDiagnostic}:{})},ready:binding!==null};
- },
- markEnvelope(current,prepared){
-  const binding=nativeBinding(prepared);
-  return {fields:{...binding,...nativeInitialEnvelope(binding),
-   ...(!binding&&nativeAutoBindingDiagnostic?{autochess_binding_diagnostic:nativeAutoBindingDiagnostic}:{})},ready:!(binding===null||current&&binding.native_frame!==current.frame
-   ||current&&Number(BigInt(binding.native_fixed_time))/4294967296!==current.game_time)};
- },
  enterTerminalStateHook(invocation,args){
   beginEnemyHook('BattleController.set_state');invocation.nativeStateHook=true;
   // This entry witness precedes the owned playing transition and its scope

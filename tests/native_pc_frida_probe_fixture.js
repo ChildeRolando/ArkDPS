@@ -44,6 +44,91 @@ function loadProbeSource(sourcePath,researchHp=false,ledgerOnly=true,released=fa
   return common + '\n' + legacy;
 }
 
+const pcDirectReadOracle=`
+// Direct observation of the synthetic memory is an independent test oracle.
+// Never expose this reader in a collector package or a native worker.
+Object.assign(probeAdapter,{
+ setAutoChessMode,
+ prepareEventEnvelope(){return prepareAutoChessRetryBody(typeof __nativeActive==='function');},
+ markEntryCallbacks(){return typeof __arkdpsMarkEntryActive==='function'?__arkdpsMarkEntryActive():this.pendingMarkCallbacks();},
+ readEnvelope(prepared){
+  const binding=nativeBinding(prepared);
+  return {fields:{scoped_trace_count:scopedTraceCount,scoped_trace_dropped:scopedTraceDropped,
+   ...binding,...nativeInitialEnvelope(binding),retry:binding===null,
+   ...(!binding&&nativeAutoBindingDiagnostic?{autochess_binding_diagnostic:nativeAutoBindingDiagnostic}:{})},ready:binding!==null};
+ },
+ markEnvelope(current,prepared){
+  const binding=nativeBinding(prepared);
+  return {fields:{...binding,...nativeInitialEnvelope(binding),
+   ...(!binding&&nativeAutoBindingDiagnostic?{autochess_binding_diagnostic:nativeAutoBindingDiagnostic}:{})},ready:!(binding===null||current&&binding.native_frame!==current.frame
+   ||current&&Number(BigInt(binding.native_fixed_time))/4294967296!==current.game_time)};
+ },
+});
+function readEvents(after,through){
+ const valid=Number.isSafeInteger(after)&&Number.isSafeInteger(through)&&
+  eventStore.retainedFloor<=after&&after<=through&&through<=sequence;
+ const error=fatal||(valid?null:'event read range is unavailable');
+ const prepared=error||stopped?null:probeAdapter.prepareEventEnvelope?.();
+ const envelope=probeAdapter.readEnvelope(prepared);
+ const result={events:[],hp_context:[],hp_context_dropped:hpContextDropped,error,stopped,
+  ...(probeAdapter.terminalReadVersion===1?{terminal_read_version:1}:{}),
+  ...eventQuality(),terminal_boundary_diagnostics:{...terminalDiagnostics},...envelope.fields};
+ if(traceNestedParent){
+  result.nested_parent_trace_count=nestedParentTraceCount;
+  result.nested_parent_trace_dropped=nestedParentTraceDropped;
+ }
+ if(!envelope.ready)return result;
+ if(error||stopped)return result;
+ result.events=queue.slice(after-eventStore.retainedFloor,through-eventStore.retainedFloor);
+ if(after===through&&typeof probeAdapter.baselineEnvelope==='function'){
+  try{
+   Object.assign(result,probeAdapter.baselineEnvelope(envelope.fields,queue,eventStore.retainedFloor,through),
+                 autoChessRoundStartEnvelope(envelope.fields,queue,eventStore.retainedFloor,through));
+  }catch(e){
+   result.baseline_discarded_skill_events=[];
+   result.baseline_discarded_skill_events_complete=false;
+   result.baseline_discarded_skill_events_error=String(e);
+  }
+ }
+ result.hp_context=hpContext.filter(item=>after<item.eventSequence&&item.eventSequence<=through)
+  .map(item=>item.context);
+ eventStore.served(through);
+ return result;
+}
+function markEvents(){
+ const pending=probeAdapter.markEntryCallbacks?.()??probeAdapter.pendingMarkCallbacks?.()??0;
+ if(pending>0&&!fatal&&!stopped)
+  return {sequence,epoch,active:pending,active_hooks:[...activeHooks.keys()],retry:true,error:null,stopped:false,
+   mark_retry_reason:'callback_pending_at_start'};
+
+ const terminal_boundary=currentTerminalBoundary();
+ const prepared=probeAdapter.prepareEventEnvelope?.();
+ let current;
+ // Only the clock is consumed here. The adapter constructs and validates the
+ // scope attached to the mark inside its independently guarded envelope.
+ try{current=time(true,false);}
+ catch(e){if(!terminal_boundary)throw e;current=null;}
+ const envelope=probeAdapter.markEnvelope(current,prepared);
+ const quality={...eventQuality(current?.frame),terminal_boundary:currentTerminalBoundary(terminal_boundary),
+  terminal_boundary_diagnostics:{...terminalDiagnostics},
+  ...(probeAdapter.terminalReadVersion===1?{terminal_read_version:1}:{}),
+  ...envelope.fields};
+ const fence={sequence,epoch,active,active_hooks:[...activeHooks.keys()]};
+ if(!envelope.ready)return {...fence,retry:true,error:fatal,stopped,...quality};
+ if(current===null)return {...fence,retry:true,error:fatal,stopped,...quality};
+ const mark={frame:current.frame,game_time:current.game_time,...fence,error:fatal,stopped,...quality};
+ return mark;
+}
+Object.assign(rpc.exports,{
+ mark:markEvents,readEvents,
+ readTerminalEvents(after,through){
+  const value=terminalProjection(after,through);
+  if(value.retry===false)eventStore.served(through);
+  return value;
+ }
+});
+`;
+
 function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSourceCallbacks = false, released = false,
   researchHpReference = true, settlement = false, outputObserver = true, enemyHpState = false, traceHpContext = false, traceNestedParent = false, skillCastState = false, characterLifecycle = false, failLifecycleBornHook = false,
   loggerOffset = platform === 'native_pc' ? 0xe0 : 0xd8, stateMethod = true, roundResetMethod = false, nullClassIndex = null,
@@ -376,6 +461,8 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSo
       return {detach: () => {hookTrace.push({operation: 'detach', address: address.toString()}); hooks.delete(address.toString());}};
     }}, ptr: strictPtr, recv: (kind,callback) => requests.set(kind,callback), send: value => messages.push(value), rpc: {},
   };
+  // An owned VM registry is the only test substitute for the C++ worker.
+  if(platform==='native_pc')context.__arkdpsRegisterCaptureHook=context.Interceptor.attach;
   Object.assign(context,globals);
   vm.createContext(context);
   const source = loadProbeSource(sourcePath,researchHpReference&&context.arkdpsCollectEnemyHpChanges===true,
@@ -395,6 +482,12 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSo
     vm.runInContext(source.slice(split), context);
   } else {
     vm.runInContext(source, context);
+  }
+  if(source.includes('__arkdpsRegisterCaptureHook')){
+    assert.equal(requests.size,0,'PC worker registered a direct request handler');
+    for(const operation of ['mark','readEvents','readTerminalEvents'])
+      assert.equal(context.rpc.exports[operation],undefined,'PC worker exposed '+operation);
+    vm.runInContext(pcDirectReadOracle,context);
   }
   function callback(name, owner) {
     const code = callbacks.get(name + '@' + owner);

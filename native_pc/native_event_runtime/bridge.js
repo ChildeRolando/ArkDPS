@@ -1,6 +1,5 @@
 // Narrow compatibility surface for the unmodified PC event probe. Not a Frida runtime.
 'use strict';
-globalThis.__arkdpsNativeCaptureControl=true;
 function __integer(value) {
  if(value instanceof NativePointer)return value.value;
  if(value instanceof NativeInteger)return value.value;
@@ -1205,9 +1204,17 @@ function NativeFunction(address,result,parameters){
    case 'int':return Number(BigInt.asIntN(32,raw));case 'uint':return Number(BigInt.asUintN(32,raw));case 'size_t':return Number(raw);}
  };
 }
-const Interceptor={attach(address,callbacks){const id=__attach(ptr(address).value,callbacks);return {detach(){__detach(id);}};}};
+// Startup registration only. The C++ worker compiles the capture contract
+// and retains the callbacks for replay, never for execution on a producer.
+function __arkdpsRegisterCaptureHook(address,callbacks){
+ if(globalThis.arkdpsNativeAsyncCapture!==true||typeof __attach!=='function'||
+    typeof __arkdpsPublicationRequest!=='function')throw Error('native capture worker unavailable');
+ const id=__attach(ptr(address).value,callbacks);
+ return {detach(){__detach(id);}};
+}
+// Synthetic programs run by the engine smoke tests use this spelling too.
+const Interceptor=Object.freeze({attach:__arkdpsRegisterCaptureHook});
 const rpc={exports:{}};
-function recv(){/* The native worker owns authenticated pipe dispatch. */}
 function send(value){__send(JSON.stringify(value));}
 function __arkdpsPointer(value){return ptr(value);}
 function __arkdpsRequest(json){

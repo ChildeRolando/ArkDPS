@@ -140,9 +140,12 @@ def test_amount_skill_and_settlement_logic_has_one_shared_owner():
         'node', '-e', "process.stdout.write(require('./tests/legacy_probe_inputs').archivedProbe('event_probe_legacy.js'))"
     ], cwd=ROOT, encoding='utf-8')
     assert legacy.count('function settleDamage(') == 1 and 'function settleDamage(' not in common
+    oracle = (ROOT / "tests/native_pc_frida_probe_fixture.js").read_text(encoding="utf-8")
     for name in ("record", "registerLedgerHit", "skillIdentity", "recordHpContext",
                  "markEvents", "readEvents", "ackEvents", "installEnemyStateHooks"):
-        assert common.count("function " + name + "(") == 1
+        signature = "function " + name + "("
+        assert (common + oracle).count(signature) == 1
+        assert (signature in oracle) == (name in ("markEvents", "readEvents"))
         assert "function " + name + "(" not in legacy
         for adapter in ("event_probe_android2791.js", "event_probe_native_pc.js"):
             assert "function " + name + "(" not in (ROOT / adapter).read_text(encoding="utf-8")

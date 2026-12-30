@@ -1,17 +1,16 @@
 // Shared ArkDPS event runtime for the native PC ledger.
 // The adapter owns the build layout. The host supplies a single ordered stream.
+// Only the native worker can register the PC capture plan. A Frida session
+// supplies its own native entry/leave adapter and never runs this reducer.
+if(probeAdapter.moduleName!=='GameAssembly.dll'||Process.platform!=='windows'||Process.arch!=='x64'||
+   typeof __arkdpsRegisterCaptureHook!=='function')
+ throw Error('PC ledger requires the Windows x64 native capture worker');
+
 const il=Process.getModuleByName(probeAdapter.moduleName);
 const characterDataOffset=probeAdapter.characterDataOffset??0x538;
 const enemyTileOffset=probeAdapter.enemyTileOffset??0x360;
 const traceHpContext=globalThis.arkdpsTraceHpContext===true;
 const traceNestedParent=globalThis.arkdpsTraceNestedParent===true;
-// Both PC transports use the same settlement contract. Direct callbacks do
-// not have a native publication journal and must never advertise one.
-if(probeAdapter.moduleName!=='GameAssembly.dll'||Process.platform!=='windows'||Process.arch!=='x64'||
-   (globalThis.arkdpsNativeAsyncCapture!==true&&
-    (typeof recv!=='function'||typeof globalThis.Interceptor?.attach!=='function')))
- throw Error('PC ledger requires a supported Windows x64 event transport');
-
 // Product HP telemetry is snapshot-based; these are fixed capability facts.
 const coalesceEnemyHp=false;
 const collectEnemyHpChanges=false;
@@ -544,8 +543,8 @@ try{
   ...(atomicSourceReferenceClasses?{source_reference:atomicSourceReferenceClasses}:{}),
   atomic_nominal_result:true});
 } finally {api('il2cpp_thread_detach','void',['pointer'])(thread);}
-// A callback increments epoch on entry and remains active until its native
-// invocation returns. RPC marks are serialized with these JS callbacks.
+// The single worker replays each invocation between its ordered entry and
+// leave records. An open invocation cannot authorize publication.
 let sequence=0, hpSequence=0, epoch=0, active=0, fatal=null, stopped=false;
 let queueRecoveryPending=false;
 const activeHooks=new Map();
@@ -595,15 +594,10 @@ let hpContextDropped=0;
 let autoChessRoundStart=null,autoChessUnclaimedZero=null;
 const AUTOCHESS_ROUND_START_EVENT_LIMIT=2048;
 const stacks=new Map(), hooks=[];
-// Temporary capture control owns listeners, never the event queue or ACK cursor.
-const captureHooks=[];
+// The native engine owns physical admission, drain and listener lifetime.
 let capturePaused=false,captureBlocked=false,captureInterrupted=false;
 let captureRevision=0,captureGeneration=0,captureCallbacks=0;
-function attachCaptureListener(entry){
- entry.listener=Interceptor.attach(entry.address,entry.callbacks);
-}
 function attachEventHook(address,callbacks){
- const entry={address,callbacks:null,listener:null,detached:false};
  function enter(receiver,callback,first,second){
   receiver.arkdpsCaptureAdmitted=!captureBlocked&&!stopped;
   if(!receiver.arkdpsCaptureAdmitted)return;
@@ -618,18 +612,15 @@ function attachEventHook(address,callbacks){
  }
  // Keep the prepared contract, labels and private direct-HP entry points.
  // Both transports participate in the same pause admission/lifetime gate.
- entry.callbacks={...callbacks,
+ const replay={...callbacks,
   onEnter(args){return enter(this,callbacks.onEnter,args);},
   onLeave(result){return leave(this,callbacks.onLeave,result);}
  };
  if(typeof callbacks.arkdpsDirectHpEntry==='function'){
-  entry.callbacks.arkdpsDirectHpEntry=function(enemy,io){return enter(this,callbacks.arkdpsDirectHpEntry,enemy,io);};
-  entry.callbacks.arkdpsDirectHpLeave=function(io){return leave(this,callbacks.arkdpsDirectHpLeave,io);};
+  replay.arkdpsDirectHpEntry=function(enemy,io){return enter(this,callbacks.arkdpsDirectHpEntry,enemy,io);};
+  replay.arkdpsDirectHpLeave=function(io){return leave(this,callbacks.arkdpsDirectHpLeave,io);};
  }
- if(!captureBlocked||globalThis.__arkdpsNativeCaptureControl===true)
-  attachCaptureListener(entry);
- captureHooks.push(entry);
- return {detach(){entry.detached=true;if(entry.listener){entry.listener.detach();entry.listener=null;}}};
+ return __arkdpsRegisterCaptureHook(address,replay);
 }
 function str(p){if(p.isNull())return null;const n=p.add(0x10).readS32();if(n<0||n>200)throw new Error('bad string');return p.add(0x14).readUtf16String(n);}
 function fp(p){return p.readS64().toNumber()/4294967296;}
@@ -3495,44 +3486,13 @@ function recordHpContext(context,flush=true,preferredSequence=null){
   return false;
  }
 }
-function readEvents(after,through){
- const valid=Number.isSafeInteger(after)&&Number.isSafeInteger(through)&&
-  eventStore.retainedFloor<=after&&after<=through&&through<=sequence;
- const error=fatal||(valid?null:'event read range is unavailable');
- const prepared=error||stopped?null:probeAdapter.prepareEventEnvelope?.();
- const envelope=probeAdapter.readEnvelope(prepared);
- const result={events:[],hp_context:[],hp_context_dropped:hpContextDropped,error,stopped,
-  ...(probeAdapter.terminalReadVersion===1?{terminal_read_version:1}:{}),
-  ...eventQuality(),terminal_boundary_diagnostics:{...terminalDiagnostics},...envelope.fields};
- if(traceNestedParent){
-  result.nested_parent_trace_count=nestedParentTraceCount;
-  result.nested_parent_trace_dropped=nestedParentTraceDropped;
- }
- if(!envelope.ready)return result;
- if(error||stopped)return result;
- result.events=queue.slice(after-eventStore.retainedFloor,through-eventStore.retainedFloor);
- if(after===through&&typeof probeAdapter.baselineEnvelope==='function'){
-  try{
-   Object.assign(result,probeAdapter.baselineEnvelope(envelope.fields,queue,eventStore.retainedFloor,through),
-                 autoChessRoundStartEnvelope(envelope.fields,queue,eventStore.retainedFloor,through));
-  }catch(e){
-   result.baseline_discarded_skill_events=[];
-   result.baseline_discarded_skill_events_complete=false;
-   result.baseline_discarded_skill_events_error=String(e);
-  }
- }
- result.hp_context=hpContext.filter(item=>after<item.eventSequence&&item.eventSequence<=through)
-  .map(item=>item.context);
- eventStore.served(through);
- return result;
-}
 function ackEvents(through){
  if(fatal)return {acknowledged:eventStore.acknowledged,error:fatal};
  return eventStore.ack(through);
 }
-function readTerminalEvents(after,through,advanceReadWatermark=true){
- // The ordinary read requires a live native binding. Only this explicit API
- // may drain the retained queue after a real OnDestroy has removed it.
+// Form a terminal publication without serving a range or advancing the ACK
+// watermark. Only the native journal can admit a read of this prefix.
+function terminalProjection(after,through){
  const fence={sequence,epoch,active,active_hooks:[...activeHooks.keys()]};
  const result={events:[],hp_context:[],hp_context_dropped:hpContextDropped,
   error:fatal,stopped,...eventQuality(),...fence,after,through,terminal_only:true,
@@ -3564,7 +3524,6 @@ function readTerminalEvents(after,through,advanceReadWatermark=true){
   .map(item=>item.context),retry:false,frame:boundary.frame,game_time:boundary.game_time,
   terminal_boundary:boundary});
  for(const key of Object.keys(boundary))if(key.startsWith('native_'))result[key]=boundary[key];
- if(advanceReadWatermark)eventStore.served(through);
  return result;
 }
 function refreshEnemyEntryFrame(frame) {
@@ -5559,56 +5518,15 @@ function setCapturePaused(paused,revision){
  if(revision<captureRevision||(revision===captureRevision&&paused!==capturePaused))
   return rejected('stale capture control revision');
  if(revision===captureRevision)return captureControlStatus();
- // Frida callbacks are serialized with this control. Gate new invocations,
- // allow admitted onLeave work to finish, then physically detach listeners.
+ // A control can reset scope state only after every admitted replay closes.
  if(paused&&!capturePaused)captureInterrupted=true;
  captureBlocked=true;
  if(captureCallbacks||active||activeHooks.size)
   return {...captureControlStatus(),revision,retry:true};
- if(paused){
-  if(globalThis.__arkdpsNativeCaptureControl!==true)
-   for(const entry of captureHooks)if(!entry.detached&&entry.listener){entry.listener.detach();entry.listener=null;}
-
- }else{
-  if(capturePaused||captureInterrupted)resetCaptureContexts();
-  if(globalThis.__arkdpsNativeCaptureControl!==true)
-   for(const entry of captureHooks)if(!entry.detached&&!entry.listener)
-    attachCaptureListener(entry);
- }
- if(globalThis.__arkdpsNativeCaptureControl!==true&&typeof Interceptor.flush==='function')Interceptor.flush();
+ if(!paused&&(capturePaused||captureInterrupted))resetCaptureContexts();
  if(capturePaused!==paused||!paused&&captureInterrupted)captureGeneration++;
  capturePaused=paused;captureRevision=revision;captureBlocked=paused;captureInterrupted=false;
  return captureControlStatus();
-}
-function markEvents(withPresence=false){
- const pending=probeAdapter.markEntryCallbacks?.()??probeAdapter.pendingMarkCallbacks?.()??0;
- if(pending>0&&!fatal&&!stopped)
-  return {sequence,epoch,active:pending,active_hooks:[...activeHooks.keys()],retry:true,error:null,stopped:false,
-   mark_retry_reason:'callback_pending_at_start'};
-
- const terminal_boundary=currentTerminalBoundary();
- const prepared=probeAdapter.prepareEventEnvelope?.();
- let current;
- // Only the clock is consumed here. The adapter constructs and validates the
- // scope attached to the mark inside its independently guarded envelope.
- try{current=time(true,false);}
- catch(e){if(!terminal_boundary)throw e;current=null;}
- const envelope=probeAdapter.markEnvelope(current,prepared);
- const quality={...eventQuality(current?.frame),terminal_boundary:currentTerminalBoundary(terminal_boundary),
-  terminal_boundary_diagnostics:{...terminalDiagnostics},
-  ...(probeAdapter.terminalReadVersion===1?{terminal_read_version:1}:{}),
-  ...envelope.fields};
- const fence={sequence,epoch,active,active_hooks:[...activeHooks.keys()]};
- if(!envelope.ready)return {...fence,retry:true,error:fatal,stopped,...quality};
- if(current===null)return {...fence,retry:true,error:fatal,stopped,...quality};
- const mark={frame:current.frame,game_time:current.game_time,...fence,error:fatal,stopped,...quality};
- // The optional Android endpoint has its own bracket. Its failure cannot
- // change the original mark, which remains authoritative for event admission.
- if(withPresence===true&&probeAdapter.autoChessReflected&&!fatal&&!stopped){
-  const point=captureAutoChessPresence(mark);
-  if(point)mark.native_autochess_presence=point;
- }
- return mark;
 }
 // Called by the single worker only while this exact closed native record is
 // the sealed replay owner. New producer activity cannot invalidate an already
@@ -5670,7 +5588,7 @@ function __arkdpsSnapshotPublication(fence,terminalProof=null){
  const read_fields={...eventQuality(),...fence,...baseline,hp_context_dropped:hpContextDropped};
  let terminal_read=terminalProof;
  if(terminal_read===null&&currentTerminalBoundary()){
-  const terminal=readTerminalEvents(eventStore.retainedFloor,sequence,false);
+  const terminal=terminalProjection(eventStore.retainedFloor,sequence);
   if(terminal.retry===false)terminal_read=terminal;
  }
  return Object.freeze({mark,acknowledged:eventStore.acknowledged,events_after:published,events_through:sequence,
@@ -5691,7 +5609,7 @@ function capturedClosedRecordProjection(record){
   // Terminal acquisition serves its retained token through the native
   // scheduler; a sampling point must not re-issue it without a body contract.
   if(sampling||probeAdapter.capturedTerminalRecord?.(record)!==true)return null;
-  const rawTerminal=readTerminalEvents(eventStore.retainedFloor,sequence,false);
+  const rawTerminal=terminalProjection(eventStore.retainedFloor,sequence);
   if(rawTerminal.retry!==false)return null;
   const terminal={...rawTerminal,native_capture_scope_mode_epoch:record.facts.scope_mode_epoch};
   const {events:_events,hp_context:_context,after:_after,through:_through,terminal_only:_terminal,...fence}=terminal;
@@ -5708,32 +5626,9 @@ function capturedClosedRecordProjection(record){
  }catch(error){return null;}
 }
 
-function receiveEventRequest(){
- // Frida recv is one-shot. Rearm before dispatch; a late reply can be safely
- // ignored by the host because reads are replayable and ACKs idempotent.
- recv('arkdps-event-request',request=>{
-  receiveEventRequest();
-  let result;
-  try{
-   switch(request.operation){
-    case 'mark':
-     if(Object.prototype.hasOwnProperty.call(request,'autochess_enabled')&&typeof probeAdapter.setAutoChessMode==='function')
-      probeAdapter.setAutoChessMode(request.autochess_enabled);
-     result=markEvents(request.with_presence===true);break;
-    case 'read':result=readEvents(request.after,request.through);break;
-    case 'terminal_read':result=readTerminalEvents(request.after,request.through);break;
-    case 'ack':result=ackEvents(request.sequence);break;
-    case 'capture_control':result=setCapturePaused(request.paused,request.revision);break;
-    default:result={error:'unknown event transport operation'};
-   }
-  }catch(e){result={error:String(e)};}
-  send({kind:'arkdps-event-response',id:request.id,result});
- });
-}
+// Worker-private control and commit operations. Mark, range and terminal
+// requests must go through the immutable publication journal.
 rpc.exports={
- mark:markEvents,
- readEvents,
- readTerminalEvents,
  ackEvents,
  setCapturePaused,
  captureControlStatus,
@@ -5751,7 +5646,6 @@ rpc.exports={
 };
 if(typeof __arkdpsPublicationJournal==='object')__arkdpsPublicationJournal.bindStore(eventStore.view());
 probeHooksReady=true;
-receiveEventRequest();
 send({ready:true,arch:Process.arch,...(globalThis.arkdpsNativeAsyncCapture===true&&globalThis.__arkdpsSamplingCapturePlan?.complete===true&&typeof __arkdpsVerifiedSamplingCheckpoint==='function'?{native_sampling_version:1}:{}),capture_pause_version:1,skill_ready:!skillUnknown&&cfg.skillReady,
  ...(probeAdapter.terminalReadVersion===1?{terminal_read_version:1}:{}),
  autochess_round_start_ready:!!autoChessRoundResetMethod&&!cfg.autoChessRoundResetError,

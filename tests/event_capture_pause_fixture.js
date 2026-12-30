@@ -1,15 +1,20 @@
 // Actual production control and hooks in owned synthetic memory, never a game.
 const assert=require('node:assert/strict'),path=require('node:path');
 const {fixture}=require('./native_pc_frida_probe_fixture.js');
-for(const platform of ['native_pc','mumu']){
- const f=fixture({platform,sourcePath:path.join(__dirname,'..',platform==='native_pc'
+// Keep the historical direct control as an offline baseline. In the current
+// PC worker only the native engine owns physical listeners.
+for(const [platform,worker] of [['native_pc',true],['native_pc',false],['mumu',false]]){
+ const f=fixture({platform,...(worker?{globals:{arkdpsAtomicHitEvidence:true},researchHpReference:false}:{}),sourcePath:path.join(__dirname,'..',platform==='native_pc'
   ?'event_probe_native_pc.js':'event_probe_android2791.js')});
  const api=f.context.rpc.exports;
  assert.equal(f.messages.at(-1).capture_pause_version,1);
  // A failed optional installation has permanently detached its partial hook.
  f.installSyntheticMitigation({fail:true});
- const live=()=>f.vm.runInContext('captureHooks.filter(x=>x.listener&&!x.detached).length',f.context);
- const initialHooks=live(),source=f.unit('char_147_shining',12);
+ const registrations=f.hookTrace.length;
+ const live=()=>worker
+  ?(api.captureControlStatus().paused?0:f.hookTrace.reduce((n,e)=>n+(e.operation==='attach'?1:-1),0))
+  :f.vm.runInContext('captureHooks.filter(x=>x.listener&&!x.detached).length',f.context);
+ const initialHooks=live(),source=f.unit('char_147_shining',12);assert(initialHooks>0);
  f.clock(30,4294967296n);
  const callback=f.callback('OnSkillStart',f.character),call={threadId:1};
  callback.onEnter.call(call,[source]);
@@ -50,5 +55,6 @@ for(const platform of ['native_pc','mumu']){
  assert.equal(reverse.capture_generation,beforeReverse.capture_generation+1);
  assert.equal(reverse.sequence,beforeReverse.sequence);assert.equal(live(),initialHooks);
  assert.equal(api.setCapturePaused(false,4).capture_generation,reverse.capture_generation);
+ if(worker)assert.equal(f.hookTrace.length,registrations,'worker replay reinstalled physical listeners');
 }
 process.stdout.write('PASS_OWNED_CAPTURE_PAUSE');
