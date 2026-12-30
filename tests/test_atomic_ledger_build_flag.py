@@ -126,7 +126,9 @@ def test_pc_ledger_present_by_default_in_updateable_release(tmp_path, monkeypatc
 
 @pytest.mark.parametrize('defect', ['undeclared', 'v7', 'float', 'mixed', 'development',
                                     'atomic_resources.py', 'mumu/event_probe_runtime.js',
-                                    'event_probe_legacy.js', 'event_probe_study.js'])
+                                    'event_probe_legacy.js', 'event_probe_study.js',
+                                    'native_pc/frida_capture.py', 'native_pc/native_hook_runtime.py',
+                                    'missing-core', 'wrong-core', 'no-core-profile'])
 def test_release_rejects_consistent_archives_with_wrong_ledger(tmp_path, monkeypatch, defect):
     """Both archives, checksums and notes agree. The writer contract must still hold."""
     import verify_windows_release as gate
@@ -148,6 +150,13 @@ def test_release_rejects_consistent_archives_with_wrong_ledger(tmp_path, monkeyp
         manifest['atomic_hit_evidence'] = True
     elif defect == 'development':
         manifest['dev_build_label'] = '49'
+    elif defect == 'missing-core':
+        name = manifest['native_pc_native_hooks']['path']
+        del manifest['files'][name]
+    elif defect == 'wrong-core':
+        manifest['native_pc_native_hooks']['sha256'] = '0' * 64
+    elif defect == 'no-core-profile':
+        del manifest['native_pc_native_hooks']
     elif name in manifest['files']:
         del manifest['files'][name]
     else:

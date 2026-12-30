@@ -61,10 +61,20 @@ def verify_ledger_payload(manifest):
     """Check the current writer inventory only for new candidates, never old update donors."""
     require_standard_pc_ledger(manifest)
     expected = {'collector/' + name for name in package.BACKEND}
+    expected.update('collector/native_pc/' + name for name in (
+        'frida_capture.py', 'frida_runtime.py', 'native_hook_source.py', 'native_hook_runtime.py'))
     files = manifest['files']
     missing = expected.difference(files)
     if missing:
         raise ValueError('PC C8 release missing collector files: ' + ', '.join(sorted(missing)))
+    # Both listeners need the same runtime. Reconstruct the release declaration
+    # from the already verified files instead of trusting two matching ZIPs.
+    try:
+        component = package.native_hook_component(files, released=True)
+    except KeyError as exc:
+        raise ValueError(f'PC C8 release missing native component {exc}') from exc
+    if manifest.get('native_pc_native_hooks') != component:
+        raise ValueError('PC C8 release does not identify the packaged native component')
     for path in files:
         key = path.casefold()
         if (key.startswith(('collector/event_probe', 'collector/mumu/event_probe'))
