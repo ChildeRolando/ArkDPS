@@ -58,14 +58,17 @@ def standard_package(tmp_path, monkeypatch, label=None, **retired):
     release = json.loads((bundle / 'metadata/release.json').read_bytes())
     assert seen == [release]
     assert release['pc_settlement_version'] == 8
+    assert release['mumu_native_events'] == package.android_capture.component(release['files'])
+    assert release['mumu_native_events']['settlement_version'] == 8
     assert not any(k.startswith('atomic_') for k in release)
     assert release.get('dev_build_label') == label
     assert ('update_protocol' in release) is (not label)
     assert (package.release_notes.NOTES_PATH in release['files']) is (not label)
     for item in ('atomic_hp.py', 'atomic_components.py', 'atomic_resources.py',
-                 'event_probe_runtime.js', 'mumu/event_probe_runtime.js'):
+                 'event_probe_runtime.js', 'native_publication.py', 'mumu/arm64.js', *package.android_capture.PAYLOAD):
         assert 'collector/' + item in release['files']
-    for item in ('event_probe_legacy.js', 'native_pc/legacy_profiles.py',
+    for item in ('mumu/event_probe_runtime.js', 'mumu/event_probe_store.js', 'event_probe_android2791.js',
+                 'event_probe_legacy.js', 'native_pc/legacy_profiles.py',
                  'native_pc/atomic_support_catalog.json', 'event_probe_study.js'):
         assert 'collector/' + item not in release['files']
     readme = (bundle / 'README.txt').read_text(encoding='utf-8-sig')
@@ -95,8 +98,10 @@ def embedded_smoke(tmp_path, monkeypatch, **retired):
     assert receipt['verified_backends'] == ['frida', 'native']
     assert 'assert pc_ledger_installed(root)' in calls[0][-1]
     assert "pc.audit()['settlement_writer'] == 'ledger'" in calls[0][-1]
-    assert "android.runtime_file != pc.runtime_file" in calls[0][-1]
-    assert receipt['pc_settlement_version'] == 8 and receipt['mumu_assembly_version'] == 3
+    assert "android.assembled_sha256 == pc.assembled_sha256" in calls[0][-1]
+    assert "android_material(root).writer == android.audit()" in calls[0][-1]
+    assert receipt['pc_settlement_version'] == receipt['mumu_settlement_version'] == 8
+    assert receipt['mumu_assembly_version'] == 6
     assert not any(k.startswith('atomic_') for k in receipt)
     assert receipt['game_connected'] is receipt['desktop_started'] is False
 
@@ -128,7 +133,8 @@ def test_pc_ledger_present_by_default_in_updateable_release(tmp_path, monkeypatc
                                     'atomic_resources.py', 'mumu/event_probe_runtime.js',
                                     'event_probe_legacy.js', 'event_probe_study.js',
                                     'native_pc/frida_capture.py', 'native_pc/native_hook_runtime.py',
-                                    'missing-core', 'wrong-core', 'no-core-profile'])
+                                    'missing-core', 'wrong-core', 'no-core-profile', 'mumu-v7', 'mumu-forged',
+                                    'mumu/arm64.js', 'mumu/libarkdps_events.so', 'mumu/libarkdps_events.build.json'])
 def test_release_rejects_consistent_archives_with_wrong_ledger(tmp_path, monkeypatch, defect):
     """Both archives, checksums and notes agree. The writer contract must still hold."""
     import verify_windows_release as gate
@@ -150,6 +156,10 @@ def test_release_rejects_consistent_archives_with_wrong_ledger(tmp_path, monkeyp
         manifest['atomic_hit_evidence'] = True
     elif defect == 'development':
         manifest['dev_build_label'] = '49'
+    elif defect == 'mumu-v7':
+        manifest['mumu_native_events']['settlement_version'] = 7
+    elif defect == 'mumu-forged':
+        manifest['mumu_native_events']['sha256'] = '0' * 64
     elif defect == 'missing-core':
         name = manifest['native_pc_native_hooks']['path']
         del manifest['files'][name]

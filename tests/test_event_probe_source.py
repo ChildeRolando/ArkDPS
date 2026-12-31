@@ -7,6 +7,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+import mumu_arm64_fakes as arm
 
 from connection import VersionStatus
 from event_observer import FridaEventObserver, NativePcFridaObserver, ObserverStatus
@@ -17,10 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize("platform,adapter", [
-    ("mumu", "event_probe_android2791.js"), ("native_pc", "event_probe_native_pc.js")])
+    ("mumu_v7_archive", "event_probe_android2791.js"), ("mumu", "event_probe_native_pc.js"),
+    ("native_pc", "event_probe_native_pc.js")])
 def test_source_composition_and_component_hashes_bind_the_same_bytes(platform, adapter, tmp_path):
-    context = "event_probe_autochess.js"
-    where = "mumu/" if platform == "mumu" else ""
+    where = "mumu/" if platform == "mumu_v7_archive" else ""
+    context = where + "event_probe_autochess.js"
     store = where + "event_probe_store.js"
     runtime = where + "event_probe_runtime.js"
     for name in (store, context, adapter, runtime):
@@ -33,6 +35,8 @@ def test_source_composition_and_component_hashes_bind_the_same_bytes(platform, a
     manifest = assembled.audit()
     if platform == "native_pc":
         assert manifest["assembly_version"] == 5 and manifest["settlement_writer"] == "ledger"
+    elif platform == "mumu":
+        assert manifest["assembly_version"] == 6 and manifest["settlement_writer"] == "ledger"
     else:
         assert manifest["assembly_version"] == 3 and "settlement_writer" not in manifest
     assert not any(key.startswith("legacy_") for key in manifest)
@@ -52,7 +56,7 @@ def test_source_composition_and_component_hashes_bind_the_same_bytes(platform, a
     assert manifest["assembled_sha256"] == hashlib.sha256(expected.encode()).hexdigest()
 
 
-@pytest.mark.parametrize("platform", ["mumu", "native_pc"])
+@pytest.mark.parametrize("platform", ["mumu_v7_archive", "mumu", "native_pc"])
 def test_fixture_loads_exact_host_assembled_source(platform, tmp_path):
     assembled = assemble_probe_source(platform)
     # The Node harness expects flat, explicit inputs, even when a separate
@@ -62,7 +66,7 @@ def test_fixture_loads_exact_host_assembled_source(platform, tmp_path):
     code = """const {loadProbeSource}=require('./tests/native_pc_frida_probe_fixture.js');
       const crypto=require('node:crypto');
       process.stdout.write(crypto.createHash('sha256').update(loadProbeSource(process.argv[1],false,
-        process.argv[2] === 'native_pc')).digest('hex'));"""
+        process.argv[2] !== 'mumu_v7_archive')).digest('hex'));"""
     result = subprocess.run(["node", "-e", code, str(tmp_path / assembled.adapter_file), platform],
                             cwd=ROOT, text=True, capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr
@@ -204,10 +208,10 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, t
                 raise RuntimeError("owned synthetic load failure")
             self.notify({"type": "send", "payload": {
                 "ready": True, "frida_capture": 1, "pid": 123, "arch": "x64" if platform == "native_pc" else "arm64", "probe_source": {"submitted_sha256": "producer-forgery"},
-                "assembled_sha256": "producer-forgery"}}, None)
+                "assembled_sha256": "producer-forgery", **(arm.ready() if platform == "mumu" else {})}}, None)
         @property
         def exports_sync(self):
-            return SimpleNamespace(stop=lambda: None)
+            return SimpleNamespace(stop=lambda: arm.stopped() if platform == 'mumu' else None)
         def unload(self):
             self.is_destroyed = True
     class Session:
@@ -234,6 +238,8 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, t
         connection_ok=True, version_status=VersionStatus.COMPATIBLE, version_actual=source_build),
         process=SimpleNamespace(pid=123, process_instance=(123, 456), process_alive=lambda: True, observer_boot_ready=lambda: True),
         core=SimpleNamespace(mc=SimpleNamespace(pid=123)))
+    if platform == 'mumu':
+        arm.install(monkeypatch, collector)
     observer = core.bind(NativePcFridaObserver(collector)) if platform == "native_pc" else FridaEventObserver(collector, "owned")
     if load_failure:
         with pytest.raises(RuntimeError, match="owned synthetic load failure"):
@@ -250,7 +256,10 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, t
         assert 'globalThis.arkdpsTraceHpContext = true;' in loaded[0]
         assert 'globalThis.arkdpsCoalesceEnemyHp = false;' not in loaded[0]
     else:
-        assert loaded[0].startswith("globalThis.arkdpsCoalesceEnemyHp = false;\n")
+        assert '"trace":true' in loaded[0] and 'arkdpsCoalesceEnemyHp' not in loaded[0]
+        assert "new CModule(" in loaded[0] and "function registerLedgerHit(" not in loaded[0]
+        assert collector.core.mc.staged == set()
+        assert manifest['native_sha256'] == 'a' * 64
     layout_prefix = 'globalThis.arkdpsNativePcEventLayout = '
     layouts = [json.loads(line[len(layout_prefix):-1]) for line in loaded[0].splitlines()
                if line.startswith(layout_prefix)]

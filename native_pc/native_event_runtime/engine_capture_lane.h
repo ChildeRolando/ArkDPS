@@ -4,7 +4,7 @@
 #include "capture_spill_pool.h"
 #include "native_capture.h"
 #include "capture_descriptor.h"
-#include <windows.h>
+#include "engine_platform.h"
 #ifdef ARKDPS_OBSERVED_PAGE_READ
 #include <psapi.h>
 #endif
@@ -167,14 +167,16 @@ struct PageRequests {
 #endif
 struct Lane {
     Lane() : Lane({8192,8*1024*1024},1) {}
-    Lane(CaptureQueue::Config capacity, std::uint32_t tag, std::atomic<DWORD>* table_slot=nullptr)
+    Lane(CaptureQueue::Config capacity, std::uint32_t tag, std::atomic<platform::ThreadId>* table_slot=nullptr)
         : index(tag-1), owner(table_slot?*table_slot:local_owner), spill_owner_tag(tag), queue(capacity) {}
+#ifndef __ANDROID__
     ~Lane() { if (worker_thread_handle) CloseHandle(worker_thread_handle); }
+#endif
     const std::uint32_t index; // Fixed at construction, independent of spill-owner generations.
     // A standalone lane owns its own slot. In a pool this reference aliases
     // the one atomic used for every claim, reset and lookup.
-    std::atomic<DWORD> local_owner{0};
-    std::atomic<DWORD>& owner;
+    std::atomic<platform::ThreadId> local_owner{0};
+    std::atomic<platform::ThreadId>& owner;
     std::atomic<std::uint64_t> birth{0};
     std::atomic<unsigned> depth{0}, suppressed_depth{0}, generation{0};
     // Off-domain support thunks retain active/grace protection but reserve no
@@ -183,10 +185,12 @@ struct Lane {
     std::atomic<std::uint32_t> spill_owner_tag{1};
     // Written only by this lane's producer; owner CAS validates stale hints.
     CaptureSpillPool::ProducerCursor spill_cursor;
+#ifndef __ANDROID__
     // Only worker reads/writes these handles; producers never OpenThread.
     HANDLE worker_thread_handle=nullptr;
     DWORD worker_handle_tid=0;
     std::uint64_t worker_handle_birth=0;
+#endif
     std::array<InvocationState, invocation_depth> calls{};
     CaptureQueue queue;
     PlannedHpSpanQueue planned_spans;
@@ -224,7 +228,7 @@ struct Lane {
     } consumed;
 };
 struct LaneMetricSnapshot {
-    DWORD thread_id=0;
+    platform::ThreadId thread_id=0;
     std::uint64_t thread_birth=0;
     unsigned generation=0;
     std::uint64_t submitted=0, consumed=0, submitted_bytes=0, consumed_bytes=0;
@@ -311,7 +315,7 @@ public:
             for (std::size_t i=0;i<sizeof lane->snapshot;++i) snapshot[i]=0;
         }
         // Standalone builds without the native TLS object use a low slot.
-#ifndef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+#if !defined(ARKDPS_NATIVE_THREAD_BIRTH_TLS) && !defined(__ANDROID__)
         // Allocate once on the worker. Keep only a low slot so the producer
         // does not need expansion storage on first use of this optional cache.
         if constexpr (sizeof(void*) >= sizeof(std::uint64_t)) {
@@ -322,19 +326,21 @@ public:
 #endif
     }
     ~CaptureLanes() {
-#ifndef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+#if !defined(ARKDPS_NATIVE_THREAD_BIRTH_TLS) && !defined(__ANDROID__)
         if (birth_slot_!=TLS_OUT_OF_INDEXES) TlsFree(birth_slot_);
 #endif
     }
     bool has_thread_birth_cache_slot() const noexcept {
-#ifdef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+#if defined(ARKDPS_NATIVE_THREAD_BIRTH_TLS) || defined(__ANDROID__)
         return true;
 #else
         return birth_slot_!=TLS_OUT_OF_INDEXES;
 #endif
     }
     const char* thread_birth_cache_kind() const noexcept {
-#ifdef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+#ifdef __ANDROID__
+        return "pthread_generation";
+#elif defined(ARKDPS_NATIVE_THREAD_BIRTH_TLS)
         return "static_tls";
 #else
         return has_thread_birth_cache_slot()?"low_tls_slot":"per_entry_query";
@@ -344,6 +350,13 @@ public:
         record_lane_fault(failure,fault,&terminal_failure);
     }
     Lane* current(bool entry_unavailable=false) noexcept {
+#ifdef __ANDROID__
+        const auto birth=thread_births_.current();
+        if (!birth) {
+            poison(entry_unavailable?LaneFault::entry_unavailable:LaneFault::thread_identity);
+            return nullptr;
+        }
+#else
         // Store the immutable FILETIME itself. A new OS thread starts empty
         // even when its TID has been reused; lane ownership is checked below.
 #ifdef ARKDPS_NATIVE_THREAD_BIRTH_TLS
@@ -374,12 +387,13 @@ public:
             }
 #endif
         }
-        const auto tid=GetCurrentThreadId();
+#endif
+        const auto tid=platform::current_thread();
         for (auto& lane : lanes)
             if (lane->owner.load(std::memory_order_acquire)==tid && lane->birth.load(std::memory_order_relaxed)==birth) return lane.get();
         for (auto& lane : lanes) {
-            DWORD zero=0;
-            if (lane->owner.compare_exchange_strong(zero, MAXDWORD, std::memory_order_acquire)) {
+            platform::ThreadId zero=0;
+            if (lane->owner.compare_exchange_strong(zero, UINT32_MAX, std::memory_order_acquire)) {
                 lane->birth.store(birth,std::memory_order_relaxed);
                 lane->owner.store(tid, std::memory_order_release);
                 return lane.get();
@@ -392,7 +406,7 @@ public:
     // cannot be reused while it is executing, so another OS birth query adds
     // no authority. An orphan with the same TID makes ownership ambiguous.
     Lane* find_admitted_current() noexcept {
-        const auto tid=GetCurrentThreadId();Lane* found=nullptr;
+        const auto tid=platform::current_thread();Lane* found=nullptr;
         for(unsigned i=0;i<lane_count;++i) {
             if(owner_id(i)!=tid)continue;
             auto& lane=lanes[i];
@@ -619,7 +633,7 @@ public:
         if (index>=lane_count || !replay_clear) return false;
         auto& lane=*lanes[index];
         const auto tid=lane.owner.load(std::memory_order_acquire);
-        if (!tid || tid==MAXDWORD || lane.depth.load(std::memory_order_acquire)
+        if (!tid || tid==UINT32_MAX || lane.depth.load(std::memory_order_acquire)
             || lane.suppressed_depth.load(std::memory_order_acquire)
             || lane.queue.head_ticket() || lane.planned_spans.peek()) return false;
         const auto tag=lane.spill_owner_tag.load(std::memory_order_acquire);
@@ -631,6 +645,9 @@ public:
         if (lane.submitted.records.load(std::memory_order_acquire)!=lane.consumed.records.load(std::memory_order_acquire)
             || lane.submitted.bytes.load(std::memory_order_acquire)!=lane.consumed.bytes.load(std::memory_order_acquire)) return false;
         const auto birth=lane.birth.load(std::memory_order_acquire);
+#ifdef __ANDROID__
+        const bool terminated=platform::ThreadBirths::gone(tid);
+#else
         if (lane.worker_thread_handle && (lane.worker_handle_tid!=tid || lane.worker_handle_birth!=birth)) {
             CloseHandle(lane.worker_thread_handle); lane.worker_thread_handle=nullptr;
         }
@@ -650,9 +667,10 @@ public:
             // owner ended; it grants no access to the replacement thread.
             terminated=actual!=birth || WaitForSingleObject(lane.worker_thread_handle,0)==WAIT_OBJECT_0;
         }
+#endif
         if (!terminated) return false;
         auto expected=tid;
-        if (!lane.owner.compare_exchange_strong(expected,MAXDWORD,std::memory_order_acq_rel)) return false;
+        if (!lane.owner.compare_exchange_strong(expected,UINT32_MAX,std::memory_order_acq_rel)) return false;
         if (lane.birth.load(std::memory_order_acquire)!=birth || lane.depth.load(std::memory_order_acquire)
             || lane.suppressed_depth.load(std::memory_order_acquire)
             || lane.queue.head_ticket() || lane.planned_spans.peek() || spill_.has_owner_pending(tag)) {
@@ -662,7 +680,9 @@ public:
         if (next>CaptureSpillPool::owner_mask) {
             poison(LaneFault::owner_tag_exhausted); lane.owner.store(tid,std::memory_order_release); return false;
         }
+#ifndef __ANDROID__
         if (lane.worker_thread_handle) { CloseHandle(lane.worker_thread_handle); lane.worker_thread_handle=nullptr; }
+#endif
         // This slot's metrics now belong only to its next birth/generation.
         lane.planned_spans.discard_quiescent();
         reset_planned_counters(lane);
@@ -706,7 +726,7 @@ public:
     };
     void maintain_spill()noexcept{
         if(config_.requested_budget_mib&&config_.spill.elastic){
-            const auto now=GetTickCount64();
+            const auto now=platform::milliseconds();
             if(reserve_.due(now)){
                 std::uint64_t total=0;
                 for(const auto& lane:lanes)total+=lane->submitted.bytes.load(std::memory_order_relaxed);
@@ -778,8 +798,10 @@ public:
         for(auto& lane:lanes) {
             lane->planned_spans.discard_quiescent();
             reset_planned_counters(*lane);
+#ifndef __ANDROID__
             if(lane->worker_thread_handle)CloseHandle(lane->worker_thread_handle);
             lane->worker_thread_handle=nullptr;lane->worker_handle_tid=0;lane->worker_handle_birth=0;
+#endif
             lane->submitted.uncertain_records.store(0,std::memory_order_relaxed);
             lane->submitted.ordinary_cold_edges.store(0,std::memory_order_relaxed);
             lane->submitted.records.store(0,std::memory_order_relaxed);lane->submitted.bytes.store(0,std::memory_order_relaxed);
@@ -816,9 +838,9 @@ public:
 private:
     // All 16 TIDs fit in one cache line. Allocate this before the lanes so
     // the backing slots also outlive their destructors. No shadow table.
-    alignas(64) std::array<std::atomic<DWORD>,lane_count> owner_ids{};
+    alignas(64) std::array<std::atomic<platform::ThreadId>,lane_count> owner_ids{};
 public:
-    DWORD owner_id(unsigned index) const noexcept {
+    platform::ThreadId owner_id(unsigned index) const noexcept {
         return owner_ids[index].load(std::memory_order_acquire);
     }
     std::array<std::unique_ptr<Lane>, lane_count> lanes;
@@ -854,8 +876,11 @@ private:
         lane.submitted.planned_span_records.store(0,std::memory_order_relaxed);
         lane.submitted.planned_timing_samples.store(0,std::memory_order_relaxed);
     }
-#ifndef ARKDPS_NATIVE_THREAD_BIRTH_TLS
+#if !defined(ARKDPS_NATIVE_THREAD_BIRTH_TLS) && !defined(__ANDROID__)
     DWORD birth_slot_=TLS_OUT_OF_INDEXES;
+#endif
+#ifdef __ANDROID__
+    platform::ThreadBirths thread_births_;
 #endif
     std::atomic<unsigned> entry_pins_{0};
     static constexpr std::size_t capture_working_per_lane()noexcept {
@@ -872,9 +897,7 @@ private:
 inline bool capture_read(void*, std::uintptr_t address, void* target, std::size_t bytes) noexcept {
     if (!bytes) return true;
     if (!address || address+bytes<address) return false;
-    SIZE_T actual=0;
-    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), target, bytes, &actual)
-        && actual==bytes;
+    return platform::copy_local(address,target,bytes);
 }
 
 // Callback-local, never shared with a replay or a publication snapshot.

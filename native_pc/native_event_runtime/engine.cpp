@@ -8,8 +8,12 @@
 #include "engine_capture_timing.h"
 #include "engine_gc_policy.h"
 #include "engine_vm_allocator.h"
-#include <windows.h>
+#include "engine_platform.h"
+#ifdef __ANDROID__
+#include "android_module.h"
+#else
 #include <psapi.h>
+#endif
 #include "engine_interceptor.h"
 extern "C" {
 #include <quickjs.h>
@@ -475,7 +479,7 @@ struct TimingCell {
     std::atomic<std::uint64_t> wait{0}, wait_max{0}, hold{0}, hold_max{0}, js{0}, reads{0}, bytes{0}, read_ticks{0}, read_spans{0};
 };
 struct TimingThread {
-    std::atomic<DWORD> owner{0};
+    std::atomic<arkdps::platform::ThreadId> owner{0};
     std::array<TimingCell, timing_cells> cells;
 };
 // Transport framing outlives a retired Frida worker for stop retries. Only
@@ -486,7 +490,7 @@ struct TimingState {
 };
 TimingState timing_state;
 std::uint64_t ticks_now() noexcept {
-    LARGE_INTEGER value; QueryPerformanceCounter(&value); return value.QuadPart;
+    return arkdps::platform::ticks();
 }
 class CallbackTimer final {
 public:
@@ -494,7 +498,7 @@ public:
         auto& runtime=state();
         if (!timing_state.enabled.load(std::memory_order_relaxed) || !runtime.lanes->enabled.load(std::memory_order_acquire)
             || runtime.lanes->failure.load(std::memory_order_relaxed)) return;
-        const auto tid=GetCurrentThreadId();
+        const auto tid=arkdps::platform::current_thread();
         for (unsigned i=0;i<arkdps::capture::lane_count;++i) {
             if (runtime.lanes->owner_id(i)!=tid) continue;
 #ifdef ARKDPS_OBSERVED_PAGE_READ
@@ -564,11 +568,11 @@ TimingThread* timing_slot() noexcept {
     auto* runtime=runtime_owner();
     if (!runtime || !runtime->timing_table) return nullptr;
     auto& threads=runtime->timing_table->threads;
-    const auto id = GetCurrentThreadId();
+    const auto id = arkdps::platform::current_thread();
     for (auto& slot : threads)
         if (slot.owner.load(std::memory_order_relaxed)==id) return &slot;
     for (auto& slot : threads) {
-        DWORD empty=0;
+        arkdps::platform::ThreadId empty=0;
         if (slot.owner.compare_exchange_strong(empty,id,std::memory_order_relaxed)) return &slot;
     }
     timing_state.thread_overflow.store(true,std::memory_order_relaxed);
@@ -632,7 +636,7 @@ struct ReadTiming {
 nlohmann::json timing_snapshot() {
     const auto summary_started = ticks_now();
     using Json = nlohmann::json;
-    LARGE_INTEGER frequency; QueryPerformanceFrequency(&frequency);
+    const auto frequency=arkdps::platform::frequency();
     Json rows = Json::array();
     unsigned skipped = 0, omitted = 0;
     for (const auto& thread : state().timing_table->threads) {
@@ -676,11 +680,15 @@ nlohmann::json timing_snapshot() {
             rows.push_back(std::move(row));
         }
     }
+#ifndef __ANDROID__
     FILETIME created{}, exited{}, kernel{}, user{};
     GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+#endif
     return {{"schema", 1}, {"enabled", timing_state.enabled.load(std::memory_order_relaxed)},
-        {"pid", GetCurrentProcessId()}, {"qpc", ticks_now()}, {"qpc_frequency", frequency.QuadPart},
+        {"pid", arkdps::platform::process_id()}, {"qpc", ticks_now()}, {"qpc_frequency", frequency},
+#ifndef __ANDROID__
         {"process_created_filetime", (static_cast<std::uint64_t>(created.dwHighDateTime)<<32)|created.dwLowDateTime},
+#endif
         {"summary_build_ticks", ticks_now()-summary_started},
         {"sampling", "hooks_random_1_in_128_nested_inherited_requests_all_reads_detail_1_in_128"}, {"cumulative", true},
         {"thread_capacity", timing_threads}, {"thread_overflow", timing_state.thread_overflow.load(std::memory_order_relaxed)},
@@ -793,8 +801,7 @@ void read(std::uintptr_t address, void* destination, std::size_t count) {
     }
     ReadTiming timing(count);
     if (count > max_read || address + count < address) throw std::runtime_error("invalid read range");
-    SIZE_T actual = 0;
-    if (count && (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), destination, count, &actual) || actual != count))
+    if (count && !arkdps::platform::copy_local(address,destination,count))
         throw std::runtime_error("unreadable native memory");
 }
 
@@ -835,7 +842,7 @@ JSValue js_allocate(JSContext* c, JSValueConst, int count, JSValueConst* args) {
         const auto bytes = size(c, args[0]);
         auto& runtime = state();
         if (!bytes || runtime.allocated + bytes > max_allocated) throw std::runtime_error("allocation limit exceeded");
-        auto* memory = VirtualAlloc(nullptr, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        auto* memory = arkdps::platform::allocate(bytes);
         if (!memory) throw std::runtime_error("allocation failed");
         runtime.allocations.push_back({reinterpret_cast<std::uintptr_t>(memory), bytes});
         runtime.allocated += bytes;
@@ -859,6 +866,12 @@ JSValue js_utf16(JSContext* c, JSValueConst, int count, JSValueConst* args) {
     return guarded(c, [&] {
         if (count != 2) throw std::runtime_error("UTF16 requires address and length");
         const auto length = size(c, args[1], max_read / 2);
+#ifdef __ANDROID__
+        if(length>arkdps::capture::max_string_units) throw std::runtime_error("Android string exceeds capture limit");
+        std::vector<std::byte> bytes(length*2);
+        read(integer(c,args[0]),bytes.data(),bytes.size());
+        return arkdps::owned_js::owned_utf16(c,bytes.data(),static_cast<std::int32_t>(length));
+#else
         std::wstring value(length, L'\0');
         read(integer(c, args[0]), value.data(), length * sizeof(wchar_t));
         if (!length) return JS_NewString(c, "");
@@ -868,8 +881,10 @@ JSValue js_utf16(JSContext* c, JSValueConst, int count, JSValueConst* args) {
         if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, value.data(), static_cast<int>(length), result.data(), required, nullptr, nullptr))
             throw std::runtime_error("UTF16 conversion failed");
         return JS_NewStringLen(c, result.data(), result.size());
+#endif
     });
 }
+#ifndef __ANDROID__
 std::string module_name(HMODULE module) {
     std::array<wchar_t, 32768> path{};
     const auto length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
@@ -884,10 +899,19 @@ std::string module_name(HMODULE module) {
     }
     return result;
 }
+#endif
 JSValue js_module(JSContext* c, JSValueConst, int count, JSValueConst* args) {
     return guarded(c, [&] {
         if (count != 1) throw std::runtime_error("module lookup requires name");
         const auto name = string(c, args[0]);
+#ifdef __ANDROID__
+        if (name!=arkdps::android::library) throw std::runtime_error("unverified Android module");
+        const auto& image=arkdps::android::image();
+        auto result=JS_NewObject(c);
+        JS_SetPropertyStr(c,result,"name",JS_NewString(c,arkdps::android::library));
+        JS_SetPropertyStr(c,result,"base",JS_NewBigUint64(c,image.base));
+        JS_SetPropertyStr(c,result,"size",JS_NewUint32(c,image.size));
+#else
         auto module = GetModuleHandleA(name.c_str());
         MODULEINFO information{};
         if (!module || !GetModuleInformation(GetCurrentProcess(), module, &information, sizeof(information))) throw std::runtime_error("module unavailable");
@@ -895,25 +919,35 @@ JSValue js_module(JSContext* c, JSValueConst, int count, JSValueConst* args) {
         JS_SetPropertyStr(c, result, "name", JS_NewString(c, module_name(module).c_str()));
         JS_SetPropertyStr(c, result, "base", JS_NewBigUint64(c, reinterpret_cast<std::uintptr_t>(module)));
         JS_SetPropertyStr(c, result, "size", JS_NewUint32(c, information.SizeOfImage));
+#endif
         return result;
     });
 }
 JSValue js_find_module(JSContext* c, JSValueConst, int count, JSValueConst* args) {
     return guarded(c, [&] {
         if (count != 1) throw std::runtime_error("module lookup requires address");
+#ifdef __ANDROID__
+        if (!arkdps::android::owns(integer(c,args[0])))return JS_NULL;
+        return JS_NewString(c,arkdps::android::library);
+#else
         HMODULE module = nullptr;
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                reinterpret_cast<LPCWSTR>(integer(c, args[0])), &module)) return JS_NULL;
         return JS_NewString(c, module_name(module).c_str());
+#endif
     });
 }
 JSValue js_export(JSContext* c, JSValueConst, int count, JSValueConst* args) {
     return guarded(c, [&] {
         if (count != 2) throw std::runtime_error("export lookup requires module and symbol");
         const auto name = string(c, args[0]), symbol = string(c, args[1]);
+#ifdef __ANDROID__
+        auto address=arkdps::android::exported(name,symbol);
+#else
         if (_stricmp(name.c_str(), "GameAssembly.dll") || symbol.rfind("il2cpp_", 0) != 0) throw std::runtime_error("only official IL2CPP exports may be called");
         auto module = GetModuleHandleA(name.c_str());
         auto address = module ? GetProcAddress(module, symbol.c_str()) : nullptr;
+#endif
         if (!address) throw std::runtime_error("required IL2CPP export missing");
         state().exports.insert(reinterpret_cast<std::uintptr_t>(address));
         return JS_NewBigUint64(c, reinterpret_cast<std::uintptr_t>(address));
@@ -1178,7 +1212,7 @@ JSValue js_sampling_checkpoint(JSContext* c,JSValueConst,int count,JSValueConst*
         && r.replay_active && owner.active && owner.ticket==r.replay_header.ticket
         && r.replay_header.phase==arkdps::capture::Phase::checkpoint);
 }
-JSValue js_pid(JSContext* c, JSValueConst, int, JSValueConst*) { return JS_NewUint32(c, GetCurrentProcessId()); }
+JSValue js_pid(JSContext* c, JSValueConst, int, JSValueConst*) { return JS_NewUint32(c, arkdps::platform::process_id()); }
 void function(JSContext* c, JSValueConst global, const char* name, JSCFunction* callback, int arguments) {
     JS_SetPropertyStr(c, global, name, JS_NewCFunction(c, callback, name, arguments));
 }
@@ -1836,11 +1870,9 @@ void sample_retention_on_worker(Runtime& runtime,RetentionSample kind=RetentionS
     runtime.next_retention_sample=now+interval;
     Runtime::RetentionDiagnostics next;
     next.sampled=true;next.sample_id=runtime.retention.sample_id+1;next.queue_epoch=runtime.queue_epoch;
-    LARGE_INTEGER frequency{},started{},finished{};
-    if(!QueryPerformanceFrequency(&frequency)||frequency.QuadPart<=0||!QueryPerformanceCounter(&started)
-            ||started.QuadPart<0||static_cast<std::uint64_t>(started.QuadPart)>diagnostic_max_integer
-            ||static_cast<std::uint64_t>(frequency.QuadPart)>diagnostic_max_integer)return;
-    next.sampled_at_qpc=static_cast<std::uint64_t>(started.QuadPart);next.qpc_frequency=static_cast<std::uint64_t>(frequency.QuadPart);
+    const auto frequency=arkdps::platform::frequency(), started=ticks_now();
+    if(!frequency || !started || started>diagnostic_max_integer || frequency>diagnostic_max_integer)return;
+    next.sampled_at_qpc=started;next.qpc_frequency=frequency;
     // An empty queue only proves that we are caught up right now. A full
     // QuickJS heap walk can block replay for tens of milliseconds as the next
     // burst arrives. Take that baseline only before admitting any callbacks.
@@ -1885,8 +1917,9 @@ void sample_retention_on_worker(Runtime& runtime,RetentionSample kind=RetentionS
         if(JS_HasException(c))JS_FreeValue(c,JS_GetException(c));
         next.js_available=valid;if(!valid)next.js_present=0;
     }
-    if(QueryPerformanceCounter(&finished)&&finished.QuadPart>=started.QuadPart) {
-        const auto duration=static_cast<long double>(finished.QuadPart-started.QuadPart)*1000000/frequency.QuadPart;
+    const auto finished=ticks_now();
+    if(finished>=started) {
+        const auto duration=static_cast<long double>(finished-started)*1000000/frequency;
         next.duration_us=static_cast<std::uint64_t>((std::min)(duration,static_cast<long double>(diagnostic_max_integer)));
     }
     runtime.retention=next;
@@ -1938,7 +1971,7 @@ bool capture_quiet(Runtime& runtime, std::uint64_t& generation) {
         if (active || current != generation) { quiet_since = now; generation = current; }
         if (!active && now - quiet_since >= std::chrono::milliseconds(25)) return true;
         if (now >= deadline) return false;
-        Sleep(1); // Native onLeave remains independent of the consumer VM.
+        arkdps::platform::pause_worker(); // Native onLeave remains independent of the consumer VM.
     }
 }
 
@@ -2648,7 +2681,12 @@ static void expand_hp_receiver(arkdps::capture::InvocationState& call,
 
 // Callback paths never enter QuickJS or touch the host mailbox.
 struct CaptureEntry {
+#ifdef __ANDROID__
+    const std::uint64_t* x;
+    std::uint64_t stack;
+#else
     std::uint64_t rcx,rdx,r8,r9,stack;
+#endif
     // Gum owns its return slot. Use the caller address from the invocation
     // context; the MinHook adapter reads the unmodified slot on demand.
     std::uint64_t caller;
@@ -2696,8 +2734,10 @@ static std::uint64_t capture_entry(Hook* hook,const CaptureEntry& frame) noexcep
     EntryWords words(frame.stack);
     const auto read_return=[&]() noexcept {
         if (frame.caller) { call.return_address=frame.caller; return true; }
+#ifndef __ANDROID__
         callback_timer.stack_read();
         if(words.read(0,call.return_address))return true;
+#endif
         lanes.poison(LaneFault::entry_unavailable);return false;
     };
     const bool root_hp=snapshot_hp_root(plan,depth+1) && !plan.entry_root_count;
@@ -2707,17 +2747,33 @@ static std::uint64_t capture_entry(Hook* hook,const CaptureEntry& frame) noexcep
     call.parent=depth ? lane->calls[depth-1].id : 0;
     auto& context=call.context;
     const bool receiver_only=root_hp && compact_hp_receiver(plan);
-    if(receiver_only)context.args[0]=frame.rcx; // No other context slot is valid until expansion.
+    // No other context slot is valid until expansion.
+#ifdef __ANDROID__
+    if(receiver_only)context.args[0]=frame.x[0];
+#else
+    if(receiver_only)context.args[0]=frame.rcx;
+#endif
     else {
         context={}; context.invocation_id=call.id; context.parent_invocation_id=call.parent;
         context.globals=hook->capture_plan.globals; context.globals_valid=hook->capture_plan.globals_valid;
+#ifndef __ANDROID__
         const std::array<std::uint64_t,4> gp{{frame.rcx,frame.rdx,frame.r8,frame.r9}};
+#endif
         for (unsigned index=0;index<hook->capture_plan.plan->arg_count;++index) {
             if (!(hook->capture_plan.plan->arg_mask&(1u<<index))) continue;
+#ifdef __ANDROID__
+            const auto ordinal=index-static_cast<unsigned>(plan.indirect_result && index!=0);
+            if (!index && plan.indirect_result) context.args[index]=frame.x[8];
+            else if (ordinal<8) context.args[index]=frame.x[ordinal];
+            else {
+                callback_timer.stack_read();
+                if (!words.read((ordinal-8)*8,context.args[index])) {
+#else
             if (index<4) context.args[index]=gp[index];
             else {
                 callback_timer.stack_read();
                 if (!words.read(40+(index-4)*8,context.args[index])) {
+#endif
                     lanes.poison(LaneFault::entry_unavailable); return mode;
                 }
             }
@@ -2740,7 +2796,7 @@ static std::uint64_t capture_entry(Hook* hook,const CaptureEntry& frame) noexcep
     edge.ticket=call.id; edge.invocation=call.id; edge.parent=call.parent; edge.mode_epoch=call.mode_epoch;
     edge.activity_begin=activity_begin; edge.active=active;
     edge.scope_mode_epoch=scope_mode;
-    edge.hook_id=hook->timing_id; edge.thread_id=GetCurrentThreadId(); edge.thread_birth=lane->birth;
+    edge.hook_id=hook->timing_id; edge.thread_id=arkdps::platform::current_thread(); edge.thread_birth=lane->birth;
     edge.lane=lane->index; edge.depth=depth+1; edge.phase=Phase::entry;
     const bool timed=timing_state.enabled.load(std::memory_order_relaxed);
     if(empty) {
@@ -2779,7 +2835,7 @@ static void capture_leave(std::uint64_t result, std::uint64_t mode) noexcept {
     if(mode>=3) {
         if(mode>=4) {
             const auto index=mode-4;
-            if(index>=lane_count || lanes.lanes[index]->owner.load(std::memory_order_acquire)!=GetCurrentThreadId()
+            if(index>=lane_count || lanes.lanes[index]->owner.load(std::memory_order_acquire)!=arkdps::platform::current_thread()
                 || !lanes.lanes[index]->suppressed_depth.load(std::memory_order_relaxed))
                 lanes.poison(LaneFault::invalid_stack);
             else lanes.lanes[index]->suppressed_depth.fetch_sub(1,std::memory_order_relaxed);
@@ -2808,7 +2864,7 @@ static void capture_leave(std::uint64_t result, std::uint64_t mode) noexcept {
     edge.activity_begin=runtime.activity_generation.load(std::memory_order_acquire);
     edge.ticket=lanes.reserved.fetch_add(1,std::memory_order_acq_rel)+1;
     edge.invocation=call.id; edge.parent=call.parent; edge.mode_epoch=call.mode_epoch;
-    edge.hook_id=hook->timing_id; edge.thread_id=GetCurrentThreadId(); edge.thread_birth=lane->birth;
+    edge.hook_id=hook->timing_id; edge.thread_id=arkdps::platform::current_thread(); edge.thread_birth=lane->birth;
     edge.lane=lane->index;
     edge.depth=depth; edge.phase=Phase::leave;
     edge.scope_mode_epoch=runtime.capture_mode_epoch.load(std::memory_order_acquire);
@@ -2870,6 +2926,7 @@ static void capture_leave(std::uint64_t result, std::uint64_t mode) noexcept {
     return;
 }
 
+#ifndef __ANDROID__
 // Windows x64 trampolines preserve the original return target themselves.
 extern "C" void* arkdps_on_enter(Hook* hook, EntryFrame* frame) noexcept {
     frame->return_target=capture_entry(hook,{frame->rcx,frame->rdx,frame->r8,frame->r9,frame->stack,0});
@@ -2880,9 +2937,10 @@ extern "C" void* arkdps_on_leave(ReturnFrame* frame, std::uint64_t mode) noexcep
     return nullptr;
 }
 
+#endif
 // Gum owns per-invocation storage. Mode zero is an unadmitted pair, including
 // entries during partial installation. A leave never consults the current gate.
-extern "C" __declspec(dllexport) unsigned ArkDpsFridaEnter(unsigned index,const CaptureEntry* frame) noexcept {
+extern "C" ARKDPS_EXPORT unsigned ArkDpsFridaEnter(unsigned index,const CaptureEntry* frame) noexcept {
     arkdps::FridaCall pin;
     if (!pin) return 0;
     auto& runtime=state();
@@ -2891,36 +2949,36 @@ extern "C" __declspec(dllexport) unsigned ArkDpsFridaEnter(unsigned index,const 
     if (!hook->admitting.load(std::memory_order_acquire)) return 0;
     return static_cast<unsigned>(capture_entry(hook,*frame));
 }
-extern "C" __declspec(dllexport) void ArkDpsFridaLeave(unsigned mode,std::uint64_t result) noexcept {
+extern "C" ARKDPS_EXPORT void ArkDpsFridaLeave(unsigned mode,std::uint64_t result) noexcept {
     arkdps::FridaCall pin;
     if (!pin) return;
     if (mode) capture_leave(result,mode);
 }
-extern "C" __declspec(dllexport) int ArkDpsFridaBind() noexcept {
+extern "C" ARKDPS_EXPORT int ArkDpsFridaBind() noexcept {
     arkdps::FridaCall pin;
     if (!pin) return 0;
     return state().interceptor.bind_frida();
 }
-extern "C" __declspec(dllexport) int ArkDpsFridaPending() noexcept {
+extern "C" ARKDPS_EXPORT int ArkDpsFridaPending() noexcept {
     arkdps::FridaCall pin;
     if (!pin) return -1;
     return state().interceptor.pending();
 }
-extern "C" __declspec(dllexport) void* ArkDpsFridaTarget(unsigned index) noexcept {
+extern "C" ARKDPS_EXPORT void* ArkDpsFridaTarget(unsigned index) noexcept {
     arkdps::FridaCall pin;
     if (!pin) return nullptr;
     return state().interceptor.target(index);
 }
-extern "C" __declspec(dllexport) int ArkDpsFridaInstalled(unsigned count) noexcept {
+extern "C" ARKDPS_EXPORT int ArkDpsFridaInstalled(unsigned count) noexcept {
     arkdps::FridaCall pin;
     if (!pin) return 0;
     return state().interceptor.installed(count);
 }
-extern "C" __declspec(dllexport) int ArkDpsFridaRetired() noexcept {
+extern "C" ARKDPS_EXPORT int ArkDpsFridaRetired() noexcept {
     // Lifetime only. Does not inspect or authorize any event or ACK.
     return arkdps::FridaCall::retired();
 }
-extern "C" __declspec(dllexport) void ArkDpsFridaLost() noexcept {
+extern "C" ARKDPS_EXPORT void ArkDpsFridaLost() noexcept {
     arkdps::FridaCall pin;
     if (!pin) return;
     auto& runtime=state();
@@ -2995,6 +3053,9 @@ void initialize_on_worker(const std::string& source,bool frida=false) {
                     static_cast<unsigned>(owner.error),-1,owner.vm_failure};
             runtime.lanes->poison(arkdps::capture::LaneFault::replay_structure);
         });
+#ifdef __ANDROID__
+        JS_SetPropertyStr(c,global,"__androidArm64Worker",JS_TRUE);
+#endif
         evaluate(c, arkdps_bridge_source, "native-bridge.js");
         runtime.resource_abort=JS_GetPropertyStr(c,global,"__arkdpsAbortReplayResourceFailure");
         if(!JS_IsFunction(c,runtime.resource_abort))throw std::runtime_error("native replay resource abort unavailable");
@@ -3502,7 +3563,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             if (!active && runtime.lanes->calls_quiescent() && drain_closed
                     && now-quiet_since>=std::chrono::milliseconds(25)) break;
             if (now>=deadline) throw std::runtime_error("hooks disabled; native calls/capture prefix did not drain");
-            Sleep(1); // Worker/host only; game original functions never wait here.
+            arkdps::platform::pause_worker(); // Worker/host only; game original functions never wait here.
         }
     } else {
         drain_captures();
@@ -3580,16 +3641,16 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             JS_FreeValue(c,count);
         }
         const bool age=timing_state.enabled.load(std::memory_order_relaxed);
-        LARGE_INTEGER frequency{}; QueryPerformanceFrequency(&frequency);
+        const auto frequency=arkdps::platform::frequency();
         state["queue_age_available"]=age;
-        state["queue_age_qpc_frequency"]=frequency.QuadPart;
+        state["queue_age_qpc_frequency"]=frequency;
         // Retry replies can omit native_timing. Keep these measurements in
         // async_capture on the same one-second snapshot cadence as successes.
         if(age&&diagnostic_snapshot) {
             const auto work=[](const Runtime::SamplingWork& w) {
                 return nlohmann::json{{"attempts",w.attempts},{"total_qpc",w.total_qpc},{"max_qpc",w.max_qpc}};
             };
-            state["sampling"]["attempt_timing"]={{"version",1},{"qpc_frequency",frequency.QuadPart},
+            state["sampling"]["attempt_timing"]={{"version",1},{"qpc_frequency",frequency},
                 {"cold",work(runtime.sampling_cold_work)},{"non_cold",work(runtime.sampling_non_cold_work)}};
             state["sampling"]["publication_work"]={{"version",1},{"worker_first",runtime.worker_first_requests},
                 {"grants",runtime.producer_grants},{"records",runtime.producer_records},{"cold",runtime.producer_cold_records},
@@ -3606,12 +3667,12 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
                 {"includes_first_touch",false},{"includes_original_function",false},
                 {"scope","after_sampling_decision_through_capture_enqueue"},
                 {"includes_identity_lookup",true},{"includes_metrics_recording",false},
-                {"sample_sums_are_not_extrapolated",true},{"qpc_frequency",frequency.QuadPart},
+                {"sample_sums_are_not_extrapolated",true},{"qpc_frequency",frequency},
                 {"samples",nlohmann::json::array()}};
         for (unsigned index=0;index<capture::lane_count;++index) {
             auto& lane=*runtime.lanes->lanes[index];
             const auto owner=lane.owner.load(std::memory_order_acquire);
-            if (!owner || owner==MAXDWORD) continue;
+            if (!owner || owner==UINT32_MAX) continue;
             const auto snapshot=capture::lane_metric_snapshot(lane,age,age ? ticks_now() : 0);
             auto optional=[](std::optional<std::uint64_t> value) { return value ? nlohmann::json(*value) : nlohmann::json(); };
             nlohmann::json row{{"lane",index},{"captured_records",snapshot.submitted},{"consumed_records",snapshot.consumed},
@@ -3680,7 +3741,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
         while(waiting() && std::chrono::steady_clock::now()<deadline) {
             const bool more=drain_captures();
             if(!runtime.fatal.empty())throw std::runtime_error(runtime.fatal);
-            if(!more && waiting())Sleep(1);
+            if(!more && waiting())arkdps::platform::pause_worker();
         }
         if(waiting())return nlohmann::json{{"retry",true},{"error",nullptr},{"stopped",false},
             {"events",nlohmann::json::array()},{"hp_context",nlohmann::json::array()},
@@ -3832,7 +3893,7 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
             }
             // A staged cut can make the next committed record temporarily
             // ineligible. Only yield while there is no runnable prefix.
-            if(!more||runtime.processed_ticket>=sampling_replay_limit(runtime))Sleep(1);
+            if(!more||runtime.processed_ticket>=sampling_replay_limit(runtime))arkdps::platform::pause_worker();
         }
         if(!complete()) {
             // Also cover repeated projection refusal or a slow worker. A
@@ -3959,7 +4020,7 @@ static void dispose_frida_worker() noexcept {
     if (r.runtime) JS_FreeRuntime(r.runtime);
     owned_js::retire_binding();
     for (const auto& allocation:r.allocations)
-        VirtualFree(reinterpret_cast<void*>(allocation.base),0,MEM_RELEASE);
+        arkdps::platform::release(reinterpret_cast<void*>(allocation.base));
 }
 void retire_frida() {
     FridaCall::seal();
@@ -4058,35 +4119,37 @@ void timing_transport(unsigned phase, std::uint64_t start, std::size_t bytes) no
 }
 }
 
+#ifndef __ANDROID__
 // Self-owned ABI fixtures. They do not inspect or modify a game process.
-extern "C" __declspec(dllexport) __attribute__((noinline)) std::uint64_t ArkDpsTestInteger(
+extern "C" ARKDPS_EXPORT __attribute__((noinline)) std::uint64_t ArkDpsTestInteger(
     std::uint64_t a,std::uint64_t b,std::uint64_t c,std::uint64_t d,std::uint64_t e,std::uint64_t f,
     std::uint64_t g,std::uint64_t h,std::uint64_t i,std::uint64_t j,std::uint64_t k,std::uint64_t l) {
     return a+2*b+3*c+4*d+5*e+6*f+7*g+8*h+9*i+10*j+11*k+12*l;
 }
-extern "C" __declspec(dllexport) __attribute__((noinline)) std::uint64_t ArkDpsTestFullArguments(
+extern "C" ARKDPS_EXPORT __attribute__((noinline)) std::uint64_t ArkDpsTestFullArguments(
     std::uint64_t a,std::uint64_t b,std::uint64_t c,std::uint64_t d,std::uint64_t e,std::uint64_t f,
     std::uint64_t g,std::uint64_t h,std::uint64_t i,std::uint64_t j,std::uint64_t k,std::uint64_t l,
     std::uint64_t m,std::uint64_t n,std::uint64_t o,std::uint64_t p) {
     return a^b^c^d^e^f^g^h^i^j^k^l^m^n^o^p;
 }
-extern "C" __declspec(dllexport) __attribute__((noinline)) double ArkDpsTestFloat(double a,double b,double c,double d,double e) {
+extern "C" ARKDPS_EXPORT __attribute__((noinline)) double ArkDpsTestFloat(double a,double b,double c,double d,double e) {
     return a+2*b+3*c+4*d+5*e;
 }
 struct TestLarge { std::uint64_t a,b,c,d; };
-extern "C" __declspec(dllexport) __attribute__((noinline)) TestLarge ArkDpsTestSret(std::uint64_t a,std::uint64_t b) {
+extern "C" ARKDPS_EXPORT __attribute__((noinline)) TestLarge ArkDpsTestSret(std::uint64_t a,std::uint64_t b) {
     return {a,b,a+b,a^b};
 }
-extern "C" __declspec(dllexport) __attribute__((noinline)) std::uint64_t ArkDpsTestNested(std::uint64_t a) {
+extern "C" ARKDPS_EXPORT __attribute__((noinline)) std::uint64_t ArkDpsTestNested(std::uint64_t a) {
     return ArkDpsTestInteger(a,2,3,4,5,6,7,8,9,10,11,12)+a;
 }
-extern "C" __declspec(dllexport) __attribute__((noinline)) std::uint64_t ArkDpsTestSlow(std::uint64_t milliseconds) {
+extern "C" ARKDPS_EXPORT __attribute__((noinline)) std::uint64_t ArkDpsTestSlow(std::uint64_t milliseconds) {
     Sleep(static_cast<DWORD>(milliseconds > 1000 ? 1000 : milliseconds));
     return milliseconds + 123;
 }
-extern "C" __declspec(dllexport) __attribute__((noinline)) std::uint64_t ArkDpsTestRecursive(std::uint64_t depth) {
+extern "C" ARKDPS_EXPORT __attribute__((noinline)) std::uint64_t ArkDpsTestRecursive(std::uint64_t depth) {
     if(depth>512)return 0;
     if(!depth)return 1;
     std::uint64_t (*volatile next)(std::uint64_t)=ArkDpsTestRecursive;
     return next(depth-1)+depth;
 }
+#endif

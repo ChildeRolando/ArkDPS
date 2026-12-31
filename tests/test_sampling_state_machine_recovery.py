@@ -160,11 +160,13 @@ def test_unaccepted_binding_proposal_recovers_at_independent_sample_then_consume
     assert_recovered_once(source)
 
 
-def test_frida_timed_out_mark_late_response_cannot_satisfy_following_request():
+def test_frida_timed_out_mark_late_response_cannot_satisfy_following_request(monkeypatch):
+    import mumu_arm64_fakes as arm
     from event_observer import FridaEventObserver
     from test_event_observer import collector
     from connection import VersionStatus
-    observer=FridaEventObserver(collector(VersionStatus.COMPATIBLE),'unused')
+    observer=FridaEventObserver(arm.install(monkeypatch),'unused')
+    observer._native_queue_generation=1
     observer.status=ObserverStatus.READY;observer.request_timeout=0
     missed=[];posts=[]
     def reply(request,result):
@@ -173,10 +175,12 @@ def test_frida_timed_out_mark_late_response_cannot_satisfy_following_request():
         posts.append(request)
         if not missed:missed.append(request);return
         reply(missed[0],dict(sequence=999,error='late fixture answer'))
-        reply(request,dict(sequence=len(posts),error=None))
+        reply(request,dict(arm.evidence(len(posts)),error=None))
     observer.script=SimpleNamespace(post=post,is_destroyed=False)
     with pytest.raises(ObserverReadRetry,match='timed out'):observer.mark()
-    assert observer.mark()==dict(sequence=2,error=None)
-    assert observer.mark()==dict(sequence=3,error=None)
+    result=observer.mark()
+    assert result['sequence']==2 and result['error'] is None and result['native_publication']==arm.publication(2)
+    result=observer.mark()
+    assert result['sequence']==3 and result['error'] is None and result['native_publication']==arm.publication(3)
     assert observer._pending_request is None and observer.status==ObserverStatus.READY
     assert observer._committed_sequence==observer._acknowledged_sequence==0

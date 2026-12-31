@@ -27,9 +27,13 @@ def test_pc_package_contains_only_the_production_probe_modules():
         assert (ROOT / module).is_file()
 
 
-def test_mumu_thread_guard_is_in_the_backend_package_inventory():
-    assert package.BACKEND.count('mumu_thread_guard.py') == 1
-    assert (ROOT / 'mumu_thread_guard.py').is_file()
+def test_mumu_native_adapter_replaces_the_standalone_observer_in_the_package_inventory():
+    assert package.BACKEND.count('mumu/arm64.js') == 1
+    assert package.BACKEND.count('native_publication.py') == 1
+    for name in ('mumu_thread_guard.py', 'event_probe_android2791.js',
+                 'mumu/event_probe_runtime.js', 'mumu/event_probe_store.js'):
+        assert name not in package.BACKEND and (ROOT / name).is_file()
+    assert 'mumu_thread_guard' not in (ROOT / 'event_observer.py').read_text(encoding='utf-8')
 
 
 def test_bounded_settlement_readers_are_both_in_the_backend_package_inventory():
@@ -309,6 +313,14 @@ def test_native_hooks_readme_does_not_migrate_old_state():
 def fake_build_environment(tmp_path, monkeypatch):
     """Exercise the real copy/manifest/ZIP path, never dotnet or embedded code."""
     root, dll, _ = payload(tmp_path, monkeypatch)
+
+    def owned_android(collector, notices, *, binary, cache):
+        assert binary is None
+        for path in package.android_capture.PAYLOAD:
+            (collector / path).write_bytes(b'owned synthetic worker ' + path.encode())
+        (notices / Path(package.android_capture.NOTICE).name).write_bytes(b'owned notice')
+
+    monkeypatch.setattr(package, 'stage_android_worker', owned_android)
     for name in (*package.BACKEND, 'app.py', 'desktop_launcher.py', 'release_identity.py', 'LICENSE', 'THIRD_PARTY.md'):
         (root / name).parent.mkdir(exist_ok=True)
         (root / name).write_text('# owned-test-source ' + name)

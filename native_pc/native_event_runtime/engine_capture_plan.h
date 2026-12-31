@@ -8,6 +8,11 @@
 #include <stdexcept>
 
 namespace arkdps::capture {
+#ifdef __ANDROID__
+inline constexpr char capture_abi[]="aapcs64-gp";
+#else
+inline constexpr char capture_abi[]="win64-gp";
+#endif
 inline constexpr std::array<const char*,7> capture_projection_names{{"live_scope_guards","same_point_class_ancestry",
     "open_parent_checkpoint","token_host_and_character_form","full_native_binding","current_buff_and_blackboard_keys",
     "consumer_edge_evidence"}};
@@ -50,6 +55,9 @@ struct SavedEntryRoot {
     std::uint16_t field_id=0;
 };
 struct CompiledPlan {
+#ifdef __ANDROID__
+    bool indirect_result=false;
+#endif
     struct Range { std::uint16_t begin=0, end=0; };
     struct OrdinaryLayout {
         // One main slice and the two optional source-reference witnesses.
@@ -208,7 +216,7 @@ inline std::uintptr_t plan_address(const nlohmann::json& value) {
 inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t hook_address) {
     if (!source.is_object() || source.value("complete", nlohmann::json())!=true
         || !source.contains("schema_version") || plan_uint(source.at("schema_version"), 65535)!=1
-        || source.value("abi", "")!="win64-gp"
+        || source.value("abi", "")!=capture_abi
         || plan_address(source.at("address"))!=hook_address)
         throw std::runtime_error("native async capture plan is absent, incomplete or unbound");
     CompiledPlan result;result.hook_address=hook_address;
@@ -465,6 +473,14 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
     }
     const auto hook_name=source.value("name",std::string());
     const auto profile=source.value("profile",std::string());
+#ifdef __ANDROID__
+    // The common factory plan puts the indirect result in logical slot 0.
+    // It is physically x8 on AAPCS64, not the first explicit GP argument.
+    result.indirect_result=hook_name=="Modifier.NewDamageModifierAfterCalculate";
+    if(result.indirect_result && (profile!="formula" ||
+            (result.plan->arg_count!=8 && result.plan->arg_count!=9) || !(result.plan->arg_mask&1)))
+        throw std::runtime_error("invalid Android indirect-result plan");
+#endif
     result.modifier_profile=profile=="modifier";
     // Only these four plans have an owned interleaved receipt including
     // the skill proof, clock, publication cut, settlement and final ACK.
@@ -670,7 +686,7 @@ inline CompiledPlan compile_plan(const nlohmann::json& source, std::uintptr_t ho
         if (!cold.is_object() || cold.contains("cold_plan") || plan_uint(cold.at("version"),1)!=1)
             throw std::runtime_error("invalid cold capture template");
         cold["schema_version"]=1; cold["complete"]=true; cold["address"]="1";cold["profile"]="engine-cold";
-        cold["abi"]="win64-gp"; cold["arg_count"]=0; cold["arg_mask"]=0;
+        cold["abi"]=capture_abi; cold["arg_count"]=0; cold["arg_mask"]=0;
         cold["globals"]=nlohmann::json::array(); cold["required_projections"]=nlohmann::json::array();
         for (auto& field : cold.at("fields")) {
             field["field_id"]=20480+plan_uint(field.at("field_id"),4095);

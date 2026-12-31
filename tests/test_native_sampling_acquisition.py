@@ -98,7 +98,7 @@ def test_scheduler_terminal_requests_keep_a_separate_retry_and_never_request_fre
 
 
 def test_scheduler_terminal_tail_uses_terminal_for_both_marks(monkeypatch):
-    import native_pc.native_hook_source as module
+    import native_publication as module
     probe,calls=probe_with([mark(),mark(2)])
     probe._sampling_scheduler_supported=True
     def acquire(observer,request,after,**kwargs):

@@ -15,6 +15,10 @@ def pending_frida(*,lost=1):
     collector.process.process_alive=lambda:True
     collector._owned_events=events;collector._owned_snapshot=snapshot
     probe=FridaEventObserver(collector,None);probe.contract=NATIVE_PC_CONTRACT
+    # The historical fixture already supplies bound PC envelopes.
+    # Exercise the real request-ID and receipt owner below the live ABI.
+    probe._request = probe._post_request
+    probe._sampling_supported = probe._sampling_scheduler_supported = False
     probe.status=ObserverStatus.READY;probe.request_timeout=0
     probe.session=SimpleNamespace(is_detached=False)
     rpc=[];busy=[False];remaining=[lost];remote_ack=[0]

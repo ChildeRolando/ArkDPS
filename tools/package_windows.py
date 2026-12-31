@@ -22,6 +22,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from release_identity import candidate_head
+from mumu import capture as android_capture
 from native_pc.internal_entry import DEV_LABEL, HOST_NAME, HOST_PATH
 # The vendored upstream also owns a regular package named tools.
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -60,15 +61,15 @@ TK_MARKERS = ('tkinter', '_tkinter', '/tcl', 'tcl/', 'tk8.', 'tcl8.', 'tk86t', '
 PC_BACKEND = ('desktop_bridge.py', 'battle_history.py', 'battle_lifecycle.py', 'battle_share.py', 'boss_catalog.py',
            'capture_cli.py', 'capture_battles.py', 'collection_session.py', 'collection_failures.py', 'collector.py', 'damage_settlement.py', 'atomic_hp.py', 'atomic_components.py', 'atomic_resources.py',
            'deployment_lifecycle.py', 'terminal_counters.py',
-           'connection.py', 'desktop_audit.py', 'log_context.py', 'event_capture.py', 'event_probe.py', 'event_stream.py',
+           'connection.py', 'desktop_audit.py', 'log_context.py', 'event_capture.py', 'event_probe.py', 'event_stream.py', 'native_publication.py',
            'frida_provision.py', 'stack_capture.py', 'stack_capture.wprp', 'game_fps.py', 'game_fps_android.py',
            'character_catalog.py', 'enemy_telemetry.py', 'game_assets.py', 'layout_store.py', 'metrics.py', 'panel_model.py',
            'roster.py', 'snapshot_adapter.py', 'source_classification.py',
            'stage_names.py', 'stats_core.py', 'native_pc_collector.py',
            'event_probe_store.js', 'event_probe_native_pc.js', 'event_probe_autochess.js', 'event_probe_runtime.js',
            'multiplayer_battle.py', 'autochess_context.py')
-MUMU_BACKEND = ('event_observer.py', 'mumu_observer.py', 'mumu_diagnostics.py', 'mumu_thread_guard.py',
-                'event_probe_android2791.js', 'mumu/event_probe_runtime.js', 'mumu/event_probe_store.js')
+MUMU_BACKEND = ('event_observer.py', 'mumu_observer.py', 'mumu_diagnostics.py',
+                'mumu/__init__.py', 'mumu/capture.py', 'mumu/binding.py', android_capture.BRIDGE)
 BACKEND = PC_BACKEND + MUMU_BACKEND
 
 
@@ -235,6 +236,25 @@ def assert_no_frida_payload(names):
         raise RuntimeError('Unexpected writer or Frida payload in PC ledger package: ' + ', '.join(bad))
 
 
+def stage_android_worker(collector, notices, *, binary=None, cache=None):
+    from mumu.native import build as arm
+    from native_pc.native_event_runtime import build as core
+    if binary is None:
+        binary = arm.OUTPUT
+        try:
+            # Reuse an exact, verified build. Only an implicit local cache may be rebuilt.
+            android_capture.material(ROOT, output=binary)
+        except (OSError, RuntimeError, ValueError):
+            cache = cache or core.DEFAULT_OUTPUT.parent / 'dependencies'
+            arm.build(binary, Path(cache).resolve(), os.environ.get('ANDROID_NDK_HOME', '.'), offline=False)
+    worker = android_capture.material(ROOT, output=binary)
+    for name in android_capture.PAYLOAD:
+        shutil.copy2(worker.binary.with_name(Path(name).name), collector / name)
+    shutil.copy2(worker.binary.with_name(arm.NOTICE), notices / arm.NOTICE)
+    if digest(collector / android_capture.PAYLOAD[0]) != worker.sha256:
+        raise ValueError('MuMu ARM64 component changed during packaging')
+
+
 def stage_native_hook_payload(binary, collector, notices):
     """Copy only an already-built, owning-source-validated native payload.
 
@@ -367,7 +387,7 @@ def verify_native_hooks_release(bundle, inputs, environment):
     script = """import frida, sys
 from pathlib import Path
 from event_probe import assemble_probe_source
-from event_observer import NativePcFridaObserver
+from event_observer import FridaEventObserver, NativePcFridaObserver
 from native_pc.frida_runtime import NativePcFridaRuntime
 from native_pc.frida_capture import capture_script
 from native_pc.internal_entry import pc_ledger_installed
@@ -382,7 +402,11 @@ pc = assemble_probe_source('native_pc')
 android = assemble_probe_source('mumu')
 assert material.release_sha256 and material.assembled.audit() == pc.audit()
 assert pc.audit()['settlement_writer'] == 'ledger' and pc.assembly_version == 5
-assert android.assembly_version == 3 and android.runtime_file != pc.runtime_file
+from mumu.capture import material as android_material
+from event_probe import MUMU_C8_CONTRACT
+assert android.assembly_version == 6 and android.assembled_sha256 == pc.assembled_sha256
+assert android_material(root).writer == android.audit()
+assert FridaEventObserver.contract is MUMU_C8_CONTRACT
 assert 'tkinter' not in sys.modules
 """
     subprocess.run([python, '-I', '-B', '-c', script], cwd=bundle, env=environment,
@@ -412,7 +436,7 @@ assert 'tkinter' not in sys.modules
                 worker_commands=list(commands), frida=FRIDA_VERSION,
                 effective_platform='native_pc', effective_backend='native', game_connected=False,
                 desktop_started=False, verified_backends=list(backends),
-                pc_settlement_version=8, mumu_assembly_version=3)
+                pc_settlement_version=8, mumu_assembly_version=6, mumu_settlement_version=8)
     return receipt
 
 
@@ -540,7 +564,7 @@ def verify_cooperative_candidate(bundle, inputs, environment):
 def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
           frida_gadget_archive=None, frida_server=None, frida_server_license=None, with_events=None,
           internal_backend=False, with_native_events=False, internal_event_cache=None,
-          with_native_hooks=False, native_hook_dll=None, native_hook_cache=None,
+          with_native_hooks=False, native_hook_dll=None, native_hook_cache=None, mumu_worker=None,
           with_native_study=False,
           dev_label=None, test_release_notes=False, game_assets_candidate=None):
     release_notes.version_key(version)
@@ -550,6 +574,8 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         raise ValueError('a development build must not consume an rc version; pin the baseline version instead')
     if with_events is None:
         with_events = not with_native_hooks
+    if not with_events and mumu_worker is not None:
+        raise ValueError('--mumu-worker requires the standard event package')
     if with_native_study and not with_native_hooks:
         raise ValueError('Settlement study requires the isolated PC development package')
     if with_native_hooks and dev_label is None:
@@ -692,6 +718,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
         license_file = internal_event_host.with_name('nlohmann-json-LICENSE.MIT')
         shutil.copy2(license_file, notices / license_file.name)
     if with_events:
+        stage_android_worker(collector, notices, binary=mumu_worker, cache=native_hook_cache)
         server_payload = bundle / FRIDA_SERVER_PATH
         server_payload.parent.mkdir()
         shutil.copy2(frida_server, server_payload)
@@ -757,9 +784,9 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     if with_native_hooks:
         readme = native_hooks_readme(version)
     elif with_events:
-        readme += ('\nPC 伤害账本\n'
-                   'Frida 和 ArkPie 均使用逐击账本，实际扣血、扣盾和角色归属分别核实，证据不全的项目仍会显示星号。\n'
-                   '原平台和采集器设置不变，旧战绩按原口径展示。MuMu 保持原有统计方式。\n')
+        readme += ('\n伤害账本\n'
+                   'MuMu、PC Frida 和 ArkPie 共用原生异步采集和逐击账本，实际扣血、扣盾和角色归属分别核实，证据不全的项目仍会显示星号。\n'
+                   '原平台和采集器设置不变，旧战绩按原口径展示。\n')
     (bundle / 'README.txt').write_text(readme, encoding='utf-8-sig')
     if notes_bytes is not None:
         (bundle / release_notes.NOTES_PATH).write_bytes(notes_bytes)
@@ -782,6 +809,7 @@ def build(output, *, version=DEFAULT_VERSION, python_zip=None, frida_wheel=None,
     if with_events:
         if not with_native_events:
             manifest['update_protocol'] = UPDATE_PROTOCOL
+        manifest[android_capture.COMPONENT] = android_capture.component(manifest['files'])
         manifest['frida_server'] = dict(path=FRIDA_SERVER_PATH, source=FRIDA_SERVER_URL, sha256=FRIDA_SERVER_SHA256)
     if with_native_hooks or with_events:
         manifest['pc_settlement_version'] = 8
@@ -910,6 +938,7 @@ def main():
     variants.add_argument('--with-native-events', action='store_true', help='build the candidate with both PC event backends')
     variants.add_argument('--with-native-hooks', action='store_true', help='build the isolated official-PC no-Frida startup-test candidate')
     parser.add_argument('--native-hook-dll', type=Path, help='existing native-hooks DLL with its build manifest and redistribution licenses')
+    parser.add_argument('--mumu-worker', type=Path, help='verified ARM64 worker with its build manifest and NDK notice')
     parser.add_argument('--native-hook-cache', type=Path, help='reuse pinned native hook build dependencies')
     parser.add_argument('--test-release-notes', action='store_true',
                         help='use the isolated changelog and public catalog for the 999.0.0 CI bundle')
@@ -933,7 +962,7 @@ def main():
           internal_backend=args.internal_events, with_native_events=args.with_native_events,
           internal_event_cache=args.internal_event_cache,
           with_native_hooks=args.with_native_hooks, native_hook_dll=args.native_hook_dll,
-          native_hook_cache=args.native_hook_cache, test_release_notes=args.test_release_notes,
+          native_hook_cache=args.native_hook_cache, mumu_worker=args.mumu_worker, test_release_notes=args.test_release_notes,
           game_assets_candidate=args.game_assets_candidate,
           dev_label=args.dev_label, with_native_study=args.with_native_study)
 

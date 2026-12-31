@@ -2,6 +2,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+import mumu_arm64_fakes as arm
 
 from connection import VersionStatus
 from collection_session import CollectionSession
@@ -41,7 +42,7 @@ def test_emulated_attach_failure_keeps_native_realm_untouched(monkeypatch, nativ
         NotSupportedError=NotSupportedError,
     ))
     active = collector(VersionStatus.COMPATIBLE)
-    active.core = SimpleNamespace(mc=SimpleNamespace(pid=17561))
+    arm.install(monkeypatch, active, pid=17561)
     observer = FridaEventObserver(active, '127.0.0.1:27043')
     with pytest.raises((NotSupportedError, RuntimeError), match=expected):
         observer.start()
@@ -145,7 +146,7 @@ def android_transport(monkeypatch, *, lose_during_load=False):
             self.notify = callback
 
         def load(self):
-            self.notify(dict(type='send', payload=dict(ready=True, arch='arm64')), None)
+            self.notify(dict(type='send', payload=arm.ready(pid=321)), None)
             if lose_during_load:
                 self.session.detach('connection-terminated')
 
@@ -153,6 +154,7 @@ def android_transport(monkeypatch, *, lose_during_load=False):
             assert not self.session.is_detached
             self.session.detach()
             assert not observer.should_reconnect_android()
+            return arm.stopped()
 
         def unload(self):
             assert not self.session.is_detached
@@ -164,7 +166,7 @@ def android_transport(monkeypatch, *, lose_during_load=False):
     monkeypatch.setitem(sys.modules, 'frida', SimpleNamespace(__version__='17.26.1'))
     observer = FridaEventObserver(collector(VersionStatus.COMPATIBLE), 'owned')
     monkeypatch.setattr(observer, '_attach_session', lambda _: Session())
-    monkeypatch.setattr(observer, '_probe_source', lambda: 'fixture')
+    arm.install(monkeypatch, observer.collector, pid=321)
     return observer
 
 
@@ -198,7 +200,7 @@ def test_android_attach_step_survives_teardown_without_changing_observer_result(
 @pytest.mark.parametrize('reason', ['connection-terminated', 'application-requested', 'device-lost'])
 def test_android_live_transport_loss_reconnects_but_cannot_ack_the_old_cursor(monkeypatch, reason):
     observer = android_transport(monkeypatch)
-    observer.collector.core = SimpleNamespace(mc=SimpleNamespace(pid=321))
+    assert observer.collector.core.mc.pid == 321
     observer.start()
     assert not observer.should_reconnect_android()
     observer._committed_sequence = 1
@@ -298,10 +300,12 @@ def test_native_pc_detach_does_not_request_android_reconnect():
     assert not observer.should_reconnect_android()
 
 
-def test_read_and_ack_timeouts_reuse_the_committed_cursor():
-    observer = FridaEventObserver(collector(VersionStatus.COMPATIBLE), 'unused')
+def test_read_and_ack_timeouts_reuse_the_committed_cursor(monkeypatch):
+    observer = FridaEventObserver(arm.install(monkeypatch), 'unused')
     observer.status = ObserverStatus.READY
-    observer.request_timeout = 0
+    observer._publication_token = '3:1'
+    observer._native_queue_generation = 1
+    observer.request_timeout = .05
     requests = []
     missed = {}
 
@@ -318,9 +322,10 @@ def test_read_and_ack_timeouts_reuse_the_committed_cursor():
             return
         response(missed[operation], {'error': 'late response'})
         if operation == 'read':
-            response(request, {'events': list(range(request['after'] + 1, request['through'] + 1))})
+            response(request, dict(arm.evidence(request['through']),
+                                   events=list(range(request['after'] + 1, request['through'] + 1))))
         else:
-            response(request, {'acknowledged': request['sequence'], 'error': None})
+            response(request, {'acknowledged': request['sequence'], 'error': None, 'queue_epoch': 1})
 
     observer.script = SimpleNamespace(post=post, is_destroyed=False)
     with pytest.raises(ObserverReadRetry, match='response timed out'):
@@ -343,12 +348,15 @@ def test_terminal_mark_uses_short_deadline_without_changing_normal_requests(monk
 
     def request(operation, **arguments):
         requests.append((operation, arguments))
-        return {'terminal_boundary': {'sequence': 1}}
+        return dict(arm.evidence(1), terminal_boundary={'sequence': 1})
 
-    monkeypatch.setattr(observer, '_request', request)
-    assert observer.read_terminal_mark() == {'terminal_boundary': {'sequence': 1}}
+    monkeypatch.setattr(observer, '_raw_request', request)
+    monkeypatch.setattr(observer.binding, 'bind_terminal_mark', lambda result: result)
+    monkeypatch.setattr(observer.binding, 'bind', lambda op, result: result)
+    assert observer.read_terminal_mark()['terminal_boundary'] == {'sequence': 1}
     observer.mark()
-    assert requests == [('mark', {'timeout': .5}), ('mark', {})]
+    assert requests == [('mark', dict(timeout=.5, sampling='terminal', native_publication_version=1)),
+                        ('mark', dict(timeout=None, sampling='fresh', native_publication_version=1))]
 
 
 def test_native_baseline_reads_only_the_watermark_before_releasing_the_prefix(monkeypatch):
@@ -380,6 +388,8 @@ def native_collector():
 def test_observer_reads_scope_preference_at_start_and_existing_marks(monkeypatch, platform):
     value = native_collector()
     value.diagnostics.platform = platform
+    if platform == 'mumu':
+        arm.install(monkeypatch, value)
     observer = NativePcFridaObserver(value) if platform == 'native_pc' else FridaEventObserver(value, 'fixture')
     calls, sources = [], []
     choices = [False]
@@ -396,16 +406,22 @@ def test_observer_reads_scope_preference_at_start_and_existing_marks(monkeypatch
 
     def request(self, operation, *, timeout=None, **arguments):
         calls.append((operation, timeout, arguments))
-        return dict(partial_damage_version=8, atomic_hp_settlement_version=8) if platform == "native_pc" else {}
+        if operation == 'configure_mode':
+            return dict(mode_control_version=1, applied=True, mode_epoch=1, desired_mode='all')
+        return dict(partial_damage_version=8, atomic_hp_settlement_version=8) if platform == "native_pc" else arm.evidence()
 
     if platform == 'native_pc':
         monkeypatch.setattr(NativePcFridaObserver, '_raw_request', request)
     else:
-        monkeypatch.setattr(FridaEventObserver, '_request', request)
+        monkeypatch.setattr(FridaEventObserver, '_raw_request', request)
     session = CollectionSession(None, None, collector=value, observer_factory=lambda *_: observer,
                                 frida_remote=None, autochess_enabled=lambda: choices[0])
     assert session._attach_observer()
-    assert sources[0].startswith('globalThis.arkdpsAutoChessMode = "local";\n')
+    if platform == 'native_pc':
+        assert sources[0].startswith('globalThis.arkdpsAutoChessMode = "local";\n')
+    else:
+        assert '"all":false' in sources[0] and observer._configuration['all'] is False
+        observer._release_staged_worker()
     observer.mark()
     choices[0] = True
     observer.mark()
@@ -415,6 +431,17 @@ def test_observer_reads_scope_preference_at_start_and_existing_marks(monkeypatch
         assert calls[0][2].pop('native_publication_version') == calls[1][2].pop('native_publication_version') == 1
         assert 0 < calls[-1][1] <= observer.request_timeout
         calls[-1] = (calls[-1][0], None, calls[-1][2])
+    else:
+        timeout = calls[-1][1]
+        assert 0 < timeout <= observer.request_timeout
+        assert calls == [
+            ('mark', None, dict(native_publication_version=1, sampling='fresh')),
+            ('configure_mode', None, dict(autochess_enabled=True)),
+            ('mark', None, dict(native_publication_version=1, sampling='fresh')),
+            ('mark', observer.terminal_mark_timeout, dict(native_publication_version=1, sampling='terminal')),
+            ('read', timeout, dict(after=0, through=42, publication_token='3:1')),
+        ]
+        return
     assert calls == [
         ('mark', None, {'autochess_enabled': False}),
         ('mark', None, {'autochess_enabled': True}),

@@ -3,17 +3,17 @@ from copy import deepcopy
 from event_probe import ObserverStatus, ReceiptAckOwner
 from dataclasses import dataclass
 import json
-import os
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, Lock
 from types import SimpleNamespace
 
-from connection import VersionStatus
-from event_probe import (MUMU_CONTRACT, NATIVE_PC_CONTRACT, NativePcBinding, ObserverReadRetry,
-                         ready_probe_modes, assemble_probe_source,
-                         request_capture_pause,
-                         reset_probe_cursor, commit_probe_prefix, check_round_start_range, read_probe_range)
+from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB, VersionStatus, event_queue_memory_mib
+from event_probe import (MUMU_C8_CONTRACT, NativePcBinding, ObserverReadRetry, StreamGap,
+                         ready_probe_modes, reset_probe_cursor, require_ledger_reply, native_queue_reset_receipt)
+from native_publication import NativePublication, NativeRequestRejected
+from mumu.binding import AndroidBinding
+from mumu import capture as arm64
 
 
 def _while_live(operation, released):
@@ -31,7 +31,7 @@ def _while_live(operation, released):
 
 def _android_session_closed(observer):
     session = observer.session
-    return (getattr(observer, 'contract', None) is MUMU_CONTRACT
+    return (getattr(observer, 'contract', None) is MUMU_C8_CONTRACT
             and session is not None and session.is_detached is True)
 
 
@@ -46,8 +46,10 @@ class _FridaAcceptedAck:
     terminal_key: str | None = None
 
 
-class FridaEventObserver(ReceiptAckOwner):
-    contract = MUMU_CONTRACT
+class FridaEventObserver(NativePublication, ReceiptAckOwner):
+    require_publication = True
+    _sampling_supported = _sampling_scheduler_supported = True
+    contract = MUMU_C8_CONTRACT
     provides_autochess_context = True
     # Frida decodes a fresh event list for every reply. The observer retains no
     # reference to those records after delivering the batch to the collector.
@@ -72,7 +74,12 @@ class FridaEventObserver(ReceiptAckOwner):
         self._reconnect_session = None
         self.detach_reason = None
         self.mumu_attach_step = None
-        self._thread_guard = None
+        self.binding = AndroidBinding(collector)
+        self._session_lifetime = None
+        self._staged = self._configuration = self._hello = None
+        self.configured_event_queue_memory_mib = DEFAULT_EVENT_QUEUE_MEMORY_MIB
+        self.effective_event_queue_memory_mib = None
+        self._reset_native_session()
         self._accepted_ack_receipt = None
         self._verified_terminal_read = None
         reset_probe_cursor(self)
@@ -82,14 +89,20 @@ class FridaEventObserver(ReceiptAckOwner):
         """Read the worker's latest preference at existing observation boundaries."""
         self._autochess_enabled = enabled
 
-    def _with_autochess_setting(self, source):
-        if self._autochess_enabled is None:
-            return source
-        mode = 'all' if self._autochess_enabled() else 'local'
-        return f'globalThis.arkdpsAutoChessMode = "{mode}";\n' + source
+    def _reset_native_session(self):
+        self._session_lifetime = object()
+        self._hello = None
+        self._native_queue_generation = None
+        self._native_queue_floor = 0
+        self.queue_recovery_generation = self._queue_reset_resume_floor = None
+        self._accepted_ack_receipt = self._verified_terminal_read = None
+        self._reset_publication()
+        self.binding.reset()
 
-    def _mark_options(self):
-        return {} if self._autochess_enabled is None else {'autochess_enabled': self._autochess_enabled()}
+    def set_event_queue_memory_mib(self, value):
+        if self.status != ObserverStatus.STOPPED:
+            raise RuntimeError('事件队列预算只能在启动前设置')
+        self.configured_event_queue_memory_mib = event_queue_memory_mib(value)
 
     request_timeout = 5.0
     terminal_mark_timeout = 0.5
@@ -106,46 +119,39 @@ class FridaEventObserver(ReceiptAckOwner):
                 '请重启设备端 Frida 服务后重连观察者。'
             ) from exc
 
-    def _start_thread_guard(self, frida):
-        """Keep Android 15's thread-name watcher from seeing Frida's own threads.
-
-        Best effort: leave ``_thread_guard`` as None whenever the device cannot
-        be queried or the watcher does not exist (Android 12 and tests).
-        """
-        self._thread_guard = None
-        collector = self.collector
-        core = getattr(collector, 'core', None)
-        mc = getattr(core, 'mc', None)
-        pid = getattr(mc, 'pid', None)
-        if not callable(getattr(mc, 'shell', None)) or type(pid) is not int or pid <= 0:
-            return
-        try:
-            import mumu_thread_guard
-            if (mumu_thread_guard.android_major(mc) or 0) < mumu_thread_guard.MIN_ANDROID_MAJOR:
-                return
-            scanner = mumu_thread_guard.find_scan_thread(mc, pid)
-            if scanner is not None:
-                mumu_thread_guard.wait_for_scan_pass(mc, pid, scanner)
-            guard = mumu_thread_guard.ThreadNameGuard(frida, self.remote, pid)
-            guard.attach()
-            self._thread_guard = guard
-            guard.scan()
-        except Exception:
-            self._thread_guard = None
-
-    def _scan_thread_guard(self):
-        guard = getattr(self, '_thread_guard', None)
-        if guard is not None:
-            guard.scan()
-
     def _probe_source(self):
-        from collector import android_event_layout
+        worker = arm64.material()
+        options = self._mark_options()
+        self._configuration = arm64.configuration(
+            self.collector, worker, self.configured_event_queue_memory_mib, options)
+        self._configured_options = tuple(sorted(options.items()))
+        self._probe_source_manifest = dict(worker.writer,
+            android_battle_layout=self._configuration['layout'], native_sha256=worker.sha256,
+            bridge_sha256=worker.bridge_sha256)
+        self.collector._check_process_identity()
+        self._staged = arm64.StagedWorker(self.collector.core.mc)
+        self._staged.push(worker)
+        return worker.source(self._staged.path, self._configuration)
 
-        assembled = assemble_probe_source('mumu')
-        layout = android_event_layout(getattr(self.collector, 'android_build', None))
-        self._probe_source_manifest = dict(assembled.audit(), android_battle_layout=layout)
-        prefix = 'globalThis.arkdpsAndroidBattleLayout = ' + json.dumps(layout, separators=(',', ':')) + ';\n'
-        return self._with_autochess_setting(prefix + assembled.source)
+    def _admit_worker(self):
+        hello = self._hello
+        required = ('native_android_worker_version', 'native_mark_scheduler_version', 'native_sampling_version',
+                    'mode_control_version', 'native_capture_pause_version', 'capture_pause_version',
+                    'terminal_read_version', 'event_queue_memory_version', 'queue_epoch')
+        if (type(hello) is not dict or hello.get('ready') is not True or hello.get('error')
+                or hello.get('interceptor') != 'frida' or hello.get('arch') != 'arm64'
+                or any(type(hello.get(key)) is not int or hello[key] != 1 for key in required)
+                or type(hello.get('native_process_pid')) is not int
+                or hello['native_process_pid'] != self._configuration['pid']
+                or hello.get('native_writer_sha256') != self._configuration['writer']
+                or type(hello.get('effective_event_queue_memory_mib')) is not int
+                or hello['effective_event_queue_memory_mib'] != self.configured_event_queue_memory_mib):
+            raise RuntimeError('MuMu 原生组件未确认当前进程、版本或完整采集能力')
+        self._native_queue_generation = hello['queue_epoch']
+        self.effective_event_queue_memory_mib = hello['effective_event_queue_memory_mib']
+        self.probe_modes = ready_probe_modes(hello)
+        self.probe_modes.update({key: hello[key] for key in required})
+        self.probe_modes['probe_source'] = dict(self._probe_source_manifest)
 
     def _wake_request(self):
         with self._request_lock:
@@ -163,14 +169,15 @@ class FridaEventObserver(ReceiptAckOwner):
         elif isinstance(payload, dict) and payload.get('kind') == 'arkdps-event-response':
             with self._request_lock:
                 pending = self._pending_request
-                if pending is not None and pending.id == payload.get('id'):
+                if (pending is not None and not pending.done.is_set()
+                        and type(payload.get('id')) is int and pending.id == payload['id']):
                     pending.response = payload.get('result')
                     pending.done.set()
         elif isinstance(payload, dict) and payload.get('ready'):
-            self.probe_modes = ready_probe_modes(payload)
-            if self._probe_source_manifest:
-                self.probe_modes["probe_source"] = dict(self._probe_source_manifest)
-            self.ready.set()
+            if self.status == ObserverStatus.ATTACHING and not self.ready.is_set():
+                self.probe_modes.update(ready_probe_modes(payload))
+                self._hello = payload
+                self.ready.set()
 
     def _detached(self, reason, crash=None, *_args):
         with self._request_lock:
@@ -178,7 +185,7 @@ class FridaEventObserver(ReceiptAckOwner):
                 return
             # An explicit session.detach() by another owner also reports
             # application-requested. Our own stop marks STOPPED before RPC.
-            if (self.contract is MUMU_CONTRACT and self.status == ObserverStatus.READY
+            if (self.contract is MUMU_C8_CONTRACT and self.status == ObserverStatus.READY
                     and crash is None and self._ack_error is None
                     and reason in ('application-requested', 'connection-terminated', 'device-lost')):
                 self._reconnect_session = self.session
@@ -198,31 +205,27 @@ class FridaEventObserver(ReceiptAckOwner):
                 and self._reconnect_session is not None and _android_session_closed(self))
 
     def _session_callback(self, callback):
-        if self.contract is not MUMU_CONTRACT:
-            return callback
-        lifetime = self._cursor_lifetime
+        lifetime = self._session_lifetime
 
         def current(value, detail=None):
-            if self._cursor_lifetime is lifetime and self.status != ObserverStatus.STOPPED:
+            if self._session_lifetime is lifetime and self.status != ObserverStatus.STOPPED:
                 callback(value, detail)
 
         return current
 
     def start(self):
-        if self.status != ObserverStatus.STOPPED or self.session is not None:
+        if (self.status != ObserverStatus.STOPPED or self.session is not None or self.script is not None
+                or self._staged is not None):
             raise RuntimeError('observer is already started')
-        root = Path(__file__).resolve().parent
-        if self.contract is NATIVE_PC_CONTRACT or (root.parent / 'metadata' / 'release.json').is_file():
-            # This module ships only in the standard dual-platform package.
-            # Refuse retired experimental installations before attachment.
-            from native_pc.internal_entry import require_pc_ledger
-            require_pc_ledger(root)
+        from native_pc.internal_entry import require_pc_ledger
+        require_pc_ledger(Path(__file__).resolve().parent)
         self.mumu_attach_step = None
         diagnostics = self.collector.diagnostics
         if not diagnostics.connection_ok or diagnostics.version_status != VersionStatus.COMPATIBLE:
             self.status = ObserverStatus.INCOMPATIBLE
             raise RuntimeError('a build-checked collector connection is required')
         reset_probe_cursor(self)
+        self._reset_native_session()
         self.status = ObserverStatus.ATTACHING
         self._reconnect_session = None
         self.target_detached = False
@@ -236,45 +239,30 @@ class FridaEventObserver(ReceiptAckOwner):
             import frida
             if frida.__version__ != '17.26.1':
                 raise RuntimeError('Frida 17.26.1 is required')
-            # Last operation reached by the host, not a claim about the
-            # point of process death. Detach notifications can arrive late.
-            android = self.contract is MUMU_CONTRACT
-            if android:
-                self._start_thread_guard(frida)
-                self.mumu_attach_step = 'session'
-            self.session = self._attach_session(frida)
-            self._scan_thread_guard()
-            self.session.on('detached', self._session_callback(self._detached))
-            if android:
-                self.mumu_attach_step = 'prepare_script'
+            self.mumu_attach_step = 'prepare_script'
             source = self._probe_source()
-            if os.environ.get('ARKDPS_TRACE_HP_CONTEXT') == '1':
-                source = 'globalThis.arkdpsTraceHpContext = true;\n' + source
-                if os.environ.get('ARKDPS_TRACE_NESTED_PARENT') == '1':
-                    source = 'globalThis.arkdpsTraceNestedParent = true;\n' + source
-            if os.environ.get('ARKDPS_COALESCE_ENEMY_HP') == '0':
-                source = 'globalThis.arkdpsCoalesceEnemyHp = false;\n' + source
             self._probe_source_manifest['submitted_sha256'] = sha256(source.encode('utf-8')).hexdigest()
             self.probe_modes['probe_source'] = dict(self._probe_source_manifest)
-            if android:
-                self.mumu_attach_step = 'create_script'
+            self.mumu_attach_step = 'session'
+            self.session = self._attach_session(frida)
+            self.session.on('detached', self._session_callback(self._detached))
+            self.mumu_attach_step = 'create_script'
             self.script = self.session.create_script(source)
             self.script.on('message', self._session_callback(self._message))
-            self._scan_thread_guard()
-            if android:
-                self.mumu_attach_step = 'load_script'
+            self.mumu_attach_step = 'load_script'
             self.script.load()
-            self._scan_thread_guard()
-            if android:
-                self.mumu_attach_step = 'wait_ready'
-            notified = self.ready.wait(20)
+            self.mumu_attach_step = 'wait_ready'
+            notified = self.ready.wait(65)
+            if not notified or self.error:
+                raise RuntimeError(self.error or 'observer did not become ready')
+            self._admit_worker()
+            self._release_staged_worker()
+            self.collector._check_process_identity()
             with self._request_lock:
-                if (not notified or self.error or self.status != ObserverStatus.ATTACHING
-                        or _android_session_closed(self)):
+                if self.error or self.status != ObserverStatus.ATTACHING or _android_session_closed(self):
                     raise RuntimeError(self.error or 'observer did not become ready')
                 self.status = ObserverStatus.READY
-                if android:
-                    self.mumu_attach_step = 'ready'
+                self.mumu_attach_step = 'ready'
         except Exception as exc:
             self.error = str(exc)
             try:
@@ -283,7 +271,33 @@ class FridaEventObserver(ReceiptAckOwner):
                 self.status = ObserverStatus.FAILED
             raise
 
-    def _request(self, operation, *, timeout=None, **arguments):
+    def _raw_request(self, operation, *, timeout=None, **arguments):
+        result = self._post_request(operation, timeout=timeout, **arguments)
+        if 'native_request_error' in result:
+            raise NativeRequestRejected.from_result(result)
+        epoch = result.pop('queue_epoch', None)
+        expected = self._native_queue_generation
+        if operation == 'queue_reset' and native_queue_reset_receipt(result.get('native_queue_reset')):
+            expected += 1
+        if type(epoch) is not int or epoch != expected:
+            raise StreamGap('MuMu 回复不属于当前事件队列世代')
+        if result.get('retry') is True and result.get('mark_retry_reason') == 'native_queue_recovery_required':
+            generation = result.get('native_queue_generation')
+            if type(generation) is not int or generation != expected:
+                raise StreamGap('MuMu 原生队列恢复缺少世代身份')
+            self.queue_recovery_generation = generation
+            raise ObserverReadRetry('MuMu 原生事件队列等待恢复')
+        return require_ledger_reply(operation, result, 'MuMu')
+
+    def recover_event_queue(self):
+        generation = self.queue_recovery_generation
+        if generation is None:
+            return None
+        receipt = self._reset_queue(generation)
+        self._accepted_ack_receipt = self._verified_terminal_read = None
+        return receipt
+
+    def _post_request(self, operation, *, timeout=None, **arguments):
         script = self.script
         if self.status != ObserverStatus.READY or script is None:
             if self.should_reconnect_android():
@@ -326,39 +340,21 @@ class FridaEventObserver(ReceiptAckOwner):
             with self._request_lock:
                 self._pending_request = None
 
-    def mark(self):
-        return self._request('mark', **self._mark_options())
-
-    @property
-    def capture_pause_supported(self):
-        version = self.probe_modes.get('capture_pause_version')
-        return type(version) is int and version == 1
-
-    def set_capture_paused(self, paused, revision):
-        return request_capture_pause(self, paused, revision)
-
-    def mark_with_presence(self):
-        return self._request('mark', with_presence=True, **self._mark_options())
-
-    def read_terminal_mark(self):
-        # The battle already ended. An optional proof must not hold up archiving.
-        return self._request('mark', timeout=self.terminal_mark_timeout, **self._mark_options())
-
-    def read_through(self, sequence):
-        return self._read_event_range(self._committed_sequence, sequence)
-
     def read_event_window(self, after, through):
-        return self._read_event_range(after, through)
+        # The diagnostic window may start later than the undelivered prefix.
+        # Fetch it contiguously. The window reader checks and selects its own range.
+        first = max(self._native_queue_floor, self._committed_sequence)
+        if type(after) is not int or after < first:
+            raise StreamGap('MuMu 事件窗口早于当前可读前缀')
+        return self._read_range(first, through)
 
-    def read_baseline(self, sequence):
-        return self._read_event_range(sequence, sequence)
-
-    def read_round_start_range(self, after, through):
-        check_round_start_range(self, after)
-        return self._read_event_range(after, through)
-
-    def _read_event_range(self, after, through):
-        return read_probe_range(self, after, through)
+    def read_terminal_tail(self, after, *, deadline=None):
+        self._verified_terminal_read = None
+        state = self._accepted_ack_state()
+        result = super().read_terminal_tail(after, deadline=deadline)
+        if state is not None and state == self._accepted_ack_state():
+            self._verified_terminal_read = result['sequence'], deepcopy(result['terminal_boundary']), state
+        return result
 
     def _accepted_ack_state(self):
         """Actual attached source identity, with no event or sampling reads."""
@@ -467,10 +463,10 @@ class FridaEventObserver(ReceiptAckOwner):
             return None
         return self.commit_events(sequence)
 
-    def commit_events(self, sequence):
-        """Advance the host cursor and report whether the producer confirmed it."""
-        return commit_probe_prefix(self, sequence,
-            mismatch='observer acknowledgement did not match the committed watermark')
+    def _release_staged_worker(self):
+        if self._staged is not None:
+            self._staged.release()
+            self._staged = None
 
     def _release(self):
         self._reconnect_session = None
@@ -497,16 +493,12 @@ class FridaEventObserver(ReceiptAckOwner):
                     interrupted = exc
             else:
                 setattr(self, name, None)
-        guard = getattr(self, '_thread_guard', None)
-        if guard is not None:
-            try:
-                guard.release()
-            except BaseException as exc:
-                errors['thread_guard'] = str(exc)
-                if not isinstance(exc, Exception):
-                    interrupted = exc
-            else:
-                self._thread_guard = None
+        try:
+            self._release_staged_worker()
+        except BaseException as exc:
+            errors['staging'] = str(exc)
+            if not isinstance(exc, Exception):
+                interrupted = exc
         self.cleanup_errors = errors
         if interrupted is not None:
             raise interrupted
@@ -518,7 +510,14 @@ class FridaEventObserver(ReceiptAckOwner):
         self.status = ObserverStatus.STOPPED
         try:
             if self.script is not None and was_ready:
-                _while_live(lambda: self.script.exports_sync.stop(),
+                def stop_worker():
+                    result = self.script.exports_sync.stop()
+                    if (type(result) is not dict or result.get('native_quiet') is not True
+                            or type(result.get('active')) is not int or result['active'] != 0
+                            or result.get('error') or type(result.get('queue_epoch')) is not int
+                            or result['queue_epoch'] != self._native_queue_generation):
+                        raise RuntimeError('MuMu 原生组件未确认停机')
+                _while_live(stop_worker,
                             lambda: self.script.is_destroyed or _android_session_closed(self))
         finally:
             self._release()

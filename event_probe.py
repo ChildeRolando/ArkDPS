@@ -58,7 +58,7 @@ class AssembledProbeSource:
                       context_source_sha256=self.context_source_sha256,
                       store_file=self.store_file, store_sha256=self.store_sha256,
                       store_source_sha256=self.store_source_sha256)
-        if self.assembly_version == 5:
+        if self.assembly_version in (5, 6):
             result['settlement_writer'] = 'ledger'
         return result
 
@@ -66,10 +66,11 @@ class AssembledProbeSource:
 def assemble_probe_source(platform, *, directory=None, read_file=None):
     """Pick the writer by platform before reading any module. Never try a second writer."""
     directory = Path(__file__).resolve().parent if directory is None else Path(directory)
-    if platform == 'native_pc':
-        version, adapter_name = 5, 'event_probe_native_pc.js'
+    if platform in ('native_pc', 'mumu'):
+        version, adapter_name = (6 if platform == 'mumu' else 5), 'event_probe_native_pc.js'
         store_name, runtime_name = 'event_probe_store.js', 'event_probe_runtime.js'
-    elif platform == 'mumu':
+    elif platform == 'mumu_v7_archive':
+        # Offline evidence only. Neither live observer can select this writer.
         if not (directory / 'mumu').is_dir():
             raise ValueError('missing isolated MuMu writer')
         version, adapter_name = 3, 'event_probe_android2791.js'
@@ -89,7 +90,7 @@ def assemble_probe_source(platform, *, directory=None, read_file=None):
     adapter, runtime = normalize(adapter_bytes), normalize(runtime_bytes)
     if not adapter.startswith('// ArkDPS event probe adapter v1; loaded with event_probe_runtime.js.\n'):
         raise ValueError('unsupported event probe adapter source format')
-    context_name = 'event_probe_autochess.js'
+    context_name = 'mumu/event_probe_autochess.js' if version == 3 else 'event_probe_autochess.js'
     context_bytes = read(directory / context_name)
     context = normalize(context_bytes)
     store_bytes = read(directory / store_name)
@@ -1318,13 +1319,17 @@ def atomic_hp_settlement_capability(source):
 
 
 def require_pc_ledger_reply(operation, result):
-    """Live PC data is C8 only. Controls and historical reads do not mint payments."""
+    return require_ledger_reply(operation, result, 'PC')
+
+
+def require_ledger_reply(operation, result, platform):
+    """Live data is C8 only. Controls and historical reads do not mint payments."""
     if operation in ('mark', 'read', 'terminal_read'):
         control_only = (isinstance(result, dict) and not result.get('events')
                         and result.get('terminal_boundary') is None
                         and (result.get('retry') is True or result.get('stopped') is True or result.get('error')))
         if not control_only and atomic_hp_settlement_capability(result) != 8:
-            raise StreamGap('PC 实时账本缺少 C8 版本声明，已拒绝本次采样。')
+            raise StreamGap(f'{platform} 实时账本缺少 C8 版本声明，已拒绝本次采样。')
     return result
 
 
@@ -1368,7 +1373,7 @@ def _round_start_quality(quality, current_mark):
 
 
 def native_battle_start_boundary(payload):
-    """A real ordinary-PC playing transition, never an inferred zero clock."""
+    """A real native playing transition, never an inferred zero clock."""
     point = payload.get('initial_boundary') if isinstance(payload, dict) else None
     if not isinstance(point, dict):
         return None
@@ -1386,7 +1391,7 @@ def native_battle_start_boundary(payload):
             fields |= {'acknowledged_sequence', 'previous_native_generation', 'previous_damage_settlement_scope'}
     if (set(point) != fields
             or type(version) is not int or version not in (1, 2)
-            or point.get('source') != 'native-pc-producer'
+            or point.get('source') not in ('native-pc-producer', 'native-android-producer')
             or point.get('method') != 'BattleController.set_state' or point.get('phase') != 'leave'
             or type(point.get('state')) is not int or point['state'] != 2 or point.get('hooks_ready') is not True
             or any(type(point.get(key)) is not int or point[key] != 0
@@ -1445,7 +1450,7 @@ def _native_start_mode_matches(point, drained, mark):
 
 
 def verified_native_battle_start(sample, drained, mark):
-    """Validate a retained ordinary-PC prefix without changing native snapshots."""
+    """Validate a retained native prefix without changing native snapshots."""
     fields = ('native_battle_start_events', 'native_battle_start_events_complete')
     if not isinstance(drained, dict) or not any(key in drained for key in fields):
         return None
@@ -1459,8 +1464,11 @@ def verified_native_battle_start(sample, drained, mark):
             raise StreamGap('missing native battle-start acknowledgement')
     metadata = sample.get('battle_metadata') or {}
     contract = contract_for(sample=sample, descriptor=drained.get('probe_contract'))
-    if (metadata.get('platform') != 'native_pc' or type(sample.get('state')) is not int or sample['state'] != 2
-            or not isinstance(contract, NativePcProbeContract) or sample.get('autochess_context')
+    android = contract is MUMU_C8_CONTRACT
+    if (metadata.get('platform') != ('android' if android else 'native_pc')
+            or point['source'] != ('native-android-producer' if android else 'native-pc-producer')
+            or type(sample.get('state')) is not int or sample['state'] != 2
+            or not (android or isinstance(contract, NativePcProbeContract)) or sample.get('autochess_context')
             or not isinstance(mark, dict) or native_battle_start_boundary(mark) != point
             or not _native_start_mode_matches(point, drained, mark)
             or drained.get('events') != [] or drained.get('error') or drained.get('retry') or drained.get('stopped')
@@ -1472,7 +1480,7 @@ def verified_native_battle_start(sample, drained, mark):
             or point['native_stage_id'] != metadata.get('stage_id')
             or type(mark.get('epoch')) is not int or mark['epoch'] < point['epoch']
             or not _round_start_integer(mark.get('sequence')) or not start <= mark['sequence'] <= start + _ROUND_START_PREFIX_LIMIT
-            or not _native_pc_mark_binding_valid(sample, mark)
+            or not (android_journal_identity(sample, mark) if android else _native_pc_mark_binding_valid(sample, mark))
             or any(type(drained.get(key)) is not int or drained[key] != expected for key, expected in (
                 ('native_battle_start_read_after', start), ('native_battle_start_read_through', mark['sequence']),
                 ('native_battle_start_committed_sequence', start)))
@@ -2877,16 +2885,67 @@ class MuMuAutoChessProbeContract(ProbeContract):
         _validate_autochess_scope(sample, payloads, lambda payload: _android_autochess_scope_key(sample, payload))
 
 
+def android_journal_identity(sample, payload):
+    """Independently match the five guarded Android roots, process, stage and clock."""
+    if not isinstance(sample, dict) or not isinstance(payload, dict):
+        return False
+    metadata = sample.get('battle_metadata') or {}
+    session = sample.get('native_session', sample.get('session'))
+    try:
+        controller, native = sample['battle_identity']
+        boot, ticks, pid, owner, stats, level = session.rsplit(':', 5)
+        roots = payload['native_identity']
+        expected = controller, native, sample['observer_logger'], int(stats), int(level)
+        fixed = payload['native_fixed_time']
+        frame = payload['native_frame']
+        return (metadata.get('platform') == 'android' and bool(boot)
+                and boot.isascii() and ticks.isdecimal() and int(ticks) > 0
+                and type(payload['native_process_pid']) is int and payload['native_process_pid'] == int(pid) > 0
+                and 'native_process_created_filetime' not in payload and int(owner) == controller
+                and set(roots) == set(NativeJournalBinding._roots)
+                and all(type(value) is int and 0x10000 <= value <= 0x7fffffffffff and value % 8 == 0
+                        and type(roots[name]) is str and roots[name] == hex(value)
+                        for name, value in zip(NativeJournalBinding._roots, expected))
+                and payload['native_session'] == session
+                and isinstance(metadata['source_build'], str) and metadata['source_build'].startswith('android:')
+                and payload['source_build'] == metadata['source_build']
+                and type(metadata['stage_id']) is str and bool(metadata['stage_id'])
+                and payload['native_stage_id'] == metadata['stage_id']
+                and type(payload['native_generation']) is int and 0 <= payload['native_generation'] < 2**53
+                and type(frame) is int and 0 <= frame < 2**53
+                and type(fixed) is str and re.fullmatch(r'[0-9]{1,19}', fixed) is not None
+                and int(fixed) <= 0x7fffffffffffffff
+                and ('frame' not in payload or (type(payload['frame']) is int and payload['frame'] == frame))
+                and ('game_time' not in payload or (type(payload['game_time']) in (int, float)
+                     and payload['game_time'] == int(fixed) / (1 << 32))))
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+@dataclass(frozen=True)
+class MuMuC8ProbeContract(MuMuAutoChessProbeContract):
+    def validate_binding(self, sample, *payloads):
+        if (any(not android_journal_identity(sample, payload) for payload in payloads)
+                or len({payload['native_generation'] for payload in payloads}) > 1):
+            raise StreamGap('MuMu 原生事件与独立读取的战局、构建或时钟不匹配')
+        if sample.get('autochess_context'):
+            super().validate_binding(sample, *payloads)
+
+    def terminal_identity_matches(self, sample, boundary):
+        self.validate_binding(sample, boundary)
+        return True
+
+
+MUMU_C8_CONTRACT = MuMuC8ProbeContract('mumu-arm64-c8-v1', True, True, True, True, True)
 LEGACY_CONTRACT = ProbeContract('legacy-events')
-# Existing MuMu queue/baseline/replay/ack semantics remain unchanged. Current
-# probes require explicit quality, independently of those source-proof choices.
+# Historical MuMu recordings keep their original queue and quality contract.
 MUMU_CONTRACT = ProbeContract('frida-events-v1', strict_quality=True)
 NATIVE_PC_CONTRACT = NativePcProbeContract('native-pc-frida-v1', True, True, True, True, True)
 NATIVE_PC_LIVE_CONTRACT = NativePcLiveProbeContract('native-pc-live-v1', True, True, True, True, True)
 MUMU_AUTOCHESS_CONTRACT = MuMuAutoChessProbeContract(
     'mumu-autochess-frida-v1', True, True, True, False, True)
 _CONTRACTS = {c.name: c for c in (LEGACY_CONTRACT, MUMU_CONTRACT, NATIVE_PC_CONTRACT,
-                                  NATIVE_PC_LIVE_CONTRACT, MUMU_AUTOCHESS_CONTRACT)}
+                                  NATIVE_PC_LIVE_CONTRACT, MUMU_AUTOCHESS_CONTRACT, MUMU_C8_CONTRACT)}
 
 
 def _validate_contract(contract):
@@ -2943,6 +3002,10 @@ def contract_for(probe=None, sample=None, descriptor=None):
                 raise StreamGap('native PC probe contract cannot weaken verified proof')
             return contract
         return NATIVE_PC_CONTRACT
+    if contract is MUMU_C8_CONTRACT:
+        if isinstance(metadata, dict) and metadata.get('platform') != 'android':
+            raise StreamGap('MuMu 原生采集缺少 Android 身份')
+        return contract
     if (isinstance(metadata, dict) and metadata.get('platform') == 'android'
             and native_autochess_context_bound(sample)):
         return MUMU_AUTOCHESS_CONTRACT
@@ -3133,8 +3196,8 @@ def terminal_tail_ingest_mark(sample, anchor, fence, raw, drained):
     return dict(fence, **capability)
 
 
-class NativePcBinding:
-    """Map raw Windows evidence to the collector's verified battle identity."""
+class NativeJournalBinding:
+    """Share generation and terminal fences. Each platform proves its own origin."""
     def __init__(self, collector):
         self.collector = collector
         self.generation_sessions, self.session_generations = {}, {}
@@ -3195,26 +3258,12 @@ class NativePcBinding:
         try:
             self._terminal_mark_valid(mark)
             from event_stream import baseline_barrier
-            baseline_barrier(mark, sample, mark, contract=NATIVE_PC_CONTRACT)
-            process = self.collector.process
-            birth = process.process_instance
-            if (not isinstance(birth, (tuple, list)) or len(birth) != 2
-                    or any(type(value) is not int or value <= 0 for value in birth)
-                    or process.pid != birth[0] or mark['native_process_pid'] != birth[0]
-                    or not process.process_alive()
-                    or self.collector.diagnostics.version_actual != mark['source_build']
-                    or (sample.get('battle_metadata') or {}).get('stage_id') != mark['native_stage_id']):
-                raise RuntimeError('terminal cache process, stage or build is not independently bound')
+            baseline_barrier(mark, sample, mark, contract=self.contract)
+            birth = self._verified_birth(sample, mark)
             candidate = self._pending_generation_binding
             if (candidate is not None and candidate['generation'] == mark['native_generation']
                     and candidate['native_session'] == mark['native_session']
-                    and 'serial' in candidate
-                    and candidate['process_instance'] == tuple(birth)
-                    and candidate['source_build'] == mark['source_build']
-                    and candidate['stage'] == mark['native_stage_id']
-                    and candidate['identity'] == tuple(int(mark['native_identity'][key], 16) for key in self._roots)
-                    and (sample.get('native_window_guard') or {}).get('battle_serial') == candidate['serial']
-                    and _native_pc_mark_binding_valid(sample, mark)):
+                    and self._proposal_matches(candidate, sample, mark, birth)):
                 generation = candidate['generation']
                 previous_session = self.generation_sessions.get(generation)
                 previous_generation = self.session_generations.get(candidate['native_session'])
@@ -3286,9 +3335,7 @@ class NativePcBinding:
         if self._terminal_cache is None:
             raise RuntimeError('raw terminal boundary has no independently ingested watermark binding')
         birth, mark = self._terminal_cache
-        process = self.collector.process
-        if (process is None or tuple(process.process_instance) != birth or process.pid != birth[0]
-                or not process.process_alive() or self.collector.diagnostics.version_actual != mark['source_build']):
+        if not self._birth_matches(birth, mark):
             self._terminal_cache = None
             raise RuntimeError('terminal process birth or build changed')
         for key in (*self._terminal_fields, 'native_autochess_context'):
@@ -3326,9 +3373,7 @@ class NativePcBinding:
         if self._terminal_cache is None:
             raise RuntimeError('terminal tail has no independently ingested watermark binding')
         birth, cached = self._terminal_cache
-        process = self.collector.process
-        if (process is None or tuple(process.process_instance) != birth or process.pid != birth[0]
-                or not process.process_alive() or self.collector.diagnostics.version_actual != cached['source_build']):
+        if not self._birth_matches(birth, cached):
             self._terminal_cache = None
             raise RuntimeError('terminal tail process birth or build changed')
         candidate = result.get('terminal_boundary')
@@ -3382,38 +3427,31 @@ class NativePcBinding:
                 detail = ('采样开始时有未完成的战斗回调' if result.get('mark_retry_reason') == 'callback_pending_at_start'
                           else '采样结束时仍有未完成的战斗回调')
                 if operation == 'mark':
-                    raise CallbackBusyMark(f'PC 事件来源 {operation} · {detail}')
+                    raise CallbackBusyMark(f'{self.platform} 事件来源 {operation} · {detail}')
             if not detail and operation == 'mark' and type(result.get('native_frame')) is int:
                 detail = '独立战局时钟与采样标记未能对齐'
             retry = (PublicationPending if operation == 'mark'
                      and result.get('mark_retry_reason') == 'native_fresh_publication_not_ready'
                      else ObserverReadRetry)
-            raise retry(f'PC 事件来源 {operation} · {detail}' if detail else
-                        f'PC 事件来源 {operation} 战局或时钟正在变化，请重试当前采集')
+            raise retry(f'{self.platform} 事件来源 {operation} · {detail}' if detail else
+                        f'{self.platform} 事件来源 {operation} 战局或时钟正在变化，请重试当前采集')
         generation = result.get('native_generation')
         if type(generation) is not int or generation < 0:
-            raise RuntimeError('PC 事件来源 缺少事件世代')
+            raise RuntimeError(f'{self.platform} 事件来源 缺少事件世代')
         frame = result.get('native_frame', result.get('frame'))
         fixed_time = result.get('native_fixed_time')
         if (not isinstance(fixed_time, str) or not fixed_time.isdecimal()
                 or len(fixed_time) > 20 or int(fixed_time) > 0x7FFFFFFFFFFFFFFF):
-            raise RuntimeError('PC 事件来源 缺少精确逻辑时钟')
+            raise RuntimeError(f'{self.platform} 事件来源 缺少精确逻辑时钟')
         game_time = int(fixed_time) / (1 << 32)
         if operation == 'mark' and (result.get('frame') != frame or result.get('game_time') != game_time):
-            raise RuntimeError('PC 事件来源 标记与原始逻辑时钟不一致')
+            raise RuntimeError(f'{self.platform} 事件来源 标记与原始逻辑时钟不一致')
         from collector import ProcessChanged, SampleUnavailable, UnsupportedVersion
         try:
             values = dict(frame=frame, game_time=game_time, native_identity=result.get('native_identity'),
                           native_stage_id=result.get('native_stage_id'),
                           native_process_pid=result.get('native_process_pid'), native_fixed_time=fixed_time)
-            scoped_binding = getattr(self.collector, 'observer_binding_with_scope', None)
-            if callable(scoped_binding):
-                binding, scope = scoped_binding(**values,
-                    generation_binding=self._generation_bindings.get(generation),
-                    allow_reset_prediction=bool(self.generation_sessions
-                        and generation > max(self.generation_sessions)))
-            else:
-                binding, scope = self.collector.observer_binding(**values), {}
+            binding, scope = self._propose(values, generation)
         except (ProcessChanged, UnsupportedVersion):
             raise
         except SampleUnavailable as exc:
@@ -3421,7 +3459,7 @@ class NativePcBinding:
         session = binding['native_session']
         previous = self.generation_sessions.get(generation)
         if previous is not None and previous != session:
-            raise RuntimeError('PC 事件来源 事件世代与已确认战局不一致')
+            raise RuntimeError(f'{self.platform} 事件来源 事件世代与已确认战局不一致')
         previous_generation = self.session_generations.get(session)
         candidate = self._pending_generation_binding
         if (candidate is not None and candidate['generation'] == generation
@@ -3433,11 +3471,11 @@ class NativePcBinding:
                 # independent sampler transition. No committed map or ACK moves.
                 self._pending_generation_binding = None
                 raise ObserverReadRetry('PC 未确认事件世代候选已被独立战局更新，请重采')
-            raise RuntimeError('PC 事件来源 事件世代与已确认战局不一致')
+            raise RuntimeError(f'{self.platform} 事件来源 事件世代与已确认战局不一致')
         if (previous_generation is not None and previous_generation != generation
                 or candidate is not None and candidate['native_session'] == session
                 and candidate['generation'] != generation):
-            raise RuntimeError('PC 原生战局未能区分已观察到的新事件世代，当前事件覆盖已中断')
+            raise RuntimeError(f'{self.platform} 原生战局未能区分已观察到的新事件世代，当前事件覆盖已中断')
         # Binding is only a proposal. Publish the bijection after an independently
         # guarded sample actually ingested this mark (remember_verified_mark).
         proposal = dict(scope, **dict(binding, generation=generation))
@@ -3447,3 +3485,46 @@ class NativePcBinding:
             bound['terminal_boundary'] = self._bound_terminal(result['terminal_boundary'], bound)
         self._pending_generation_binding = proposal
         return bound
+
+
+class NativePcBinding(NativeJournalBinding):
+    """Resolve the Windows process birth and independently guarded serial."""
+    platform = 'PC'
+    contract = NATIVE_PC_CONTRACT
+
+    def _verified_birth(self, sample, mark):
+        process = self.collector.process
+        birth = process.process_instance
+        if (not isinstance(birth, (tuple, list)) or len(birth) != 2
+                or any(type(value) is not int or value <= 0 for value in birth)
+                or process.pid != birth[0] or mark['native_process_pid'] != birth[0]
+                or not process.process_alive()
+                or self.collector.diagnostics.version_actual != mark['source_build']
+                or (sample.get('battle_metadata') or {}).get('stage_id') != mark['native_stage_id']):
+            raise RuntimeError('terminal cache process, stage or build is not independently bound')
+        return birth
+
+    def _birth_matches(self, birth, mark):
+        process = self.collector.process
+        return (process is not None and tuple(process.process_instance) == birth and process.pid == birth[0]
+                and process.process_alive() and self.collector.diagnostics.version_actual == mark['source_build'])
+
+    def _proposal_matches(self, candidate, sample, mark, birth):
+        return ('serial' in candidate
+                    and candidate['process_instance'] == tuple(birth)
+                    and candidate['source_build'] == mark['source_build']
+                    and candidate['stage'] == mark['native_stage_id']
+                    and candidate['identity'] == tuple(int(mark['native_identity'][key], 16) for key in self._roots)
+                    and (sample.get('native_window_guard') or {}).get('battle_serial') == candidate['serial']
+                    and _native_pc_mark_binding_valid(sample, mark))
+
+    def _propose(self, values, generation):
+        scoped_binding = getattr(self.collector, 'observer_binding_with_scope', None)
+        if callable(scoped_binding):
+            binding, scope = scoped_binding(**values,
+                generation_binding=self._generation_bindings.get(generation),
+                allow_reset_prediction=bool(self.generation_sessions
+                    and generation > max(self.generation_sessions)))
+        else:
+            binding, scope = self.collector.observer_binding(**values), {}
+        return binding, scope

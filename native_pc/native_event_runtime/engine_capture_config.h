@@ -404,7 +404,7 @@ private:
             }
         }
         Json normalized{{"schema_version",1},{"complete",true},{"name","native.graph"},{"address","0x1"},
-            {"abi","win64-gp"},{"profile","engine-graph"},{"arg_count",0},{"arg_mask",0},
+            {"abi",capture_abi},{"profile","engine-graph"},{"arg_count",0},{"arg_mask",0},
             {"globals",Json::array()},{"fields",std::move(fields)},{"max_bytes",max_bytes},{"max_reads",max_reads},
             {"required_projections",Json::array()}};
         auto result=std::make_unique<CompiledPlan>(compile_plan(normalized,1));

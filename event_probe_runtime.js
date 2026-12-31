@@ -1,10 +1,12 @@
-// Shared ArkDPS event runtime for the native PC ledger.
+// Shared ArkDPS event runtime for the native ledger.
 // The adapter owns the build layout. The host supplies a single ordered stream.
-// Only the native worker can register the PC capture plan. A Frida session
+// Only the native worker can register the capture plan. A Frida session
 // supplies its own native entry/leave adapter and never runs this reducer.
-if(probeAdapter.moduleName!=='GameAssembly.dll'||Process.platform!=='windows'||Process.arch!=='x64'||
-   typeof __arkdpsRegisterCaptureHook!=='function')
- throw Error('PC ledger requires the Windows x64 native capture worker');
+if(typeof __arkdpsRegisterCaptureHook!=='function'||
+   !(probeAdapter.moduleName==='GameAssembly.dll'&&Process.platform==='windows'&&Process.arch==='x64'||
+     probeAdapter.androidCapture===true&&probeAdapter.moduleName==='libil2cpp.so'&&Process.platform==='linux'&&
+     Process.arch==='arm64'&&typeof __androidArm64Worker==='boolean'&&__androidArm64Worker===true))
+ throw Error('ledger requires a supported native capture worker');
 
 const il=Process.getModuleByName(probeAdapter.moduleName);
 const characterDataOffset=probeAdapter.characterDataOffset??0x538;

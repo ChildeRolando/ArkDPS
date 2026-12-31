@@ -65,7 +65,10 @@ def test_both_pc_transports_reject_foreign_live_receipts_even_on_retry(monkeypat
 
 def test_archived_mumu_program_did_not_change_during_pc_migration():
     # Hash of the four LF-normalized inputs in order at public rc.68 (bb2aef4).
-    android = assemble_probe_source('mumu')
+    android = assemble_probe_source('mumu_v7_archive')
+    live = assemble_probe_source('mumu')
+    assert live.assembly_version == 6 and live.audit()['settlement_writer'] == 'ledger'
+    assert live.assembled_sha256 == assemble_probe_source('native_pc').assembled_sha256
     assert android.assembled_sha256 == '80b7e372bf011d66953bab279871ca5de8d61e300ffca311117b818dcfa5bbd7'
     assert android.audit()['assembly_version'] == 3
     assert 'settlement_writer' not in android.audit()
@@ -79,7 +82,7 @@ def test_archived_mumu_program_did_not_change_during_pc_migration():
 @pytest.mark.parametrize('platform', ['native_pc', 'mumu'])
 def test_missing_writer_does_not_use_other_platform(tmp_path, platform):
     root = Path(__file__).resolve().parents[1]
-    for name in ('native_pc', 'mumu'):
+    for name in (platform, 'mumu_v7_archive'):
         writer = assemble_probe_source(name)
         for path in (writer.adapter_file, writer.store_file, writer.context_file, writer.runtime_file):
             if name == platform and path == writer.runtime_file:

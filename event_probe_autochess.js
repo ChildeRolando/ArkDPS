@@ -109,7 +109,7 @@ function autoLayout(k,name,namespace,count,specs,check=null){
  if(!autoIdentity(k,name,namespace))throw new Error('AutoChess class '+name);
  const cacheKey=k.toString()+':'+JSON.stringify(specs);
  if(nativeAutoLayouts.has(cacheKey))return nativeAutoLayouts.get(cacheKey);
- const actualCount=k.add(0x124).readU16(),reflected=probeAdapter.autoChessReflected===true;
+ const actualCount=k.add(0x124).readU16(),reflected=probeAdapter.autoChessReflected===true||probeAdapter.androidCapture===true;
  count=probeAdapter.autoChessFieldCounts?.[name]??count;
  if(reflected?(actualCount<1||actualCount>1000):actualCount!==count)throw new Error('AutoChess field count '+name);
  const table=k.add(0x80).readPointer(),out={};
@@ -128,7 +128,7 @@ function autoLayout(k,name,namespace,count,specs,check=null){
   }
   const t=f.add(8).readPointer(),actualOffset=f.add(24).readS32();
   if((!reflected&&index>=count)||!f.add(16).readPointer().equals(k)||f.readPointer().readCString()!==field
-     ||(!reflected&&actualOffset!==offset)||actualOffset<0x10||actualOffset>0x2000||t.isNull())
+     ||((!reflected||probeAdapter.androidCapture===true)&&actualOffset!==offset)||actualOffset<0x10||actualOffset>0x2000||t.isNull())
    throw new Error('AutoChess field '+name+'.'+field);
   // These inline value layouts establish the array stride. A different
   // Android value layout is unknown, never traversed with a PC stride.

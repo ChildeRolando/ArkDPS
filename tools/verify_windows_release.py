@@ -75,8 +75,20 @@ def verify_ledger_payload(manifest):
         raise ValueError(f'PC C8 release missing native component {exc}') from exc
     if manifest.get('native_pc_native_hooks') != component:
         raise ValueError('PC C8 release does not identify the packaged native component')
+    android = package.android_capture
+    try:
+        worker = android.component(files)
+    except KeyError as exc:
+        raise ValueError(f'PC C8 release missing MuMu ARM64 component {exc}') from exc
+    declared = manifest.get(android.COMPONENT)
+    if (declared != worker or type(declared.get('protocol')) is not int
+            or type(declared.get('settlement_version')) is not int):
+        raise ValueError('PC C8 release does not identify the MuMu ARM64 worker')
     for path in files:
         key = path.casefold()
+        if key.startswith('collector/mumu/') and path not in expected and path not in {
+                'collector/' + name for name in android.PAYLOAD}:
+            raise ValueError('Unexpected PC C8 probe: ' + path)
         if (key.startswith(('collector/event_probe', 'collector/mumu/event_probe'))
                 and key.endswith('.js') and path not in expected):
             raise ValueError('Unexpected PC C8 probe: ' + path)

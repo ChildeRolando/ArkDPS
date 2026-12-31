@@ -5,6 +5,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+import mumu_arm64_fakes as arm
 
 from native_pc import native_hook_source
 from native_pc.legacy_profiles import atomic_shield_total
@@ -101,7 +102,7 @@ def test_frida_ignores_total_flag_and_keeps_version_guard(monkeypatch, enabled):
             self.callback = callback
 
         def load(self):
-            self.callback({'type': 'send', 'payload': {'ready': True}}, None)
+            self.callback({'type': 'send', 'payload': arm.ready()}, None)
 
     class Session:
         is_detached = False
@@ -121,7 +122,11 @@ def test_frida_ignores_total_flag_and_keeps_version_guard(monkeypatch, enabled):
     diagnostics.version_status = module.VersionStatus.COMPATIBLE
     observer = module.FridaEventObserver(SimpleNamespace(diagnostics=diagnostics), None)
     monkeypatch.setattr(observer, '_attach_session', lambda _: Session())
-    monkeypatch.setattr(observer, '_probe_source', lambda: '// owned fixture')
+    arm.install(monkeypatch, observer.collector)
+    def owned_source():
+        observer._configuration = dict(pid=123, writer=arm.ready()['native_writer_sha256'])
+        return '// owned fixture'
+    monkeypatch.setattr(observer, '_probe_source', owned_source)
     observer.start()
     assert seen == ['// owned fixture']
 

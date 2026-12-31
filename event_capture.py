@@ -10,7 +10,7 @@ from copy import deepcopy
 from boss_catalog import capture_rank_catalog
 from collector import BattleChanged, SampleUnavailable, UnsupportedVersion, read_counter_roster
 from event_probe import ObserverReadRetry
-from event_probe import (NativePcBinding, NativePcProbeContract, _ROUND_START_BINDING, _ROUND_START_PREFIX_LIMIT,
+from event_probe import (MUMU_C8_CONTRACT, NativePcBinding, NativePcProbeContract, _ROUND_START_BINDING, _ROUND_START_PREFIX_LIMIT,
                          atomic_hp_declared, atomic_hp_settlement_capability,
                          autochess_raw_read_scope, _round_start_integer, _valid_round_start_point,
                          native_battle_start_boundary, verified_native_battle_start,
@@ -109,7 +109,7 @@ def _read_long_round_start_prefix(observer, sequence, batch, contract):
     # raw native roots, which the host checks against the independent sample.
     transport_keys = ('native_session', 'source_build')
     text_keys = ('native_stage_id', *(key for key in transport_keys
-                 if isinstance(contract, NativePcProbeContract) or key in batch))
+                 if isinstance(contract, NativePcProbeContract) or contract is MUMU_C8_CONTRACT or key in batch))
     if (any(not NativePcBinding._same(batch.get(key), point[key]) for key in _ROUND_START_BINDING)
             or any(not isinstance(batch.get(key), str) or not batch[key] for key in text_keys)):
         raise StreamGap('AutoChess round-start origin does not match its first read')
@@ -153,7 +153,7 @@ def _same_battle_start_cursor(observer, lifetime, start):
 def _read_native_battle_start_prefix(observer, sequence, batch, contract, lifetime):
     """Read only (previous terminal, current mark], retaining the process-wide event IDs."""
     point = native_battle_start_boundary(batch)
-    if point is None or not isinstance(contract, NativePcProbeContract):
+    if point is None or not (isinstance(contract, NativePcProbeContract) or contract is MUMU_C8_CONTRACT):
         return batch
     committed = getattr(observer, '_committed_sequence', None)
     read_range = getattr(observer, 'read_round_start_range', None)

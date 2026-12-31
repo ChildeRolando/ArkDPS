@@ -29,7 +29,7 @@ from event_capture import (LiveEventCapture, CaptureRetry, read_event_batch,
                            read_pending_scope_prefix, read_partial_scope_prefix, confirm_sampling_mark)
 from event_probe import ObserverReadRetry
 from event_probe import (CallbackBusyMark, PublicationPending, MuMuAutoChessProbeContract, NativePcProbeContract,
-                         MUMU_CONTRACT,
+                         MUMU_CONTRACT, MUMU_C8_CONTRACT,
                          android_autochess_event_window, android_autochess_mark_context,
                          atomic_hp_declared, atomic_hp_settlement_capability,
                          annotate_barrier_busy, annotate_pending_handoff_failure, stream_gap_failure_context,
@@ -439,7 +439,8 @@ def _terminal_boundary(observer, capture=None, *, deadline=None):
             ordinary = (open_capture and callable(read_tail)
                 and getattr(capture, '_atomic_hp_capability', None) in (4, 5, 6, 7, 8)
                 and not capture.adapter._events_only and not capture.adapter._character_counters
-                and ((capture.last_sample or {}).get('battle_metadata') or {}).get('platform') == 'native_pc'
+                and (capture.contract is MUMU_C8_CONTRACT or
+                     ((capture.last_sample or {}).get('battle_metadata') or {}).get('platform') == 'native_pc')
                 and 'AUTOCHESS' not in str(((capture.last_sample or {}).get('battle_metadata') or {}).get('stage_id','')).upper())
             if not ordinary:
                 raise
@@ -539,7 +540,7 @@ _ORDINARY_EVENT_WINDOW_LIMIT = 1024
 
 
 def _ordinary_event_window_scope(sample, contract):
-    if contract is not MUMU_CONTRACT or not isinstance(sample, dict):
+    if contract not in (MUMU_CONTRACT, MUMU_C8_CONTRACT) or not isinstance(sample, dict):
         return False
     metadata = sample.get('battle_metadata') or {}
     if not isinstance(metadata, dict) or metadata.get('platform') != 'android':
@@ -598,6 +599,8 @@ def _ordinary_event_window_ready(before, sample, after, contract):
         _ordinary_event_mark_valid(after, sample, contract)
     except (BarrierBusy, StreamGap):
         return False
+    if contract is MUMU_C8_CONTRACT:
+        contract.validate_binding(sample, before, after)
     return _ordinary_event_window_bounds_ok(before, sample, after)
 
 
@@ -664,7 +667,7 @@ def _read_ordinary_event_window(observer, before, sample, after):
     return baseline, dict(version=_ORDINARY_EVENT_WINDOW_VERSION, events=proof)
 
 
-def _verify_ordinary_event_window(before, sample, after, proof, *, minimum_sequence=0):
+def _verify_ordinary_event_window(before, sample, after, proof, *, minimum_sequence=0, contract=MUMU_CONTRACT):
     if (not isinstance(proof, dict) or set(proof) != {'version', 'events'}
             or type(proof.get('version')) is not int or proof['version'] != _ORDINARY_EVENT_WINDOW_VERSION
             or not isinstance(proof.get('events'), list)):
@@ -672,7 +675,7 @@ def _verify_ordinary_event_window(before, sample, after, proof, *, minimum_seque
     if (type(minimum_sequence) is not int or isinstance(minimum_sequence, bool)
             or minimum_sequence < 0):
         raise StreamGap('ordinary event window baseline bound is invalid')
-    if not _ordinary_event_window_ready(before, sample, after, MUMU_CONTRACT):
+    if not _ordinary_event_window_ready(before, sample, after, contract):
         raise StreamGap('ordinary event window marks are invalid')
     records = proof['events']
     if (len(records) > _ORDINARY_EVENT_WINDOW_LIMIT
@@ -774,7 +777,7 @@ def _event_barrier_checked(before, sample, after, *, contract=None, capture=None
                     if stream is not None and not stream.closed:
                         minimum = stream.sequence
                 return _verify_ordinary_event_window(
-                    before, sample, after, evidence_window, minimum_sequence=minimum)
+                    before, sample, after, evidence_window, minimum_sequence=minimum, contract=contract)
             raise
         # Each original mark independently has all the canonical active/clock/
         # binding checks. Neither mark is rewritten to imitate quiescence.
@@ -1212,7 +1215,7 @@ class BattleFeed:
             roster = collector.read_roster()
         if mark is not None and events is None:
             try:
-                end_mark = observer.mark()
+                end_mark = confirm_sampling_mark(observer, mark)
                 if end_mark.get('retry'):
                     raise CaptureRetry(autochess_root_failure(end_mark) or 'observer clock advanced')
                 bind_native_autochess_pair(sample, mark, end_mark)
@@ -1466,8 +1469,8 @@ class BattleFeed:
         if evidence is not None:
             try:
                 contract = contract_for(observer, sample)
-                native_pc = isinstance(contract, NativePcProbeContract)
-                if native_pc and capture is not None and capture.closed:
+                native_journal = isinstance(contract, NativePcProbeContract) or contract is MUMU_C8_CONTRACT
+                if native_journal and capture is not None and capture.closed:
                     # This battle cannot accept or acknowledge any more events.
                     # Leave the observer available for the next battle's baseline.
                     return None
@@ -1478,7 +1481,7 @@ class BattleFeed:
                         and not (callable(getattr(observer, 'read_through', None))
                                  and callable(getattr(observer, 'commit_events', None)))):
                     raise StreamGap('event probe must support bounded reads and commit acknowledgements')
-                scoped = native_pc or sample.get('native_counter_scope') == 'events_only'
+                scoped = native_journal or sample.get('native_counter_scope') == 'events_only'
                 baseline = scoped and (capture is None or capture.baseline_sequence is None)
                 evidence['drain'] = read_event_batch(observer, evidence['sequence'], baseline=baseline)
                 contract.validate_binding(sample, evidence['drain'])
@@ -2110,6 +2113,7 @@ class BattleSessions:
             if evidence.get('error'):
                 raise StreamGap(evidence['error'])
             sequence = _event_barrier(evidence['before'], observation.sample, evidence['after'],
+                                      contract=contract_for(sample=observation.sample, descriptor=evidence.get('probe_contract')),
                                       capture=self.capture if observation.kind == 'sample' else None,
                                       evidence_window=evidence.get('ordinary_event_window'))
             if sequence != evidence['sequence']:
@@ -2779,6 +2783,7 @@ class BattleSessions:
             return
         try:
             _event_barrier(evidence['before'], observation.sample, evidence['after'],
+                           contract=contract_for(sample=observation.sample, descriptor=evidence.get('probe_contract')),
                            capture=self.capture if observation.generation == self.generation else None,
                            evidence_window=evidence.get('ordinary_event_window'))
         except BarrierBusy as error:

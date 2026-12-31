@@ -15,9 +15,12 @@
 #include <vector>
 #include "json.hpp"
 #include "engine.h"
+#include "publication_cursor.h"
 
 namespace {
 using Json = nlohmann::json;
+using arkdps::delivery::skips_wire_prefix;
+using arkdps::delivery::delivered_after_reply;
 constexpr std::size_t config_limit = 4 * 1024 * 1024;
 constexpr std::size_t wire_limit = 8 * 1024 * 1024;
 constexpr DWORD io_timeout = 15000;
@@ -432,15 +435,12 @@ bool producer_failed() noexcept {
     catch (...) { return false; }
 }
 
-struct Source {
+struct Source : arkdps::delivery::Cursor {
     bool initialized = false;
     bool resume_enabled = false;
     bool frida = false;
     bool mutex_owned = false;
     HANDLE mutex = nullptr;
-    std::uint64_t queue_epoch = 0;
-    std::uint64_t sequence_floor = 0;
-    std::uint64_t wire_delivered = 0;
     bool stop_attempted = false;
     std::optional<Json> stop_receipt;
     ULONGLONG stop_receipt_until = 0;
@@ -458,16 +458,7 @@ struct Source {
     }
 
     void synchronize(const RecoveryState& state) {
-        if (queue_epoch != state.queue_epoch) {
-            // A reset floor bounds future reads, but cannot certify an ACK for discarded records.
-            wire_delivered = (std::max)(state.acknowledged, state.sequence_floor);
-        }
-        queue_epoch = state.queue_epoch;
-        sequence_floor = state.sequence_floor;
-    }
-
-    bool can_ack(std::uint64_t sequence) const {
-        return sequence <= wire_delivered && (queue_epoch == 1 || sequence > sequence_floor);
+        adopt(state.queue_epoch, state.acknowledged, state.sequence_floor);
     }
 
     DWORD transport_wait() const noexcept {
@@ -519,34 +510,6 @@ bool valid_resume(const Json& request, const RecoveryState& state, const Source&
         return state.queue_epoch - epoch == 1 && upper <= state.sequence_floor;
     }
     return (std::max)(upper, state.sequence_floor) <= (std::max)(source.wire_delivered, state.sequence_floor);
-}
-
-std::optional<std::uint64_t> delivered_after_reply(const Json& request, const Json& result,
-                                                 std::uint64_t delivered) {
-    if (result.value("retry", false) || !result.value("error", Json()).is_null()
-            || !result.contains("events") || !result.at("events").is_array()
-            || !request.contains("after") || !request.at("after").is_number_unsigned()
-            || !request.contains("through") || !request.at("through").is_number_unsigned())
-        return std::nullopt;
-    const auto after = request.at("after").get<std::uint64_t>();
-    const auto through = request.at("through").get<std::uint64_t>();
-    if (after > through || through - after != result.at("events").size()
-            || (after > delivered && !(request.value("baseline", false) && through == after)))
-        return std::nullopt;
-    auto sequence = after;
-    for (const auto& event : result.at("events"))
-        if (!event.is_object() || !event.contains("sequence") || !event.at("sequence").is_number_unsigned()
-                || event.at("sequence").get<std::uint64_t>() != ++sequence)
-            return std::nullopt;
-    return through;
-}
-
-bool skips_wire_prefix(const Json& request, std::uint64_t delivered) {
-    if (!request.contains("after") || !request.at("after").is_number_unsigned()
-            || request.at("after").get<std::uint64_t>() <= delivered)
-        return false;
-    return !(request.value("baseline", false) && request.contains("through")
-             && request.at("through").is_number_unsigned() && request.at("after") == request.at("through"));
 }
 
 Json diagnostic_reply(const Json& id, const std::string& diagnostic) {

@@ -5,7 +5,9 @@
 #include <memory>
 #include <new>
 #include <stdexcept>
-#ifdef _WIN32
+#ifdef __ANDROID__
+#include <sys/mman.h>
+#elif defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -24,7 +26,13 @@ inline std::size_t capture_page_round(std::size_t bytes) {
 class CaptureStorage final {
 public:
     CaptureStorage(std::size_t bytes,bool mapped):size_(mapped?capture_page_round(bytes):bytes),mapped_(mapped) {
-#ifdef _WIN32
+#ifdef __ANDROID__
+        if(mapped_) {
+            void* p=mmap(nullptr,size_,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+            if(p==MAP_FAILED)throw std::bad_alloc();
+            data_=static_cast<std::byte*>(p);
+        } else
+#elif defined(_WIN32)
         if(mapped_){data_=static_cast<std::byte*>(VirtualAlloc(nullptr,size_,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
             if(!data_)throw std::bad_alloc();}
         else
@@ -36,7 +44,9 @@ public:
         if(size_)touched[size_-1]=0;
     }
     ~CaptureStorage(){
-#ifdef _WIN32
+#ifdef __ANDROID__
+        if(mapped_&&data_)munmap(data_,size_);
+#elif defined(_WIN32)
         if(mapped_&&data_)VirtualFree(data_,0,MEM_RELEASE);
 #endif
     }

@@ -14,6 +14,7 @@ from event_capture import CaptureRetry, LiveEventCapture
 from event_probe import ObserverPending, ObserverReadRetry, ObserverStatus
 from autochess_context import NATIVE_AUTOCHESS_CHARACTER_COUNTERS
 from event_probe import EventProbe, native_queue_reset_receipt, probe_cursor_lifetime
+from native_publication import NativePublication
 from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB, event_queue_memory_mib as validate_event_queue_memory_mib
 from metrics import TimingWindow, timed, timing_batch
 from native_pc_collector import NativePcCollector
@@ -718,7 +719,7 @@ class CollectionSession:
         snapshot_fallback = self._enter_native_snapshot_fallback()
         try:
             observer = self.observer
-            if (not snapshot_fallback and isinstance(observer, NativeHookEventProbe)
+            if (not snapshot_fallback and isinstance(observer, NativePublication)
                     and getattr(observer, 'queue_recovery_generation', None) is not None):
                 previous_cursor = probe_cursor_lifetime(observer)
                 receipt = observer.recover_event_queue()

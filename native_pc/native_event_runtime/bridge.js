@@ -1187,7 +1187,8 @@ function __module(name){
  return {name:found.name,base:ptr(found.base),size:found.size,
   getExportByName(symbol){return ptr(__export(found.name,String(symbol)));}};
 }
-const Process={platform:'windows',arch:'x64',id:__pid(),
+const Process={...(typeof __androidArm64Worker==='boolean'&&__androidArm64Worker ?
+ {platform:'linux',arch:'arm64'}:{platform:'windows',arch:'x64'}),id:__pid(),
  getModuleByName:__module,
  findModuleByAddress(address){const found=__findModule(ptr(address).value);return found===null?null:__module(found);}};
 function __arkdpsMarkEntryActive(){return __nativeActive();}

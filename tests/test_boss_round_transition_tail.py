@@ -573,6 +573,10 @@ def check_unknown_tail_ack(monkeypatch, with_head):
             original = self.observer
             probe = FridaEventObserver(self.collector, None)
             probe.contract = NATIVE_PC_CONTRACT
+            # The historical fixture already supplies bound PC envelopes.
+            # Exercise the real request-ID and receipt owner below the live ABI.
+            probe._request = probe._post_request
+            probe._sampling_supported = probe._sampling_scheduler_supported = False
             probe.status = ObserverStatus.READY
             probe.request_timeout = 0
             probe.session = SimpleNamespace(is_detached=False)

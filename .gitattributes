@@ -24,6 +24,10 @@ vendor/ark-source/game_data/catalogs/trap_names.json -text whitespace=blank-at-e
 # The native runtime sources are hashed byte-for-byte by the DLL build manifest;
 # a CRLF checkout would break the payload validator.
 native_pc/native_event_runtime/* -text
+# The Android worker and bridge are identified by the same source contract.
+mumu/native/* -text
+mumu/arm64.js -text
+tests/mumu_async/owned_worker.h -text
 
 # A C8 capture pins the rank snapshot by its exact content hash.
 vendor/arknights-game-data/enemy-ranks/*.json -text

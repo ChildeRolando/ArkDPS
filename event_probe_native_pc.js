@@ -1,14 +1,27 @@
 // ArkDPS event probe adapter v1; loaded with event_probe_runtime.js.
-if(Process.platform!=='windows'||Process.arch!=='x64')throw new Error('Windows x64 process required');
-const nativePcEventLayout=globalThis.arkdpsNativePcEventLayout===undefined?
+const androidCapture=Process.platform==='linux'&&Process.arch==='arm64'&&
+ typeof __androidArm64Worker==='boolean'&&__androidArm64Worker===true;
+const captureAbi=androidCapture?'aapcs64-gp':'win64-gp';
+if(!androidCapture&&(Process.platform!=='windows'||Process.arch!=='x64'))throw new Error('unsupported native capture worker');
+function androidCaptureLayout(){
+ const layout=globalThis.arkdpsAndroidBattleLayout;
+ // Both authenticated Android builds use these roots in the controller,
+ // cold projections and terminal envelope. Any change needs a new plan.
+ const shared={native:0x10,nativeOwner:0x28,logger:0xe0,loggerOwner:0x18,stats:0x30,level:0x160,state:0x228,levelId:0x18};
+ if(!layout||typeof layout!=='object'||Object.keys(layout).length!==10||
+    !Object.entries(shared).every(([name,offset])=>layout[name]===offset))
+  throw new Error('unverified Android controller geometry');
+ return Object.freeze({characterData:layout.characterData,enemyTile:layout.enemyTile});
+}
+const nativePcEventLayout=androidCapture?androidCaptureLayout():globalThis.arkdpsNativePcEventLayout===undefined?
  {characterData:0x538,enemyTile:0x360,battleControllerFieldCount:515,autoChessGameManagerFieldCount:152}:
  globalThis.arkdpsNativePcEventLayout;
-if(!nativePcEventLayout||typeof nativePcEventLayout!=='object'||Object.keys(nativePcEventLayout).length!==4||
+if(!nativePcEventLayout||typeof nativePcEventLayout!=='object'||Object.keys(nativePcEventLayout).length!==(androidCapture?2:4)||
  ['characterData','enemyTile'].some(name=>{
   const offset=nativePcEventLayout[name];return !Number.isInteger(offset)||offset<0x10||offset>0x2000||offset%8!==0;
- })||['battleControllerFieldCount','autoChessGameManagerFieldCount'].some(name=>{
+ })||!androidCapture&&['battleControllerFieldCount','autoChessGameManagerFieldCount'].some(name=>{
   const count=nativePcEventLayout[name];return !Number.isInteger(count)||count<1||count>1000;
- }))throw new Error('invalid verified PC event layout');
+ }))throw new Error(androidCapture?'invalid verified Android event layout':'invalid verified PC event layout');
 function classFieldOffsets(k){
  const n=k.add(0x124).readU16(),seen={};
  if(n>1000)throw new Error('invalid field metadata');
@@ -92,7 +105,7 @@ function captureNativeInitialBoundary(invocation){
      ||!sameNativeInitialScope(after,{...binding,damage_settlement_scope:observedScope})
      ||invocation.nativeStateController.add(0x228).readS32()!==2)
    return reject('initial_observation_changed');
-  nativeInitialBoundary=Object.freeze({version:observedSequence===0?1:2,source:'native-pc-producer',method:'BattleController.set_state',
+  nativeInitialBoundary=Object.freeze({version:observedSequence===0?1:2,source:androidCapture?'native-android-producer':'native-pc-producer',method:'BattleController.set_state',
    phase:'leave',state:2,hooks_ready:true,native_identity:Object.freeze({...after.native_identity}),
    native_stage_id:after.native_stage_id,native_generation:after.native_generation,
    native_process_pid:after.native_process_pid,native_frame:0,native_fixed_time:'0',
@@ -241,7 +254,7 @@ function nativeSamplingCapturePlan(metadata,capabilities){
   phase:'checkpoint',name,role:name,root:'global_slot',root_index:0,pointer_offsets:[],offset:0,
   bytes:12,kind:'bytes',guard_id:1,guard_side:index?'after':'before',required:true}));
  return finalizeNativeCapturePlan({schema_version:1,complete:false,raw_collection:'all',
-  name:'sampling checkpoint',address:'0x0',abi:'win64-gp',profile:'sampling_checkpoint',
+  name:'sampling checkpoint',address:'0x0',abi:captureAbi,profile:'sampling_checkpoint',
   arg_count:0,arg_mask:0,globals:[metadata.clock.toString()],fields,max_bytes:65536,max_reads:4096,
   cold_plan:metadata.cold_plan,required_projections:['live_scope_guards','same_point_class_ancestry','full_native_binding']},
   metadata,capabilities);
@@ -548,7 +561,8 @@ const probeAdapter={
    nativeCaptureModeHistory.has(mode)&&nativeAutoDesiredMode===nativeCaptureModeHistory.get(mode);
  },
  captureRead(role,read){return typeof __arkdpsReplayWitness==='function'?__arkdpsReplayWitness(role,read):read();},
- moduleName:'GameAssembly.dll',imageSizeType:'size_t',requiredClasses:['LevelData'],allowNullClassRows:true,
+ moduleName:androidCapture?'libil2cpp.so':'GameAssembly.dll',imageSizeType:'size_t',
+ requiredClasses:['LevelData'],allowNullClassRows:!androidCapture,androidCapture,
  characterDataOffset:nativePcEventLayout.characterData,enemyTileOffset:nativePcEventLayout.enemyTile,
  autoChessFieldCounts:{BattleController:nativePcEventLayout.battleControllerFieldCount,
   AutoChessGameManager:nativePcEventLayout.autoChessGameManagerFieldCount},
@@ -557,7 +571,7 @@ const probeAdapter={
  validateTerminalController(){},terminalRequired:true,loggerOffset:0xe0,levelOffset:0x160,
  clockRegressed(previous,frame,game_time){return frame<previous.frame||game_time<previous.game_time;},
  onClockRegression(){discardNativeInitialBoundary('clock_regressed');nativeGeneration++;nativeLastBinding=null;},
- // Windows x64 puts the large return buffer in RCX and shifts explicit arguments.
+ // Logical slot zero holds the indirect result. Entry adapts RCX or x8 once.
  factoryArgument(args,index){return args[index+1];},
  factoryStorage(args){return args[0];},
  scopedModifierTrace:true,directHealingProof:true,
@@ -857,7 +871,7 @@ function nativeCapturePlan(name,address,metadata){
   if(overload<0)throw new Error('unverified factory overload address');argumentsFor(overload+8,overload===0?183:367);
  }
  const consumerEdges=(profile==='buff'||profile==='formula'||profile==='shield'||profile==='modifier'&&normalized.endsWith('.OnTakeDamage'));
- return {schema_version:1,complete:false,raw_collection:'all',name:normalized,address:address.toString(),abi:'win64-gp',profile,arg_count:argCount,arg_mask:argMask,
+ return {schema_version:1,complete:false,raw_collection:'all',name:normalized,address:address.toString(),abi:captureAbi,profile,arg_count:argCount,arg_mask:argMask,
   globals,fields,...(counterProjections?{projections:counterProjections}:{}),max_bytes:counterProjections?1048576:profile==='shield'?131072:65536,max_reads:counterProjections?65536:4096,
   ...(profile==='hp'?{hp_filter:{snapshot_hp:metadata.collect_enemy_hp_changes===false,hp_non_enemy_classes:metadata.hp_non_enemy_classes??[],receiver_arg:0,attribute_index_arg:normalized==='Entity.OnAttributeDirty'?1:null,max_hp_attribute:0,enemy_class:metadata.classes.Enemy??null,enemy_base_class:metadata.classes.BObject??null,normal_setter:normalized==='Entity.SetHpInternal',defer_entry_scope:metadata.coalesce_enemy_hp===true&&normalized==='Entity.SetHpInternal',nochange_preserve_epoch:true,preserve_nested_max_hp_dirty:true}}:{}),
   metadata:{classes:metadata.classes,skill_offsets:metadata.skill_offsets,attack_type_offset:metadata.attack_type_offset},

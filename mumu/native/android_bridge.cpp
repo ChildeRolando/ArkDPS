@@ -1,0 +1,172 @@
+// Android owns a single serial Frida control stream. Gum enter/leave use the
+// shared native engine directly and never acquire this control mutex.
+#include "engine.h"
+#include "engine_platform.h"
+#include "publication_cursor.h"
+#include "android_writer.h"
+#include <dlfcn.h>
+#include <cstring>
+#include <mutex>
+#include <string>
+
+extern "C" int ArkDpsFridaBind() noexcept;
+extern "C" void ArkDpsFridaLost() noexcept;
+namespace {
+using Json=nlohmann::json;
+constexpr std::size_t max_request=2*1024*1024;
+constexpr std::size_t max_response=8*1024*1024;
+struct Channel {
+    std::mutex serial;
+    std::atomic<bool> started{false},closed{false};
+    bool initialized=false,retired=false;
+    arkdps::delivery::Cursor cursor;
+    std::string hello,reply,receipt;
+    std::uint64_t offered=0;
+};
+Channel channel;
+
+void retire_locked() {
+    auto& c=channel;
+    if (!c.retired) {
+        arkdps::retire_frida();
+        c.retired=true;
+        c.initialized=false;
+        std::string{}.swap(c.hello);
+    }
+}
+void adopt_locked() {
+    const auto state=Json::parse(arkdps::capture_recovery_state());
+    if(!state.at("healthy").get<bool>())throw std::runtime_error("Android capture unavailable");
+    channel.cursor.adopt(state.at("queue_epoch"),state.at("acknowledged"),state.at("sequence_floor"));
+}
+
+void initialize(std::string source,unsigned budget) noexcept {
+    auto& c=channel;
+    std::lock_guard<std::mutex> guard(c.serial);
+    try {
+        if(c.closed.load())return;
+        arkdps::initialize(source,budget,true);
+        auto ready=Json::parse(arkdps::readiness());
+        adopt_locked();
+        ready["native_capture_pause_version"]=1;
+        ready["native_android_worker_version"]=1;
+        ready["native_writer_sha256"]=android_writer_hash;
+        ready["native_process_pid"]=arkdps::platform::process_id();
+        ready["queue_epoch"]=c.cursor.queue_epoch;
+        c.hello=ready.dump();
+        c.initialized=true;
+    } catch (...) {
+        try { retire_locked(); } catch (...) {}
+        c.hello=R"({"ready":false,"error":"Android native worker initialization failed"})";
+    }
+}
+
+Json dispatch(const Json& request) {
+    auto& c=channel;
+    const auto op=request.at("operation").get<std::string>();
+    const bool stop=op=="stop" && request.size()==1;
+    if(stop && !c.receipt.empty())return Json::parse(c.receipt);
+    if(!c.initialized || c.closed.load())throw std::runtime_error("closed capture");
+    const bool read=op=="read"||op=="terminal_read";
+    if(!stop && !read && op!="mark" && op!="ack" && op!="capture_status" &&
+            op!="capture_control" && op!="queue_reset" && op!="configure_mode")
+        throw std::runtime_error("invalid operation");
+    if((op=="ack" && (!request.at("sequence").is_number_unsigned() ||
+                        !c.cursor.can_ack(request.at("sequence").get<std::uint64_t>()))) ||
+        (read && arkdps::delivery::skips_wire_prefix(request,c.cursor.wire_delivered)))
+        throw std::runtime_error("invalid delivery prefix");
+    const auto wire=arkdps::request(request.dump());
+    if(wire.size()>max_response)
+        return {{"native_request_error",{{"code","response_too_large"},{"limit",max_response},{"bytes",wire.size()}}}};
+    auto result=Json::parse(wire);
+    if(op=="queue_reset" && result.contains("native_queue_reset"))adopt_locked();
+    result["queue_epoch"]=c.cursor.queue_epoch;
+    if(read)c.offered=arkdps::delivery::delivered_after_reply(request,result,c.cursor.wire_delivered).value_or(0);
+    if(stop) {
+        if(!result.value("error",Json()).is_null() || !result.value("native_quiet",false) ||
+                 result.value("active",1)!=0)throw std::runtime_error("stop unconfirmed");
+        auto receipt=result.dump();
+        retire_locked();
+        c.receipt=std::move(receipt);
+    }
+    return result;
+}
+} // namespace
+
+// No source or target addresses cross this ABI. The program was embedded by
+// the offline builder. A new listener generation always loads its own image.
+extern "C" ARKDPS_EXPORT int ArkDpsAndroidStart(const char* configuration) noexcept {
+    try {
+        if(!configuration || std::strlen(configuration)>4096)return 0;
+        const auto cfg=Json::parse(configuration);
+        const auto& fields=cfg.at("layout");
+        if(cfg.at("writer")!=android_writer_hash || !fields.is_object() || fields.size()!=10 ||
+           cfg.at("pid")!=arkdps::platform::process_id() || !cfg.at("budget").is_number_unsigned() ||
+           cfg.at("budget")<512 || cfg.at("budget")>2048)return 0;
+        const auto budget=cfg.at("budget").get<unsigned>();
+        std::string source="globalThis.arkdpsAndroidBattleLayout="+fields.dump()+";\n";
+        source+=cfg.at("all").get<bool>()?"globalThis.arkdpsAutoChessMode='all';\n":"globalThis.arkdpsAutoChessMode='local';\n";
+        if(cfg.at("trace").get<bool>()) {
+            source+="globalThis.arkdpsTraceHpContext=true;\n";
+            if(cfg.at("nested").get<bool>())source+="globalThis.arkdpsTraceNestedParent=true;\n";
+        }
+        source+=android_writer;
+        // Retain code for delayed returns even if the Frida script is gone.
+        Dl_info info{};
+        if(!dladdr(reinterpret_cast<void*>(&ArkDpsAndroidStart),&info) || !info.dli_fname ||
+            !dlopen(info.dli_fname,RTLD_LOCAL|RTLD_NOW|RTLD_NOLOAD|RTLD_NODELETE))return 0;
+        if(channel.started.exchange(true))return 0;
+        try {
+            if(!ArkDpsFridaBind())throw std::runtime_error("capture owner refused");
+            std::thread(initialize,std::move(source),budget).detach();
+        } catch (...) {
+            std::lock_guard<std::mutex> guard(channel.serial);
+            retire_locked();
+            return 0;
+        }
+        return 1;
+    } catch (...) {return 0;}
+}
+
+extern "C" ARKDPS_EXPORT const char* ArkDpsAndroidReady() noexcept {
+    std::unique_lock<std::mutex> lock(channel.serial,std::try_to_lock);
+    if(!lock || channel.hello.empty())return nullptr;
+    return channel.hello.c_str();
+}
+extern "C" ARKDPS_EXPORT const char* ArkDpsAndroidRequest(const char* raw) noexcept {
+    auto& c=channel;
+    std::lock_guard<std::mutex> guard(c.serial);
+    if(!raw || std::strlen(raw)>max_request || !c.reply.empty())return nullptr;
+    c.offered=0;
+    try {
+        c.reply=dispatch(Json::parse(raw)).dump();
+        return c.reply.c_str();
+    } catch (...) {
+        c.offered=0;
+        // A rejected range is local to the request. A failed engine cannot
+        // be retried forever as if the caller merely supplied a bad cursor.
+        try {
+            if(c.initialized && !c.closed.load() &&
+               Json::parse(arkdps::capture_recovery_state()).value("healthy",false))
+                return R"({"native_request_error":{"code":"request_rejected"}})";
+        } catch (...) {}
+        return R"({"native_channel_failed":true})";
+    }
+}
+// The accepted prefix changes only after Frida sends the exact response.
+extern "C" ARKDPS_EXPORT void ArkDpsAndroidComplete(int sent) noexcept {
+    std::lock_guard<std::mutex> guard(channel.serial);
+    if(sent && !channel.reply.empty())channel.cursor.wire_delivered=(std::max)(channel.cursor.wire_delivered,channel.offered);
+    channel.offered=0;
+    std::string{}.swap(channel.reply);
+}
+extern "C" ARKDPS_EXPORT void ArkDpsAndroidClose() noexcept {
+    auto& c=channel;
+    if(!c.started.load() || c.closed.exchange(true))return;
+    ArkDpsFridaLost();
+    std::lock_guard<std::mutex> guard(c.serial);
+    try {retire_locked();}catch (...) {}
+    std::string{}.swap(c.reply);
+    std::string{}.swap(c.receipt);
+    std::string{}.swap(c.hello);
+}

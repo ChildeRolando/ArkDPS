@@ -160,6 +160,45 @@ def compile_thread_birth_tls(source, obj, compiler='clang'):
     return dict(kind='static_tls', compiler=version, flags=flags)
 
 
+CORE_FILES = ('engine.cpp', 'engine.h', 'engine_platform.h', 'publication_cursor.h', 'engine_interceptor.h', 'engine_worker.h', 'engine_capture_lane.h',
+                'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h', 'engine_gc_policy.h', 'engine_vm_allocator.h',
+                'capture_queue.h', 'capture_descriptor.h', 'capture_planned_span.h', 'capture_spill_pool.h', 'capture_memory_budget.h', 'native_capture.cpp', 'native_capture.h',
+                'owned_replay_view.h', 'owned_replay_js.h', 'owned_role_index.h',
+                'bridge.js', 'publication.js', 'cold_plan.js', 'build.py', QUICKJS_PATCH)
+
+
+def prepare_worker_sources(stage, snapshots, artifacts):
+    """The two ABIs embed exactly the same journal, QuickJS patch and bridge."""
+    quickjs = stage / QUICKJS_DIRECTORY
+    apply_quickjs_patch(quickjs, snapshots[QUICKJS_PATCH])
+    # Windows is case-insensitive: QuickJS's VERSION shadows C++ <version>
+    # if its source root is exposed as an angle-bracket include directory.
+    public_headers = stage / 'quickjs-headers'
+    public_headers.mkdir()
+    for header in quickjs.glob('*.h'):
+        (public_headers / header.name).write_bytes(header.read_bytes())
+    (stage / 'json.hpp').write_bytes(artifacts['json.hpp'])
+    bridge = snapshots['bridge.js'].decode('utf-8')
+    if ')ARKDPS_BRIDGE"' in bridge:
+        raise ValueError('bridge source conflicts with embedding delimiter')
+    (stage / 'bridge_source.h').write_text(
+        'static constexpr const char* arkdps_bridge_source = R"ARKDPS_BRIDGE('
+        + bridge + ')ARKDPS_BRIDGE";\n', encoding='utf-8')
+    publication = snapshots['publication.js'].decode('utf-8')
+    if ')ARKDPS_PUB"' in publication:
+        raise ValueError('publication source conflicts with embedding delimiter')
+    (stage / 'publication_source.h').write_text(
+        'static constexpr const char* arkdps_publication_source = R"ARKDPS_PUB('
+        + publication + ')ARKDPS_PUB";\n', encoding='utf-8')
+    cold = snapshots['cold_plan.js'].decode('utf-8')
+    if ')ARKDPS_COLD"' in cold:
+        raise ValueError('cold source conflicts with embedding delimiter')
+    (stage / 'cold_plan_source.h').write_text(
+        'static constexpr const char* arkdps_cold_plan_source = R"ARKDPS_COLD('
+        + cold + ')ARKDPS_COLD";\n', encoding='utf-8')
+    return public_headers
+
+
 def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, tls_compiler='clang', cache=None, offline=False):
     cpp = which(compiler)
     if cpp is None:
@@ -175,11 +214,7 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, tls_compile
     env['PATH'] = str(Path(cpp).parent) + os.pathsep + env.get('PATH', '')
     with TemporaryDirectory(prefix='native-runtime-', dir=output.parent) as temporary:
         stage = Path(temporary)
-        source_files = ('engine.cpp', 'engine.h', 'engine_interceptor.h', 'engine_worker.h', 'engine_capture_lane.h',
-                        'engine_capture_plan.h', 'engine_capture_config.h', 'engine_capture_pipeline.h', 'engine_terminal_fence.h', 'engine_capture_timing.h', 'engine_gc_policy.h', 'engine_vm_allocator.h',
-                        'capture_queue.h', 'capture_descriptor.h', 'capture_planned_span.h', 'capture_spill_pool.h', 'capture_memory_budget.h', 'native_capture.cpp', 'native_capture.h',
-                        'owned_replay_view.h', 'owned_replay_js.h', 'owned_role_index.h',
-                        'server.cpp', 'hooks.S', 'thread_birth_tls.c', 'observed_page.c', 'bridge.js', 'publication.js', 'cold_plan.js', 'build.py', QUICKJS_PATCH)
+        source_files = CORE_FILES + ('server.cpp', 'hooks.S', 'thread_birth_tls.c', 'observed_page.c')
         snapshots = {name: (SOURCE / name).read_bytes() for name in source_files}
         for name, contents in snapshots.items():
             (stage / name).write_bytes(contents)
@@ -187,32 +222,7 @@ def build(output=DEFAULT_OUTPUT, *, compiler='g++', c_compiler=None, tls_compile
             extract_archive(artifacts[artifact[0]], stage)
         quickjs = stage / QUICKJS_DIRECTORY
         minhook = stage / MINHOOK_DIRECTORY
-        apply_quickjs_patch(quickjs, snapshots[QUICKJS_PATCH])
-        # Windows is case-insensitive: QuickJS's VERSION shadows C++ <version>
-        # if its source root is exposed as an angle-bracket include directory.
-        public_headers = stage / 'quickjs-headers'
-        public_headers.mkdir()
-        for header in quickjs.glob('*.h'):
-            (public_headers / header.name).write_bytes(header.read_bytes())
-        (stage / 'json.hpp').write_bytes(artifacts['json.hpp'])
-        bridge = snapshots['bridge.js'].decode('utf-8')
-        if ')ARKDPS_BRIDGE"' in bridge:
-            raise ValueError('bridge source conflicts with embedding delimiter')
-        (stage / 'bridge_source.h').write_text(
-            'static constexpr const char* arkdps_bridge_source = R"ARKDPS_BRIDGE('
-            + bridge + ')ARKDPS_BRIDGE";\n', encoding='utf-8')
-        publication = snapshots['publication.js'].decode('utf-8')
-        if ')ARKDPS_PUB"' in publication:
-            raise ValueError('publication source conflicts with embedding delimiter')
-        (stage / 'publication_source.h').write_text(
-            'static constexpr const char* arkdps_publication_source = R"ARKDPS_PUB('
-            + publication + ')ARKDPS_PUB";\n', encoding='utf-8')
-        cold = snapshots['cold_plan.js'].decode('utf-8')
-        if ')ARKDPS_COLD"' in cold:
-            raise ValueError('cold source conflicts with embedding delimiter')
-        (stage / 'cold_plan_source.h').write_text(
-            'static constexpr const char* arkdps_cold_plan_source = R"ARKDPS_COLD('
-            + cold + ')ARKDPS_COLD";\n', encoding='utf-8')
+        public_headers = prepare_worker_sources(stage, snapshots, artifacts)
         objects = []
         tls_object = stage / 'thread_birth_tls.o'
         tls_backend = compile_thread_birth_tls(stage / 'thread_birth_tls.c', tls_object, tls_compiler)

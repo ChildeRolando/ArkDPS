@@ -1,6 +1,8 @@
 #pragma once
-#include <windows.h>
+#include "engine_platform.h"
+#ifndef __ANDROID__
 #include <MinHook.h>
+#endif
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -28,7 +30,7 @@ public:
     static void mark_retired() noexcept { retired_.store(true,std::memory_order_release); }
     static void seal() noexcept {
         users_.fetch_or(closed,std::memory_order_acq_rel);
-        while (users_.load(std::memory_order_acquire)!=closed) Sleep(1);
+        while (users_.load(std::memory_order_acquire)!=closed) platform::pause_worker();
     }
 };
 
@@ -53,12 +55,19 @@ public:
         if (frida ? phase_.load()!=Phase::bound : !phase_.compare_exchange_strong(expected,Phase::native))
             throw std::runtime_error("PC capture interceptor mismatch");
         frida_=frida;
+#ifdef __ANDROID__
+        if (!frida) throw std::runtime_error("Android requires the native Frida listener");
+#else
         if (!frida && MH_Initialize()!=MH_OK)
             throw std::runtime_error("could not initialize native hook library");
+#endif
     }
     template<class Hook>
     void prepare(Hook* hook) {
         if (frida_) return;
+#ifdef __ANDROID__
+        throw std::runtime_error("Android capture owner unavailable");
+#else
         // A leaf thunk: movabs volatile r11,Hook*; jmp [rip+0]; .quad entry.
         // It changes no stack slots, so ordinary Windows leaf unwind remains valid.
         std::array<std::uint8_t, 24> code{{0x49,0xbb}};
@@ -75,17 +84,23 @@ public:
         FlushInstructionCache(GetCurrentProcess(), hook->thunk, code.size());
         const auto status = MH_CreateHook(hook->address, hook->thunk, &hook->original);
         if (status != MH_OK) throw std::runtime_error(std::string("native hook creation failed: ") + MH_StatusToString(status));
+#endif
     }
     template<class Hook>
     bool queue(Hook& hook, bool enable) noexcept {
+#ifndef __ANDROID__
         if (!frida_) return (enable?MH_QueueEnableHook(hook.address):MH_QueueDisableHook(hook.address))==MH_OK;
+#endif
         // Stop admitting new entries, never suppress the leave of a pinned
         // invocation. Physical Frida listeners belong to the script until stop.
         hook.admitting.store(enable,std::memory_order_release);
         return true;
     }
     bool apply() noexcept {
-        return frida_ ? phase_.load(std::memory_order_acquire)==Phase::installed : MH_ApplyQueued()==MH_OK;
+#ifndef __ANDROID__
+        if (!frida_) return MH_ApplyQueued()==MH_OK;
+#endif
+        return phase_.load(std::memory_order_acquire)==Phase::installed;
     }
     template<class Hooks>
     void install(const Hooks& hooks) {
@@ -101,8 +116,8 @@ public:
         auto expected=Phase::bound;
         if (!phase_.compare_exchange_strong(expected,Phase::installing))
             throw std::runtime_error("Frida capture owner unavailable");
-        const auto deadline=GetTickCount64()+10000;
-        while (phase_.load(std::memory_order_acquire)==Phase::installing && GetTickCount64()<deadline) Sleep(1);
+        const auto deadline=platform::milliseconds()+10000;
+        while (phase_.load(std::memory_order_acquire)==Phase::installing && platform::milliseconds()<deadline) platform::pause_worker();
         if (!apply()) throw std::runtime_error("Frida capture installation failed");
     }
     int pending() const noexcept {
@@ -124,7 +139,9 @@ public:
     template<class Hook>
     void disable(Hook& hook) noexcept {
         if (frida_) hook.admitting.store(false,std::memory_order_release);
+#ifndef __ANDROID__
         else MH_DisableHook(hook.address);
+#endif
     }
 };
 } // namespace arkdps

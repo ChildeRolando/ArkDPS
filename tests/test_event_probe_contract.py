@@ -97,6 +97,8 @@ def test_native_binding_retains_exact_raw_clock_and_generation_guards():
 def test_ready_installation_diagnostics_are_retained_by_type_without_asserting_hit_coverage():
     from event_observer import FridaEventObserver
     observer = FridaEventObserver(SimpleNamespace(), None)
+    from event_probe import ObserverStatus
+    observer.status = ObserverStatus.ATTACHING
     observer._message({'type': 'send', 'payload': {
         'ready': True, 'mitigation_ready': True, 'mitigation_error': None,
         'mitigation_no_event_ready': 1, 'mitigation_factory_ready': False,

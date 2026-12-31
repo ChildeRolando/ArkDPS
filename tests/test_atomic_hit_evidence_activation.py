@@ -173,5 +173,14 @@ def test_source_snapshot_has_only_four_inputs_even_next_to_a_legacy_writer(tmp_p
     assert sorted(paths) == ['event_probe_autochess.js', 'event_probe_native_pc.js',
                              'event_probe_runtime.js', 'event_probe_store.js']
     assert program == assemble_probe_source('native_pc', directory=ROOT)
-    with pytest.raises(ValueError):
+    paths.clear()
+    android = assemble_probe_source('mumu', directory=tmp_path, read_file=read_file)
+    assert sorted(paths) == ['event_probe_autochess.js', 'event_probe_native_pc.js',
+                             'event_probe_runtime.js', 'event_probe_store.js']
+    assert android == assemble_probe_source('mumu', directory=ROOT)
+    assert android.assembly_version == 6 and program.assembly_version == 5
+    assert android.assembled_sha256 == program.assembled_sha256
+    with pytest.raises(FileNotFoundError):
         assemble_probe_source('mumu', directory=tmp_path)
+    with pytest.raises(ValueError, match='missing isolated MuMu writer'):
+        assemble_probe_source('mumu_v7_archive', directory=tmp_path)
