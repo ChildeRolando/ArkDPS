@@ -48,10 +48,10 @@ internal static class LiveTrendTests
         var shares = LiveTrendView.Participation(point, model.Operators);
         Check(point.Team == null && point.ObservedTeam == 400 && point.Operators["b"] == null &&
               point.ContributionTitle == "已观察构成" && model.Contributors.SetEquals(new[] { "a", "b" }) &&
-              shares is [{ Name: "甲", Rate: 100 }, { Name: "乙", Rate: 300 }],
-            "observed shares were lost, promoted to complete, or leaked into operator rates");
+              shares is [{ Name: "乙", Rate: 300 }, { Name: "甲", Rate: 100 }],
+            "observed shares were lost, promoted to complete, leaked into operator rates, or not ordered high to low");
         Check(LiveTrendView.Participation(point, model.Operators.Take(1)) is
-            [{ Name: "甲", Rate: 100 }, { Name: "其他", Rate: 300 }], "hidden contributors lost their share");
+            [{ Name: "其他", Rate: 300 }, { Name: "甲", Rate: 100 }], "hidden contributors lost their share");
         model.Apply(Partial(7, new { a = 150, b = 250 }));
         model.Apply(Sample(7, null, status: "ended"));
         Check(model.TeamPoints.Single().Contributions?["b"] == 250,
@@ -69,10 +69,39 @@ internal static class LiveTrendTests
         }
     }
 
+    private static void CheckVisibleContributionOrder()
+    {
+        var model = new LiveTrendModel();
+        model.Apply(JsonSerializer.SerializeToElement(new
+        {
+            status = "live",
+            live_analysis = new
+            {
+                battle_id = "ordered", game_time = 8.0, segment = 0, team_recent_dps = 1000.0,
+                operators = new[]
+                {
+                    new { owner_id = "zero", name = "零", recent_dps = (double?)0 },
+                    new { owner_id = "low", name = "微", recent_dps = (double?)2 },
+                    new { owner_id = "a", name = "甲", recent_dps = (double?)200 },
+                    new { owner_id = "c", name = "丙", recent_dps = (double?)500 },
+                    new { owner_id = "f", name = "己", recent_dps = (double?)298 },
+                },
+            },
+        }));
+        var point = model.TeamPoints.Single();
+        Check(LiveTrendView.Participation(point, model.Operators) is
+              [{ Name: "丙", Rate: 500 }, { Name: "己", Rate: 298 }, { Name: "甲", Rate: 200 }],
+            "contributions were not ordered high to low with zero and rounded zero shares hidden");
+        Check(LiveTrendView.Participation(point, model.Operators.Where(op => op.Id is "a" or "c")) is
+              [{ Name: "丙", Rate: 500 }, { Name: "其他", Rate: 300 }, { Name: "甲", Rate: 200 }],
+            "remainder contribution was ordered outside its share");
+    }
+
     internal static void Run()
     {
         if (Application.Current is null) new App().InitializeComponent();
         CheckObservedShares();
+        CheckVisibleContributionOrder();
         var model = new LiveTrendModel();
         var view = new LiveTrendView();
         view.Bind(model);

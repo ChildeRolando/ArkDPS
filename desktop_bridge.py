@@ -1274,6 +1274,7 @@ class DesktopState:
         self.boss_effective_live_analysis = None
         self.analysis_interrupted = False
         self.error = ''
+        self.endpoint_warning = ''
         self.connection_text = '等待定位本局'
         self.diagnostic = None
         self.game_fps_monitor = None
@@ -1384,6 +1385,11 @@ class DesktopState:
         if message not in self.warnings:
             self.warnings.append(message)
 
+    def visible_warnings(self):
+        # Endpoint health is a live condition: report it only while the latest
+        # bind or keepalive is failing, never after capture has recovered.
+        return self.warnings + ([self.endpoint_warning] if self.endpoint_warning else [])
+
     def accept(self, kind, value):
         if kind == 'collection_presentation':
             if not isinstance(value, CollectionPresentation):
@@ -1409,6 +1415,12 @@ class DesktopState:
                 if 'source_revision' in value:
                     keys += ('source_revision',)
                 self.event_capture_control = {key: value.get(key) for key in keys}
+            return
+        if kind == 'endpoint_warning':
+            warning = '' if value is None else str(value)
+            if warning != self.endpoint_warning:
+                self.endpoint_warning = warning
+                self._invalidate_presentation()
             return
         # Every admitted source/quality event is a revision, even at the same frame.
         # FPS is an independent overlay and is read directly from its monitor.
@@ -1501,6 +1513,7 @@ class DesktopState:
             self.scanning = value
             if value:
                 self.error = ''
+                self.endpoint_warning = ''
                 self.observer_status = self.observer_error = None
                 # Retain the last battle data, including its coverage gaps, as
                 # a stale view. It is not the new connection's event status.
@@ -1531,6 +1544,7 @@ class DesktopState:
         self.event_status = self.event_error = None
         self.diagnostic = None
         self.error = ''
+        self.endpoint_warning = ''
         self.connection_text = '正在准备采集连接'
         self.scanning = True
         self._waiting_for_connection_sample = True
@@ -1539,6 +1553,7 @@ class DesktopState:
     def finish_offline_connection(self):
         self._awaiting_source = False
         self.scanning = False
+        self.endpoint_warning = ''
         self.connection_text = '离线模式 · 未连接采集源'
 
     def _clear_live_source(self):
@@ -1548,6 +1563,7 @@ class DesktopState:
         self.live_analysis = self.boss_live_analysis = self.boss_effective_live_analysis = None
         self.analysis_interrupted = True
         self.error = ''
+        self.endpoint_warning = ''
         self.connection_text = '正在切换采集平台'
         self.diagnostic = None
         self.event_status = self.event_error = self.lifecycle = None
@@ -2099,7 +2115,7 @@ class DesktopState:
         return dict(protocol=PROTOCOL_VERSION, layout=self.layout.to_dict(),
                     native_hook_candidate=self.native_hook_profile,
                     event_capture_control=dict(self.event_capture_control),
-                    connection_config=self.connection.to_dict(), warnings=self.warnings,
+                    connection_config=self.connection.to_dict(), warnings=self.visible_warnings(),
                     event_queue_memory=self.event_queue_memory_view(),
                     effective_connection_config=self.effective_connection.to_dict(),
                     totals=team_totals({} if character_counters else stats), native_counter_scope=counter_scope,
@@ -3145,8 +3161,7 @@ class CollectionWorker:
                         endpoint_bound = ok
                         self.last_endpoint_check = time.monotonic()
                         audit('frida_endpoint', {'ok': ok, 'detail': detail})
-                        if not ok:
-                            self.events.put(('warning', '事件端点：' + detail))
+                        self.events.put(('endpoint_warning', '' if ok else '事件端点：' + detail))
                         return ok, detail
 
                     retry_plan = wait_trace = misses = None
@@ -3653,8 +3668,7 @@ class CollectionWorker:
                             audit('frida_keepalive', {'ok': ok, 'detail': detail,
                                   'duration_ms': round((finished - started) * 1000, 1),
                                   'monotonic': finished})
-                            if not ok:
-                                self.events.put(('warning', '事件端点保活：' + detail))
+                            self.events.put(('endpoint_warning', '' if ok else '事件端点保活：' + detail))
                         if (not usable and retry_allowed and current_config is not None
                                 and time.monotonic() - self.last_connect_attempt >= 5):
                             self.last_connect_attempt = time.monotonic()

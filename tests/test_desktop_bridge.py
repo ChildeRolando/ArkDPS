@@ -1755,6 +1755,86 @@ def test_worker_waits_for_observer_without_rebinding_or_delaying_the_status(tmp_
     assert '自动重试' not in recovered[1]['event_text']
 
 
+def test_endpoint_warning_is_live_health_and_clears_after_binding_recovers(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import desktop_bridge
+    from event_capture import CaptureRetry
+
+    state = DesktopState(tmp_path / 'state')
+    worker = CollectionWorker(state)
+    diagnostics = SimpleNamespace(as_dict=dict, selected_serial='serial', version_actual='test')
+    target = SimpleNamespace(adb_path='adb', serial='serial', diagnostics=diagnostics)
+    bind_results = [(False, '建立 ADB 转发失败：device offline'), (True, '事件端点已就绪')]
+    bind_calls, frames = [], []
+
+    class Session:
+        cleanup_errors = {}
+        collector = SimpleNamespace(diagnostics=diagnostics)
+        observer = None
+        event_status, event_error = 'waiting_game_init', None
+
+        def __init__(self, *_args, prepare_observer, **_kwargs):
+            self.prepare_observer = prepare_observer
+
+        def enable_lifecycle(self, runtime):
+            self.runtime = runtime
+
+        def connect(self):
+            pass
+
+        def read(self):
+            if self.observer is not None:
+                worker.stop.set()
+                return None
+            ok, _detail = self.prepare_observer()
+            if not ok:
+                self.event_status, self.event_error = 'waiting_observer', '事件服务暂时无法连接。'
+                raise CaptureRetry(self.event_error)
+            self.observer = SimpleNamespace(status='ready', error=None)
+            self.event_status, self.event_error = 'ready', None
+            return dict(sample(), event_status='recording')
+
+        def close(self):
+            pass
+
+    def bind(_adb, _serial, *, remote):
+        bind_calls.append(remote)
+        return bind_results[min(len(bind_calls) - 1, len(bind_results) - 1)]
+
+    def wait(_delay):
+        while not worker.events.empty():
+            state.accept(*worker.events.get_nowait())
+        frames.append(state.snapshot())
+
+    monkeypatch.setattr(desktop_bridge, 'ROOT', tmp_path)
+    monkeypatch.setattr(desktop_bridge, 'resolve_configured', lambda _config: target)
+    monkeypatch.setattr(desktop_bridge, 'ensure_frida_endpoint', bind)
+    monkeypatch.setattr(desktop_bridge, 'keep_frida_endpoint', lambda *_a, **_kw: (True, '事件端点已就绪'))
+    monkeypatch.setattr(desktop_bridge, 'CollectionSession', Session)
+    monkeypatch.setattr(worker.stop, 'wait', wait)
+    worker.request(worker.effective[0], True)
+    worker.run()
+
+    assert len(bind_calls) >= 2 and len(frames) >= 2
+    failed = [frame for frame in frames if '事件端点：建立 ADB 转发失败：device offline' in frame['warnings']]
+    assert failed and all(frame['status'] == 'waiting' for frame in failed)
+    assert all('事件端点' not in warning for warning in frames[-1]['warnings'])
+    assert frames[-1]['observer_status'] in (None, 'ready')
+    assert frames[-1]['event_status'] == 'recording'
+
+
+def test_endpoint_warning_keeps_durable_warnings_and_resets_with_a_request(tmp_path):
+    state = DesktopState(tmp_path / 'state')
+    state.accept('warning', '持久设置提醒')
+    state.accept('endpoint_warning', '事件端点：建立 ADB 转发失败：device offline')
+    assert state.snapshot()['warnings'] == ['持久设置提醒', '事件端点：建立 ADB 转发失败：device offline']
+    state.accept('endpoint_warning', '')
+    assert state.snapshot()['warnings'] == ['持久设置提醒']
+    state.accept('endpoint_warning', '事件端点保活：检查设备端 frida-server 失败：offline')
+    state.expect_connection_request(state.connection, 1)
+    assert state.snapshot()['warnings'] == ['持久设置提醒']
+
+
 @pytest.mark.parametrize('deferred', [False, True])
 @pytest.mark.parametrize('manual', [None, False, True])
 def test_mumu_startup_exit_requires_user_action_before_next_connection(tmp_path, monkeypatch, deferred, manual):

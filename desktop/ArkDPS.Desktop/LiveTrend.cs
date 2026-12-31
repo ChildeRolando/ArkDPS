@@ -558,17 +558,22 @@ public sealed class LiveTrendView : Border
     {
         var entries = new List<(string Name, double Rate, Brush Brush)>();
         if (point.Total is not > 0 || point.Contributions is not { Count: > 0 } parts) return entries;
+        double total = point.Total.Value;
+        // The contribution legend and cursor readout only have room for entries
+        // the reader can actually see. A rounded 0% is noise, not a contributor.
+        bool Visible(double rate) => Math.Round(100 * rate / total, MidpointRounding.AwayFromZero) > 0;
         foreach (var op in operators)
         {
             if (!parts.TryGetValue(op.Id, out var rate)) continue;
             if (!rate.HasValue) return new();
+            if (!Visible(rate.Value)) continue;
             entries.Add((op.Name, rate.Value, Palette.Series[op.ColorIndex % Palette.Series.Length]));
         }
-        double remainder = point.Total.Value - entries.Sum(entry => entry.Rate);
-        double tolerance = point.Total.Value * 1e-8;
-        if (remainder > tolerance) entries.Add(("其他", remainder, Palette.Other));
-        else if (remainder < -tolerance) entries.Clear();
-        return entries;
+        double remainder = total - entries.Sum(entry => entry.Rate);
+        double tolerance = total * 1e-8;
+        if (remainder < -tolerance) return new();
+        if (remainder > tolerance && Visible(remainder)) entries.Add(("其他", remainder, Palette.Other));
+        return entries.OrderByDescending(entry => entry.Rate).ToList();
     }
 
     // Bound long-battle drawing work without reducing the data available
