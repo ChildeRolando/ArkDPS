@@ -68,14 +68,23 @@ def material(root=None, *, output=None):
         raise RuntimeError('缺少 MuMu ARM64 采集组件，请重新构建或安装完整包') from exc
     hashes = dict(zip((*PAYLOAD, BRIDGE), map(digest, (image, manifest, bridge))))
     if release is not None:
-        files = release['files']
-        expected = component(files)
+        try:
+            files = release['files']
+            expected = component(files)
+        except (KeyError, TypeError) as exc:
+            raise ValueError('MuMu ARM64 发行清单不完整') from exc
         if (release.get(COMPONENT) != expected or type(release[COMPONENT]['protocol']) is not int
                 or type(release[COMPONENT]['settlement_version']) is not int
                 or any(files.get('collector/' + name) != value for name, value in hashes.items())):
             raise ValueError('MuMu ARM64 采集组件与发行清单不匹配')
     info = json.loads(manifest, object_pairs_hook=unique_message_fields)
-    writer = assemble_probe_source('mumu', directory=root).audit()
+    def read_writer(path):
+        data = path.read_bytes()
+        if release is not None and files.get('collector/' + path.relative_to(root).as_posix()) != digest(data):
+            raise ValueError('MuMu 写入器与发行清单不匹配')
+        return data
+
+    writer = assemble_probe_source('mumu', directory=root, read_file=read_writer).audit()
     if (type(info) is not dict or set(info) != {'protocol', 'provider', 'target', 'sha256', 'sources',
             'dependencies', 'writer', 'bridge_sha256', 'ndk', 'notice_sha256'}
             or info['ndk'] != NDK_VERSION or (release is not None and info['notice_sha256'] != expected['notice_sha256'])

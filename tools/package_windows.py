@@ -251,7 +251,16 @@ def stage_android_worker(collector, notices, *, binary=None, cache=None):
     for name in android_capture.PAYLOAD:
         shutil.copy2(worker.binary.with_name(Path(name).name), collector / name)
     shutil.copy2(worker.binary.with_name(arm.NOTICE), notices / arm.NOTICE)
-    if digest(collector / android_capture.PAYLOAD[0]) != worker.sha256:
+    # Re-open the staged bytes against the source inputs and the same pinned
+    # licenses before the release inventory can bless a partial copy.
+    staged = collector / android_capture.PAYLOAD[0]
+    manifest = json.loads(staged.with_name(android_capture.MANIFEST).read_bytes())
+    if (digest(staged) != worker.sha256 or manifest.get('sha256') != worker.sha256
+            or manifest.get('writer') != worker.writer
+            or digest(collector / android_capture.BRIDGE) != worker.bridge_sha256
+            or digest(notices / arm.NOTICE) != manifest.get('notice_sha256')
+            or digest(staged.with_name(android_capture.MANIFEST))
+               != digest(worker.binary.with_name(android_capture.MANIFEST))):
         raise ValueError('MuMu ARM64 component changed during packaging')
 
 

@@ -86,6 +86,8 @@ def verify_ledger_payload(manifest):
         raise ValueError('PC C8 release does not identify the MuMu ARM64 worker')
     for path in files:
         key = path.casefold()
+        if key == 'collector/mumu_thread_guard.py':
+            raise ValueError('Unexpected PC C8 probe: ' + path)
         if key.startswith('collector/mumu/') and path not in expected and path not in {
                 'collector/' + name for name in android.PAYLOAD}:
             raise ValueError('Unexpected PC C8 probe: ' + path)
