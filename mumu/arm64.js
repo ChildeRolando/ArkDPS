@@ -6,8 +6,22 @@ if (Frida.version !== '17.26.1' || Process.arch !== 'arm64' || Process.platform 
 if (!/^\/data\/local\/tmp\/arkdps-c8-[0-9a-f]{32}\/libarkdps_events\.so$/.test(capturePath) ||
     Checksum.compute('sha256',File.readAllBytes(capturePath)) !== captureDigest)
     throw Error('Android worker bytes do not match the application');
-const worker = Module.load(capturePath);
-const symbol = name => worker.getExportByName('ArkDps' + name);
+// Android's loader owns the handle. Translated sessions may not publish a
+// newly loaded object in Frida's module list. Resolve only our fixed ABI.
+const linker = Process.getModuleByName('libdl.so');
+const loadWorker = new NativeFunction(linker.getExportByName('dlopen'), 'pointer', ['pointer','int']);
+const resolveWorker = new NativeFunction(linker.getExportByName('dlsym'), 'pointer', ['pointer','pointer']);
+const loaderError = new NativeFunction(linker.getExportByName('dlerror'), 'pointer', []);
+const worker = loadWorker(Memory.allocUtf8String(capturePath), 2); // RTLD_NOW | RTLD_LOCAL
+if (worker.isNull()) {
+    const error = loaderError();
+    throw Error(error.isNull() ? 'Android worker could not be loaded' : error.readUtf8String());
+}
+const symbol = name => {
+    const fn = resolveWorker(worker, Memory.allocUtf8String('ArkDps' + name));
+    if (fn.isNull()) throw Error('Missing Android worker entry ' + name);
+    return fn;
+};
 const native = (name, result, args) => new NativeFunction(symbol(name), result, args);
 const startWorker = native('AndroidStart', 'int', ['pointer']);
 const readyWorker = native('AndroidReady', 'pointer', []);

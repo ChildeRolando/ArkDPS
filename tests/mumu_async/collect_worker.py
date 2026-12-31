@@ -99,7 +99,7 @@ class OwnedObserver(FridaEventObserver):
         # Delimit only startup operations. Never interact with a callback.
         source = worker.source(self._staged.path, self._configuration)
         for stage, needle in (
-            ('script', 'if (Frida.version'), ('verify', 'if (!/^'), ('module', 'const worker = Module.load'),
+            ('script', 'if (Frida.version'), ('verify', 'if (!/^'), ('module', 'const worker = loadWorker'),
             ('exports', 'const symbol = '), ('cmodule', 'const callbacks = new CModule'),
             ('start', 'if (startWorker('), ('poll', 'setImmediate(poll);'),
             ('listeners', 'for (let i=0; i<count; ++i)'), ('installed', 'if (installed(count)'),
@@ -108,15 +108,6 @@ class OwnedObserver(FridaEventObserver):
             if source.count(needle) != 1:
                 raise ValueError('startup trace does not match the bridge')
             source = source.replace(needle, "send({owned_stage:'" + stage + "'});\n" + needle)
-        source = source.replace("const symbol = name => worker.getExportByName('ArkDps' + name);",
-           """if (worker.path !== capturePath) throw Error('wrong fixture module path');
-const apiTable = new Map(worker.enumerateExports().filter(x=>x.type==='function').map(x=>[x.name,x.address]));
-send({owned_stage:'export_table'});
-const symbol = name => {
-    const fn=apiTable.get('ArkDps'+name);
-    if (!fn) throw Error('missing worker export '+name);
-    return fn;
-};""")
         return "'use strict';\nsetImmediate(function ownedInit(){\n" + source + """
 // Only the test image exports this fixed scenario. No arbitrary calls or writes.
 const runOwned = native('OwnedRun','int',['uint','pointer']);
@@ -262,7 +253,8 @@ def run(cfg, result):
                 try:
                     row['app_alive'] = mc.shell('pidof ' + PACKAGE + ' || true') == str(mc.pid)
                     if not row['app_alive']:
-                        crash = mc.shell(f'logcat -b crash --pid={mc.pid} -d -t 24 -v brief', timeout=2)
+                        time.sleep(.35)
+                        crash = mc.shell(f'logcat -b crash --pid={mc.pid} -d -v brief', timeout=2)
                         progress('own_crash', lines=crash[:2000])
                 except Exception:
                     progress('status_unavailable')

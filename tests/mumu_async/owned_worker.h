@@ -6,6 +6,8 @@
 #include <sstream>
 #include <thread>
 #include <time.h>
+#include <condition_variable>
+#include <mutex>
 #include "fixture_methods.h"
 
 static bool owns_fixture() {
@@ -29,7 +31,48 @@ static std::string own_addresses() {
     return out.str();
 }
 
+// A single long-lived producer matches the Windows fixture and keeps the
+// lane's byte counters available through the terminal barrier. The harness
+// waits for its method call only. The producer never waits for replay.
+namespace {
+struct Producer {
+    std::thread thread;
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool quit=false, pending=false, running=false;
+    unsigned route=0;
+    int edges=-1;
+    std::uint64_t measured=0;
+    void run() {
+        for(;;) {
+            std::unique_lock<std::mutex> lock(mutex);
+            wake.wait(lock,[&]{return quit || pending;});
+            if(quit)return;
+            const auto index=route;
+            lock.unlock();
+            const auto start=thread_ns();
+            const auto count=DemandRun(index);
+            const auto elapsed=thread_ns()-start;
+            lock.lock();
+            measured=elapsed;
+            edges=count;
+            pending=false;
+            wake.notify_all();
+        }
+    }
+    void stop() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            quit=true;
+            wake.notify_all();
+        }
+        if(thread.joinable())thread.join();
+    }
+    ~Producer(){stop();}
+} producer;
+}
 static void unmap_fixture() noexcept {
+    producer.stop();
     if (mapping != MAP_FAILED) {
         munmap(mapping,mapped_size);
         mapping = MAP_FAILED;
@@ -72,21 +115,23 @@ static void own_world(J& ready) {
     ready.erase("contracts");
     ready.erase("diagnostic_address");
     ready.erase("expected_actors");
+    producer.thread=std::thread([]{producer.run();});
 }
 
 extern "C" __attribute__((visibility("default"))) int ArkDpsOwnedRun(
         unsigned index, std::uint64_t* measured) noexcept {
-    if (mapping==MAP_FAILED || index >= routes.size() || !measured) return -1;
-    // Like the owned APK, the original calls run on a separate native thread.
-    // This join belongs to the test command and never occurs on a callback.
-    int result=-1;
     try {
-        std::thread original([&]{
-            const auto start=thread_ns();
-            result=DemandRun(index);
-            *measured=thread_ns()-start;
-        });
-        original.join();
+        auto& p=producer;
+        std::unique_lock<std::mutex> lock(p.mutex);
+        if (p.quit || p.running || index>=routes.size() || !measured) return -1;
+        p.running=true;
+        p.route=index;
+        p.pending=true;
+        p.wake.notify_all();
+        p.wake.wait(lock,[&]{return !p.pending || p.quit;});
+        p.running=false;
+        if(p.quit)return -1;
+        *measured=p.measured;
+        return p.edges;
     } catch (...) {return -1;}
-    return result;
 }
