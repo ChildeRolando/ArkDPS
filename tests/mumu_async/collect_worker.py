@@ -22,6 +22,10 @@ OWNED_APK = '582b6376a84620b575d4c7efd63e9e1837bf59108ded948e2593bea9e5b5272d'
 SCENARIO = ROOT / 'runtime/m6/owned-worker'
 
 
+def progress(stage, **fields):
+    print(json.dumps(dict(stage=stage, **fields), separators=(',', ':')), file=sys.stderr, flush=True)
+
+
 class Device:
     def __init__(self, config):
         self.adb_path = config['adb']
@@ -35,6 +39,8 @@ class Device:
         self.process_instance = self.identity()
 
     def adb(self, *args, timeout=5):
+        if args and args[0] == 'push':
+            progress('stage_file', path=args[-1])
         return subprocess.check_output([self.adb_path, '-s', self.serial, *args],
                                        stdin=subprocess.DEVNULL, timeout=timeout)
 
@@ -102,7 +108,7 @@ class OwnedObserver(FridaEventObserver):
             if source.count(needle) != 1:
                 raise ValueError('startup trace does not match the bridge')
             source = source.replace(needle, "send({owned_stage:'" + stage + "'});\n" + needle)
-        return source + """
+        return "'use strict';\nsetImmediate(function ownedInit(){\n" + source + """
 // Only the test image exports this fixed scenario. No arbitrary calls or writes.
 const runOwned = native('OwnedRun','int',['uint','pointer']);
 rpc.exports.exercise = function (index) {
@@ -124,6 +130,7 @@ rpc.exports.guard = function () {
     return {frame,fixed,stage,roots:[controller,native,logger,stats,level].map(x=>x.toString()),
             state:controller.add(552).readS32(),end:clock.add(20).readS32()};
 };
+});
 """
 
     def _post_request(self, operation, *, timeout=None, **kw):
@@ -133,15 +140,18 @@ rpc.exports.guard = function () {
 
     def _detached(self, reason, crash=None, *_args):
         self.raw['detached'] = dict(reason=reason, crash=getattr(crash, 'summary', None))
+        progress('detached', **self.raw['detached'])
         return super()._detached(reason, crash, *_args)
 
     def _message(self, message, data):
         payload = message.get('payload')
         if isinstance(payload, dict) and payload.get('owned_stage'):
+            progress(payload['owned_stage'])
             self.raw.setdefault('init', []).append(payload['owned_stage'])
         if isinstance(payload, dict) and 'ready' in payload:
             self.raw['hello'] = payload
         if message.get('type') == 'error':
+            progress('error', error=message['description'][:250])
             self.raw['script_errors'].append(str(message.get('stack', message.get('description')))[:1600])
         return super()._message(message, data)
 
@@ -229,16 +239,16 @@ def run(cfg, result):
             row = dict(case=case, wire=[], calls=[], script_errors=[], error=None)
             result['trials'].append(row)
             observer = OwnedObserver(mc, device, 'full' if case == 'loss' else case, row)
-            deadline = frida.Cancellable()
-            timer = Timer(12, lambda: (deadline.cancel(), observer.ready.set()))
+            progress('begin', case=case)
+            timer = Timer(9, lambda: progress('watchdog', step=observer.mumu_attach_step))
             timer.start()
             try:
-                with deadline:
-                    collect(observer, row, case)
+                collect(observer, row, case)
             except Exception as exc:
                 row['error'] = (type(exc).__name__ + ' ' + str(exc)).replace(cfg['token'], '***')[:1200]
             finally:
                 timer.cancel()
+                progress('done', step=observer.mumu_attach_step, error=row['error'])
                 row['step'] = observer.mumu_attach_step
                 row['app_alive'] = mc.shell('pidof ' + PACKAGE + ' || true') == str(mc.pid)
                 try:
