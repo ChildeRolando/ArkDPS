@@ -8,6 +8,12 @@ from event_probe import MUMU_C8_CONTRACT, NativeJournalBinding, StreamGap, andro
 class AndroidBinding(NativeJournalBinding):
     platform = 'MuMu'
     contract = MUMU_C8_CONTRACT
+    _admission = None
+
+    def begin_session(self):
+        """Pin the source across battles and queue resets, until the next attachment."""
+        self._admission = None
+        self._admission = self.identity()
 
     def identity(self):
         """Current authenticated process and build, without device I/O."""
@@ -19,7 +25,10 @@ class AndroidBinding(NativeJournalBinding):
                 or diagnostics.version_status != VersionStatus.COMPATIBLE
                 or type(diagnostics.version_actual) is not str or not diagnostics.version_actual):
             raise StreamGap('MuMu 采集进程或客户端版本未通过校验')
-        return (mc.pid, boot, ticks), f'android:{diagnostics.version_actual}'
+        current = (mc.pid, boot, ticks), f'android:{diagnostics.version_actual}'
+        if self._admission is not None and current != self._admission:
+            raise StreamGap('MuMu 采集进程或客户端版本未通过校验')
+        return current
 
     def _propose(self, values, generation):
         birth, build = self.identity()

@@ -129,6 +129,7 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
             android_battle_layout=self._configuration['layout'], native_sha256=worker.sha256,
             bridge_sha256=worker.bridge_sha256)
         self.collector._check_process_identity()
+        self.binding.begin_session()
         self._staged = arm64.StagedWorker(self.collector.core.mc)
         self._staged.push(worker)
         return worker.source(self._staged.path, self._configuration)
@@ -258,6 +259,7 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
             self._admit_worker()
             self._release_staged_worker()
             self.collector._check_process_identity()
+            self.binding.identity()
             with self._request_lock:
                 if self.error or self.status != ObserverStatus.ATTACHING or _android_session_closed(self):
                     raise RuntimeError(self.error or 'observer did not become ready')
@@ -391,11 +393,15 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
 
     def owns_android_target(self, adb, serial):
         """Check liveness without changing a queue cursor or sampling events."""
-        if (self.collector.adb_path != adb or self.collector.serial != serial
-                or self._accepted_ack_state() is None):
+        if self.collector.adb_path != adb or self.collector.serial != serial:
+            return False
+        previous = self._accepted_ack_state()
+        if previous is None:
             return False
         self.collector._check_process_identity()
-        return self._accepted_ack_state() is not None
+        current = self._accepted_ack_state()
+        return (current is not None and current[0] is previous[0] and current[1] is previous[1]
+                and current[2] is previous[2] and current[3] == previous[3])
 
     def accepted_ack_receipt(self, sequence):
         """Issue one capability only for a committed-but-unconfirmed ACK.

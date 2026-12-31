@@ -10,6 +10,7 @@ import pytest
 import desktop_bridge as bridge
 import mumu_diagnostics as diag
 from collector import ProcessChanged
+from connection import VersionStatus
 from event_observer import FridaEventObserver, ObserverStatus
 from test_capture_error_repeat_audit import journal, records
 
@@ -329,8 +330,11 @@ def test_both_journal_modes_and_last_receipt_are_allowlisted(tmp_path, debug):
 def session():
     mc = SimpleNamespace(pid=TARGET.pid, package=PKG, process_instance=(BOOT, TARGET.birth))
     collector = SimpleNamespace(core=SimpleNamespace(mc=mc), adb_path=TARGET.adb, serial=TARGET.serial,
-                                _check_process_identity=lambda: None)
+                                _check_process_identity=lambda: None,
+                                diagnostics=bridge.ConnectionDiagnostics(connection_ok=True,
+                                    version_status=VersionStatus.COMPATIBLE, version_actual='2.8.01'))
     observer = FridaEventObserver(collector, 'endpoint')
+    observer.binding.begin_session()
     observer.session, observer.script = SimpleNamespace(is_detached=False), SimpleNamespace(is_destroyed=False)
     observer.status = ObserverStatus.READY
     return SimpleNamespace(collector=collector, observer=observer, closed=False, event_status='recording')
@@ -509,7 +513,8 @@ def test_loss_before_retry_admission_omits_previous_wait_reason(tmp_path, monkey
     assert facts == dict(mumu_stage='attaching', mumu_observer='attaching')
 
 
-@pytest.mark.parametrize('fault', [None, 'different_target', 'birth', 'dead', 'script', 'changed_options'])
+@pytest.mark.parametrize('fault', [None, 'different_target', 'birth', 'dead', 'script', 'changed_options',
+                                  'unknown_version', 'different_build', 'new_birth', 'new_script', 'cursor'])
 def test_rescan_preserves_only_a_proven_live_android_observer(tmp_path, monkeypatch, fault):
     worker = bridge.CollectionWorker(bridge.DesktopState(tmp_path / 'state'))
     worker.session = owner = session()
@@ -529,6 +534,20 @@ def test_rescan_preserves_only_a_proven_live_android_observer(tmp_path, monkeypa
         owner.observer.script.is_destroyed = True
     elif fault == 'changed_options':
         worker.endpoint = 'new_endpoint'
+    elif fault == 'unknown_version':
+        owner.collector.diagnostics.version_status = VersionStatus.UNKNOWN
+    elif fault == 'different_build':
+        owner.collector.diagnostics.version_actual = '2.7.91'
+    elif fault == 'new_birth':
+        owner.collector.core.mc.process_instance = (BOOT, TARGET.birth + 1)
+        owner.observer.binding.reset()  # Queue reset cannot renew attachment ownership.
+    elif fault in ('new_script', 'cursor'):
+        def changed():
+            if fault == 'new_script':
+                owner.observer.script = SimpleNamespace(is_destroyed=False)
+            else:
+                owner.observer._cursor_lifetime = object()
+        owner.collector._check_process_identity = changed
     assert worker._can_retry_owned_input(cfg, True, options) is (fault is None)
 
 
@@ -584,7 +603,8 @@ def test_manual_rescan_republishes_verified_connection_without_loading_again(tmp
     state = bridge.DesktopState(tmp_path / 'state')
     worker = bridge.CollectionWorker(state)
     config = bridge.ConnectionConfig()
-    diagnostic = bridge.ConnectionDiagnostics(selected_serial=TARGET.serial, version_actual='2.8.01')
+    diagnostic = bridge.ConnectionDiagnostics(selected_serial=TARGET.serial, version_actual='2.8.01',
+                                              connection_ok=True, version_status=VersionStatus.COMPATIBLE)
     selected = SimpleNamespace(adb_path=TARGET.adb, serial=TARGET.serial, diagnostics=diagnostic)
     monkeypatch.setattr(bridge, 'resolve_configured', lambda _: selected)
     monkeypatch.setattr(bridge, 'ensure_frida_endpoint', lambda *a, **kw: (True, 'ready'))
