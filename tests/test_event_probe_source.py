@@ -198,6 +198,7 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, t
     from pc_frida_fakes import FridaCore
     if platform == "native_pc":
         core = FridaCore(tmp_path, monkeypatch)
+    from mumu import cloak as process_cloak
     loaded = []
     class Script:
         is_destroyed = False
@@ -214,6 +215,22 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, t
             return SimpleNamespace(stop=lambda: arm.stopped() if platform == 'mumu' else None)
         def unload(self):
             self.is_destroyed = True
+        def eternalize(self):
+            self.is_destroyed = True
+    class CloakScript:
+        is_destroyed = False
+        def on(self, _event, callback):
+            self.notify = callback
+        def load(self):
+            pass
+        @property
+        def exports_sync(self):
+            return SimpleNamespace(status=lambda: dict(kind=process_cloak.KIND, installed=True,
+                                                       already=False, cloaked=12))
+        def eternalize(self):
+            self.is_destroyed = True
+        def unload(self):
+            self.is_destroyed = True
     class Session:
         is_detached = False
         def on(self, *_args):
@@ -222,6 +239,8 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, t
             if platform == "native_pc":
                 core.check_script(source)
                 loaded.append(json.loads(observer._config.read_text(encoding="utf-8"))["source"])
+            elif source == process_cloak.source():
+                return CloakScript()
             else:
                 loaded.append(source)
             return Script()
@@ -246,6 +265,8 @@ def test_submitted_source_manifest_survives_ready_or_load_failure(monkeypatch, t
             observer.start()
         assert observer.status == ObserverStatus.FAILED
         assert observer.session is observer.script is None
+        if platform == 'mumu':
+            assert observer.cloak is None
     else:
         observer.start()
         assert observer.status == ObserverStatus.READY

@@ -69,8 +69,8 @@ def stage_fixture(stage, *, missing=False):
     (stage / 'fixture_methods.h').write_bytes(methods.encode('utf-8'))
     transport = (android.HERE / 'android_bridge.cpp').read_text('utf-8')
     transport = once(transport, 'if(!configuration ||', 'if(!owns_fixture() || !configuration ||')
-    transport = once(transport, 'arkdps::initialize(source,budget,true);',
-                     'arkdps::initialize(own_addresses()+source,budget,true);')
+    transport = once(transport, 'arkdps::initialize(source,budget,true,',
+                     'arkdps::initialize(own_addresses()+source,budget,true,')
     transport = once(transport, '        adopt_locked();', '        own_world(ready);\n        adopt_locked();')
     transport = once(transport, '        c.retired=true;', '        unmap_fixture();\n        c.retired=true;')
     (stage / 'android_bridge.cpp').write_bytes(transport.encode('utf-8'))

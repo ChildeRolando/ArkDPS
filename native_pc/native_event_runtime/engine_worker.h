@@ -14,11 +14,16 @@ namespace arkdps {
 // native callback producers never touch this mailbox, mutex or condition.
 class EngineWorker final {
 public:
-    void start(std::function<void()> initialize, std::function<bool()> poll) {
+    void start(std::function<void()> initialize, std::function<bool()> poll,
+            std::function<void()> thread_started = {}) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (started_) throw std::runtime_error("native worker already started");
-        worker_ = std::thread([this, initialize = std::move(initialize), poll = std::move(poll)] {
-            try { initialize(); } catch (...) { startup_error_ = std::current_exception(); }
+        worker_ = std::thread([this, initialize = std::move(initialize), poll = std::move(poll),
+                thread_started = std::move(thread_started)] {
+            try {
+                if (thread_started) thread_started();
+                initialize();
+            } catch (...) { startup_error_ = std::current_exception(); }
             {
                 std::lock_guard<std::mutex> guard(mutex_);
                 initialized_ = true;

@@ -3998,7 +3998,8 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     if (extend_read) return encoded;
     return response.dump();
 }
-void initialize(const std::string& source, std::uint32_t event_queue_memory_mib,bool frida) {
+void initialize(const std::string& source, std::uint32_t event_queue_memory_mib,bool frida,
+                std::function<void()> worker_thread_started) {
     const auto lane_config=capture::CaptureLanes::budget_config(event_queue_memory_mib);
     auto& runtime=state();
     runtime.worker.start([source,lane_config,frida] {
@@ -4006,7 +4007,7 @@ void initialize(const std::string& source, std::uint32_t event_queue_memory_mib,
         state().replay_reads=std::make_unique<capture::Snapshot>();
         state().ingress.store(state().lanes.get(),std::memory_order_release);
         initialize_on_worker(source,frida);
-    },[] {sample_retention_on_worker(state());return drain_captures();});
+    },[] {sample_retention_on_worker(state());return drain_captures();},std::move(worker_thread_started));
     runtime.worker.wait_initialized();
 }
 // The server has stopped dispatching jobs. Neither a failed producer nor a

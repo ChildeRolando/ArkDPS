@@ -6,6 +6,11 @@
 #include "android_module.h"
 #include "android_writer.h"
 #include <dlfcn.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -16,6 +21,11 @@ namespace {
 using Json=nlohmann::json;
 constexpr std::size_t max_request=2*1024*1024;
 constexpr std::size_t max_response=8*1024*1024;
+// The startup thread and the engine worker thread are created by this library
+// rather than GLib, so Frida's Gum.Cloak registry does not know their ids.
+// The worker script registers both in Gum.Cloak before they run initialization;
+// until then they park at this gate so no unregistered thread is ever live.
+constexpr unsigned cloak_worker_threads=2;
 struct Channel {
     std::mutex serial;
     std::atomic<bool> started{false},closed{false};
@@ -24,8 +34,37 @@ struct Channel {
     std::string hello,reply,receipt;
     arkdps::android::StartupFailure failure;
     std::uint64_t offered=0;
+    std::mutex cloak_mutex;
+    std::condition_variable cloak_changed;
+    unsigned cloak_thread_ids[cloak_worker_threads]{};
+    unsigned cloak_threads=0;
+    bool cloak_active=false,cloak_released=false,cloak_settled=false;
 };
 Channel channel;
+
+// Records the current thread for the worker script to cloak. The waiting
+// variant is used by the engine worker, whose first instruction runs here.
+void note_worker_thread(bool wait) noexcept {
+    try {
+        auto& c=channel;
+        std::unique_lock<std::mutex> lock(c.cloak_mutex);
+        if(!c.cloak_active||c.cloak_threads>=cloak_worker_threads)return;
+        const unsigned tid=static_cast<unsigned>(syscall(SYS_gettid));
+        c.cloak_thread_ids[c.cloak_threads++]=tid;
+        c.cloak_changed.notify_all();
+        if(wait)c.cloak_changed.wait(lock,[]{return channel.cloak_released||channel.closed.load();});
+    } catch (...) {}
+}
+struct CloakSettle {
+    ~CloakSettle() noexcept {
+        try {
+            auto& c=channel;
+            std::lock_guard<std::mutex> lock(c.cloak_mutex);
+            c.cloak_settled=true;
+            c.cloak_changed.notify_all();
+        } catch (...) {}
+    }
+};
 
 void retire_locked() {
     auto& c=channel;
@@ -44,12 +83,14 @@ void adopt_locked() {
 
 void initialize(std::string source,unsigned budget) noexcept {
     auto& c=channel;
+    note_worker_thread(false);
+    CloakSettle settle;
     std::lock_guard<std::mutex> guard(c.serial);
     using Phase=arkdps::android::StartupPhase;
     auto phase=Phase::worker;
     try {
         if(c.closed.load())return;
-        arkdps::initialize(source,budget,true);
+        arkdps::initialize(source,budget,true,[]{note_worker_thread(true);});
         phase=Phase::readiness;
         auto ready=Json::parse(arkdps::readiness());
         phase=Phase::cursor;
@@ -150,6 +191,34 @@ extern "C" ARKDPS_EXPORT int ArkDpsAndroidStartBound(const char* configuration,
         }
         return 1;
     } catch (...) {return 0;}
+}
+
+// Called by the worker script before start: threads created from here on are
+// recorded for the script to register in Frida's Gum.Cloak registry.
+extern "C" ARKDPS_EXPORT void ArkDpsAndroidCloakBegin() noexcept {
+    auto& c=channel;
+    std::lock_guard<std::mutex> lock(c.cloak_mutex);
+    c.cloak_active=true;
+}
+extern "C" ARKDPS_EXPORT unsigned ArkDpsAndroidWorkerThreads() noexcept {
+    return cloak_worker_threads;
+}
+// Waits for the worker's threads to park, copies their ids, and returns how
+// many were recorded. The caller registers each id and calls ReleaseThreads.
+extern "C" ARKDPS_EXPORT unsigned ArkDpsAndroidTakeThreads(unsigned* out,unsigned capacity) noexcept {
+    auto& c=channel;
+    std::unique_lock<std::mutex> lock(c.cloak_mutex);
+    c.cloak_changed.wait_for(lock,std::chrono::seconds(10),[&]{
+        return c.cloak_threads>=capacity||c.cloak_settled||c.cloak_released||c.closed.load()||!c.cloak_active;});
+    const unsigned n=c.cloak_threads<capacity?c.cloak_threads:capacity;
+    if(out)for(unsigned i=0;i<n;++i)out[i]=c.cloak_thread_ids[i];
+    return n;
+}
+extern "C" ARKDPS_EXPORT void ArkDpsAndroidReleaseThreads() noexcept {
+    auto& c=channel;
+    std::lock_guard<std::mutex> lock(c.cloak_mutex);
+    c.cloak_released=true;
+    c.cloak_changed.notify_all();
 }
 
 extern "C" ARKDPS_EXPORT const char* ArkDpsAndroidReady() noexcept {

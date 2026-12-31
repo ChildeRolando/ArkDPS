@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import mumu_arm64_fakes as arm
+from mumu import cloak as process_cloak
 
 from native_pc import native_hook_source
 from native_pc.legacy_profiles import atomic_shield_total
@@ -128,7 +129,7 @@ def test_frida_ignores_total_flag_and_keeps_version_guard(monkeypatch, enabled):
         return '// owned fixture'
     monkeypatch.setattr(observer, '_probe_source', owned_source)
     observer.start()
-    assert seen == ['// owned fixture']
+    assert [source for source in seen if source != process_cloak.source()] == ['// owned fixture']
 
 
 @pytest.mark.parametrize('options', [

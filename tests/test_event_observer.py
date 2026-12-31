@@ -117,8 +117,38 @@ def test_stop_after_target_exit_is_idempotent(monkeypatch, already_detached):
     assert observer.status == ObserverStatus.STOPPED
 
 
-def android_transport(monkeypatch, *, lose_during_load=False):
+def android_transport(monkeypatch, *, lose_during_load=False, cloak_state=None):
     """Exercise the real callback registration without Android, Frida or script execution."""
+    from mumu import cloak as process_cloak
+    calls = []
+    statuses = {}
+
+    class CloakScript:
+        is_destroyed = False
+
+        def __init__(self, session):
+            self.session = session
+            statuses[self] = (dict(kind=process_cloak.KIND, installed=True, already=False, cloaked=12)
+                              if cloak_state is None else dict(cloak_state))
+            self.exports_sync = SimpleNamespace(status=lambda: statuses[self])
+
+        def on(self, event, callback):
+            assert event == 'message'
+            self.notify = callback
+
+        def load(self):
+            self.notify(dict(type='send', payload=statuses[self]), None)
+
+        def eternalize(self):
+            assert not self.session.is_detached and not self.is_destroyed
+            calls.append('eternalize')
+            self.is_destroyed = True
+
+        def unload(self):
+            assert not self.session.is_detached
+            calls.append('unload-cloak')
+            self.is_destroyed = True
+
     class Session:
         is_detached = False
 
@@ -127,11 +157,19 @@ def android_transport(monkeypatch, *, lose_during_load=False):
             self.notify = callback
 
         def create_script(self, source):
+            if source == process_cloak.source():
+                return self.make_cloak()
+            calls.append('create-worker')
             return Script(self)
+
+        def make_cloak(self):
+            calls.append('create-cloak')
+            return CloakScript(self)
 
         def detach(self, reason='application-requested', crash=None):
             assert not self.is_detached
             self.is_detached = True
+            calls.append('detach')
             self.notify(reason, crash)
 
     class Script:
@@ -152,12 +190,14 @@ def android_transport(monkeypatch, *, lose_during_load=False):
 
         def stop(self):
             assert not self.session.is_detached
+            calls.append('stop')
             self.session.detach()
             assert not observer.should_reconnect_android()
             return arm.stopped()
 
         def unload(self):
             assert not self.session.is_detached
+            calls.append('unload')
             self.is_destroyed = True
 
         def post(self, request):
@@ -176,8 +216,10 @@ def test_android_attach_step_survives_teardown_without_changing_observer_result(
     observer = android_transport(monkeypatch)
     transport = observer._attach_session(None)
     script = transport.create_script('fixture')
+    from mumu import cloak as process_cloak
     monkeypatch.setattr(observer, '_attach_session', lambda _: transport)
-    monkeypatch.setattr(transport, 'create_script', lambda _: script)
+    monkeypatch.setattr(transport, 'create_script',
+                        lambda source: transport.make_cloak() if source == process_cloak.source() else script)
     def fail(*_args):
         raise RuntimeError('transport closed')
     failures = {'session': (observer, '_attach_session'), 'prepare_script': (observer, '_probe_source'),
@@ -205,8 +247,10 @@ def test_android_startup_death_survives_retirement_without_admitting_a_snapshot(
     observer = android_transport(monkeypatch)
     transport = observer._attach_session(None)
     script = transport.create_script('fixture')
+    from mumu import cloak as process_cloak
     monkeypatch.setattr(observer, '_attach_session', lambda _: transport)
-    monkeypatch.setattr(transport, 'create_script', lambda _: script)
+    monkeypatch.setattr(transport, 'create_script',
+                        lambda source: transport.make_cloak() if source == process_cloak.source() else script)
     send_hello = script.load
 
     def terminate():
@@ -254,8 +298,10 @@ def test_android_startup_requires_explicit_process_termination(monkeypatch, reas
     observer = android_transport(monkeypatch)
     transport = observer._attach_session(None)
     script = transport.create_script('fixture')
+    from mumu import cloak as process_cloak
     monkeypatch.setattr(observer, '_attach_session', lambda _: transport)
-    monkeypatch.setattr(transport, 'create_script', lambda _: script)
+    monkeypatch.setattr(transport, 'create_script',
+                        lambda source: transport.make_cloak() if source == process_cloak.source() else script)
 
     def fail():
         if reason == 'script':

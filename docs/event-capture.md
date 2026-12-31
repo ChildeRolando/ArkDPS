@@ -202,11 +202,11 @@ Android 2.7.91 的实机跟踪确认，维什戴尔、机械师及其召唤物�
 
 采集 worker 每 5 秒检查本机事件端点，必要时恢复 `27043 → 27864` 转发和服务。模拟器重启导致采集连接丢失时，worker 会重新解析实例并重连。启动在设备端串行化，每次新启动使用独立的 Frida 临时目录。健康检查同时确认设备端监听和主机转发可达。
 
-`app.py` 的窗口、`start.cmd` 和 `--capture-seconds` 共用 `CollectionSession`。默认事件端点为 `127.0.0.1:27043`，`--frida-remote host:port` 可覆盖端点，`--no-events` 或 API 的 `frida_remote=None` 可以关闭事件。源码和命令行采集沿用开发者准备的端点。采集结束时卸载此次会话的脚本。
+`app.py` 的窗口、`start.cmd` 和 `--capture-seconds` 共用 `CollectionSession`。默认事件端点为 `127.0.0.1:27043`，`--frida-remote host:port` 可覆盖端点，`--no-events` 或 API 的 `frida_remote=None` 可以关闭事件。源码和命令行采集沿用开发者准备的端点。采集结束时卸载此次会话的 worker 脚本；已安装线程隐藏的脚本在会话关闭前转为常驻（eternalize），继续服务于常驻代理。
 
 当前 MuMu 源码只建立一个 ARM64 emulated 观察会话。它与两种 PC 入口共用有界采集队列、后台重放、C8 写端和宿主确认逻辑。旧同步写端只用于历史回放。进入结算画面后仍可能显示“记录中”。有完整终局证据、独立时钟和确认回执时，宿主才封存最后的事件前缀。缺失的事件保留覆盖缺口。接入与复验见 [MuMu ARM64 异步采集](mumu-arm64-worker.md)。
 
-Android 15 的早期候选曾观察到首次连接后游戏退出。当前实现未沿用旧辅助会话。自有应用回执不能证明真实客户端首次连接或连续作战的稳定性。
+Android 15 首次接入时游戏退出的根因是游戏内已有的周期扫描线程会在 `/proc/self/task/<tid>/status` 的 `Name:` 行读到 Frida 代理线程名（以及观察者自己创建的原生线程名），随后调用 `sys_exit_group(0)`。rc.68/69 的临时实现用额外辅助会话按固定线程名列表改名并每 50ms 轮询，依赖名称、计时和 Android 版本；rc.70 移除该实现后问题复现。当前实现不再匹配线程名、不等待扫描周期、不区分 Android 版本：`mumu/cloak.js` 在观察会话创建后第一个加载，读取 Frida 自身的 `Gum.Cloak` 线程登记表，对 libc 目录读取（`opendir`/`closedir`/`readdir` 及其同址别名 `readdir64`、`readdir_r`、`readdir64_r`）过滤 `/proc/self/task` 与 `/proc/<pid>/task` 的返回项——登记表里的线程 id 不出现在结果中。脚本在会话关闭前 eternalize，因此常驻代理线程的隐藏持续到进程结束。观察者为采集创建的原生启动线程和引擎工作线程由自有库 `libarkdps_events.so` 的 `std::thread` 创建，不是 GLib 线程，Frida 不会自动登记；`mumu/arm64.js` 在启动原生采集后通过 `ArkDpsAndroidCloakBegin`/`WorkerThreads`/`TakeThreads`/`ReleaseThreads` 同步取得这两个线程的 id，先调用 `Cloak.addThread` 再放行初始化，避免未登记线程运行。过滤状态（`installed`/`already`/`cloaked`）经 `rpc.exports.status()` 记录到 `probe_modes['cloak']`。若进程已有常驻过滤器（重连），新会话只加载无操作探测脚本并正常卸载。自有应用回执不能证明真实客户端首次连接或连续作战的稳定性。
 
 MuMu 连接先校验进程身份与游戏版本，通过只读通道确认已登录大厅或战局已就绪。即使快速检查成功，也要先定位持续采样所需的生命周期读取器，核实运行中的构建，才能启动事件观察者。定位暂不可用时沿用初始化阶段的重试间隔。端点准备完成后，再通过已绑定的读取器核对场景与进程身份。若已进入转场，继续等待，已定位的战局仍可发布有效的伤害和治疗快照。快速检查未通过时也可用这个读取器证明场景已就绪。进程替换或版本失效会中止本次连接，关闭已创建的观察者。日志中的 `observer_game_init_probe` 记录快速检查和备用检查的结果。
 
@@ -251,6 +251,15 @@ MuMu 连接先校验进程身份与游戏版本，通过只读通道确认已登
 2026-12-30 实机与回放：同一 Android 15 实例（MuMu 6.8.8.0、官服 2.8.01、Frida 17.26.1、MAA 6.24.0-beta.1）上，在工作树 `bb2aef4`（包含上述修复的未提交改动）运行真实 `app.py --platform mumu --require-events --require-progress --stage OF-8`，中途接入仍在进行的一局 OF-8。基线 frame 4884 / game_time 162.80s、水位序号 1，连续记录到 terminal frame 7165 / 238.83s、序号 141；75.5 秒战斗内有 161 个发布样本（`state=2`）全部携带跨帧窗口证明，195 个发布样本中仅有 4 次重试（2 次快照帧回调歧义、1 次 `Entity.ApplyModifier` 在途、1 次终局快照不可用），无错误或断流。140 条新增事件（damage 56、enemy_enter 27、damage_settlement 17、skill_end 16、skill_start 12、enemy_finish 12）按顺序接纳，夕累计伤害增量 37436.0605 与逐次事件合计 37436.0599、年 804.7700 与 804.7700 在单精度累计范围内一致。提交 `e21db33` 上以同一原始 `capture.jsonl` 重跑 `acceptance/verify_live_events.py` 返回 `complete: true`、`capture_error: null`、`android_binary32_ordered_exact`、`final_sequence: 141`、2,925 次 Android 归属/累计核对通过。证据归档在 [runtime/mumu-android15-midbattle-20261230/](../runtime/mumu-android15-midbattle-20261230/)（`capture.jsonl`、`summary.json`、`verification-e21db33.json`、`READY.json`）。未覆盖：Android 16+、其他普通关卡、长时间多局、战斗内断线重连。
 
 同期复核用户提供的 14 份采集日志与 `mumu-last-incident.json`（归档于 [runtime/mumu-android15-user-logs-20261230/](../runtime/mumu-android15-user-logs-20261230/)）：全部来自 rc.60、rc.66 或 rc.67，没有 rc.68 日志。最新 rc.67 记录（2026-12-30 05:35–05:41 UTC）显示观察者 `ready` 后约 2 秒产生 `first_sample`，紧接着 `lifecycle_state=end` 与 `mumu_incident`（Android 15、`mumu_observer=detached`、`mumu_attach=first_in_worker`、`mumu_since_ready=under_5s`、`process_check`），与 rc.67 缺少 Android 15 线程名保护的既有闪退根因一致；随后连接持续 `RuntimeError`。这些日志证明更新前的闪退，rc.68 已包含线程名保护；rc.68 的「已连接但停在等待进入战斗」由本段修复的跨帧事件窗口覆盖。
+
+### 2026-12-31 MuMu Android 15 首次逐击接入退出的根因修复与实机验证
+
+环境：MuMu 12 实例 1、Android 15（API 35）、官服 `com.hypergryph.arknights` 2.8.01、Frida 17.26.1、MAA StartUp 唤醒至大厅。基线为 rc.70 候选 `ea7d634`；工作树为 `fix/mumu-a15-cloak`，包含 `mumu/cloak.js`/`mumu/cloak.py`、观察者接入、`mumu/arm64.js` 的线程登记和 `libarkdps_events.so` 重建。
+
+- 无 worker 的独立探针先确认：只加载 `mumu/cloak.js` 时，进程内 12 个已登记的代理线程在 libc 目录结果中全部隐藏，游戏在 10 秒内保持存活。
+- 复现基线：完整观察者加载 worker 后，`mumu_attach_step=wait_ready` 阶段约 4 秒内游戏即退出（`AndroidObserverStartupTerminated`，证据见本目录 `verify_before.log`）。原因是 `libarkdps_events.so` 的 `ArkDpsAndroidStartBound` 启动的原生启动线程和 QuickJS 引擎工作线程是 `std::thread`（非 GLib）线程，未在 `Gum.Cloak` 登记，其 `comm` 继承调用方线程名而被扫描线程识别。这证明仅隐藏 Frida 代理线程不足以解决首次接入退出。
+- 修复后按同一真实 `CollectionSession` 流程复验（`verify_after.log`）：首次连接 `observer_ready`（9.88 秒），`probe_modes['cloak']={'installed': True, 'already': False, 'cloaked': 12}`；接入状态保持 24 秒（约 6 次扫描周期）游戏进程 24903 存活；关闭会话 `cleanup={}`，关闭后继续 48 秒（约 12 次扫描周期）存活。第二次连接（`agent=reuse`）`observer_ready`（7.91 秒），`probe_modes['cloak']={'installed': False, 'already': True, 'cloaked': 10}`，接入 24 秒与关闭后 24 秒均存活，说明常驻过滤器和重连时新增原生线程的登记都生效。主机 `adb` 读取 `/proc/<pid>/task` 仍可见 `gum-js-loop`/`gmain`/`gdbus`/`frida-agent-emu`/`pool-spawner` 等名称，游戏视角已被 libc 钩子过滤。
+- 未覆盖：战斗中长时间运行、连续多局、Android 12/16+ 与其他游戏；过滤只挂钩 libc 目录 API（opendir/closedir/readdir 及其别名），若目标改用原始系统调用枚举将绕过；实现依赖 Frida 17.26.1 的 `Gum.Cloak` 登记表与 `eternalize`。证据归档在 [runtime/mumu-android15-cloak-20261231/](../runtime/mumu-android15-cloak-20261231/)（`verify_before.log`、`verify_after.log`、`verify_integration.py`、`device.txt`、重建组件的 `libarkdps_events.build.json`）。
 
 ## 宿主机实机操作
 

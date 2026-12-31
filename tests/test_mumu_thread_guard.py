@@ -153,6 +153,8 @@ def test_android_15_observer_owns_only_the_emulated_session_and_releases_it(monk
     events = []
     active = arm.install(monkeypatch, pid=193)
 
+    from mumu import cloak as process_cloak
+
     class ProbeScript:
         is_destroyed = False
 
@@ -176,6 +178,29 @@ def test_android_15_observer_owns_only_the_emulated_session_and_releases_it(monk
             self.is_destroyed = True
             events.append('unload')
 
+    class CloakScript:
+        is_destroyed = False
+
+        def on(self, event, callback):
+            assert event == 'message'
+            self.callback = callback
+
+        def load(self):
+            events.append('load-cloak')
+
+        @property
+        def exports_sync(self):
+            return SimpleNamespace(status=lambda: dict(kind=process_cloak.KIND, installed=True,
+                                                       already=False, cloaked=12))
+
+        def eternalize(self):
+            events.append('eternalize')
+            self.is_destroyed = True
+
+        def unload(self):
+            events.append('unload-cloak')
+            self.is_destroyed = True
+
     class ProbeSession:
         is_detached = False
 
@@ -183,6 +208,9 @@ def test_android_15_observer_owns_only_the_emulated_session_and_releases_it(monk
             assert event == 'detached'
 
         def create_script(self, source):
+            if source == process_cloak.source():
+                events.append('create-cloak')
+                return CloakScript()
             assert 'arkdps-thread-guard' not in source
             assert 'new CModule(' in source and 'AndroidStartBound' in source and 'AndroidImportName' in source
             assert len(active.core.mc.staged) == 1
@@ -206,12 +234,13 @@ def test_android_15_observer_owns_only_the_emulated_session_and_releases_it(monk
     observer.start()
     assert observer.status == ObserverStatus.READY
     assert not active.core.mc.staged
-    assert events == [('attach', 193, 'emulated'), 'load']
+    assert events == [('attach', 193, 'emulated'), 'create-cloak', 'load-cloak', 'load']
     observer.stop()
     observer.stop()
     assert session.is_detached
     assert not hasattr(observer, '_thread_guard')
-    assert events == [('attach', 193, 'emulated'), 'load', 'stop', 'unload', 'detach']
+    assert events == [('attach', 193, 'emulated'), 'create-cloak', 'load-cloak', 'load', 'stop',
+                      'unload', 'eternalize', 'detach']
 
 
 def test_android_12_observer_attaches_without_thread_guard(monkeypatch):

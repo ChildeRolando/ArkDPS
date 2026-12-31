@@ -13,6 +13,7 @@ from event_probe import (MUMU_C8_CONTRACT, NativePcBinding, ObserverReadRetry, S
                          ready_probe_modes, reset_probe_cursor, require_ledger_reply, native_queue_reset_receipt)
 from native_publication import NativePublication, NativeRequestRejected
 from mumu.binding import AndroidBinding
+from mumu.cloak import ProcessCloak
 from mumu import capture as arm64
 
 
@@ -62,6 +63,7 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
         self.error = None
         self.session = None
         self.script = None
+        self.cloak = None
         self.ready = Event()
         self.probe_modes = {}
         self.capture_paused = False
@@ -225,7 +227,7 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
 
     def start(self):
         if (self.status != ObserverStatus.STOPPED or self.session is not None or self.script is not None
-                or self._staged is not None):
+                or getattr(self, 'cloak', None) is not None or self._staged is not None):
             raise RuntimeError('observer is already started')
         from native_pc.internal_entry import require_pc_ledger
         require_pc_ledger(Path(__file__).resolve().parent)
@@ -260,6 +262,14 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
             self.session = self._attach_session(frida)
             self.session.on('detached', lambda reason, crash=None:
                             self._detached(reason, crash, lifetime=lifetime))
+            # The session's own hygiene script is loaded before the worker so the
+            # agent's threads are hidden from the target's /proc/self/task scans
+            # from the first moment the session exists.
+            self.mumu_attach_step = 'create_script'
+            self.cloak = ProcessCloak(self.session)
+            self.cloak.create()
+            self.mumu_attach_step = 'load_script'
+            self.cloak.load()
             self.mumu_attach_step = 'create_script'
             self.script = self.session.create_script(source)
             self.script.on('message', self._session_callback(self._message))
@@ -270,6 +280,8 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
             if not notified or self.error:
                 raise RuntimeError(self.error or 'observer did not become ready')
             self._admit_worker()
+            if getattr(self, 'cloak', None) is not None and self.cloak.state is not None:
+                self.probe_modes['cloak'] = dict(self.cloak.state)
             self._release_staged_worker()
             self.collector._check_process_identity()
             self.binding.identity()
@@ -505,8 +517,7 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
         # retry; clearing a Python reference is not evidence of remote release.
         errors = {}
         interrupted = None
-        for name, method, released in (('script', 'unload', 'is_destroyed'),
-                                       ('session', 'detach', 'is_detached')):
+        for name, method, released in (('script', 'unload', 'is_destroyed'),):
             resource = getattr(self, name)
             if resource is None:
                 continue
@@ -514,7 +525,34 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
                 # Frida can report session loss before invalidating its local
                 # script wrapper. There is no script RPC left on that session.
                 _while_live(getattr(resource, method), lambda: getattr(resource, released)
-                            or (name == 'script' and _android_session_closed(self)))
+                            or _android_session_closed(self))
+            except BaseException as exc:
+                errors[name] = str(exc)
+                if not isinstance(exc, Exception):
+                    interrupted = exc
+            else:
+                setattr(self, name, None)
+        cloak = getattr(self, 'cloak', None)
+        if cloak is not None:
+            try:
+                # An installed filter is eternalized so it outlives this session;
+                # the resident agent's threads remain for the process lifetime. A
+                # process already hidden by an earlier installer only needed this
+                # session's no-op script, which is unloaded normally.
+                operation = cloak.eternalize if cloak.keep() else cloak.unload
+                _while_live(operation, lambda: cloak.destroyed or _android_session_closed(self))
+            except BaseException as exc:
+                errors['cloak'] = str(exc)
+                if not isinstance(exc, Exception):
+                    interrupted = exc
+            else:
+                self.cloak = None
+        for name, method, released in (('session', 'detach', 'is_detached'),):
+            resource = getattr(self, name)
+            if resource is None:
+                continue
+            try:
+                _while_live(getattr(resource, method), lambda: getattr(resource, released))
             except BaseException as exc:
                 errors[name] = str(exc)
                 if not isinstance(exc, Exception):

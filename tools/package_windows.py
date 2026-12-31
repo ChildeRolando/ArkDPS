@@ -69,7 +69,8 @@ PC_BACKEND = ('desktop_bridge.py', 'battle_history.py', 'battle_lifecycle.py', '
            'event_probe_store.js', 'event_probe_native_pc.js', 'event_probe_autochess.js', 'event_probe_runtime.js',
            'multiplayer_battle.py', 'autochess_context.py')
 MUMU_BACKEND = ('event_observer.py', 'mumu_observer.py', 'mumu_diagnostics.py',
-                'mumu/__init__.py', 'mumu/capture.py', 'mumu/binding.py', android_capture.BRIDGE)
+                'mumu/__init__.py', 'mumu/capture.py', 'mumu/binding.py', 'mumu/cloak.py', 'mumu/cloak.js',
+                android_capture.BRIDGE)
 BACKEND = PC_BACKEND + MUMU_BACKEND
 
 

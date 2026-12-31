@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import mumu_arm64_fakes as arm
+from mumu import cloak as process_cloak
 
 from native_pc.legacy_profiles import atomic_hp_main, atomic_ledger_wire
 from native_pc import native_hook_source
@@ -58,7 +59,7 @@ def test_frida_ignores_retired_main_flag(monkeypatch):
         return '// owned fixture'
     monkeypatch.setattr(observer, '_probe_source', owned_source)
     observer.start()
-    assert seen == ['// owned fixture']
+    assert [source for source in seen if source != process_cloak.source()] == ['// owned fixture']
 
 
 @pytest.mark.parametrize('changes', [{},{'with_events':False},{'internal_backend':True},

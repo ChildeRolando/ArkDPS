@@ -29,6 +29,10 @@ const readyWorker = native('AndroidReady', 'pointer', []);
 const requestWorker = native('AndroidRequest', 'pointer', ['pointer']);
 const completeReply = native('AndroidComplete', 'void', ['int']);
 const closeWorker = native('AndroidClose', 'void', []);
+const workerThreads = native('AndroidWorkerThreads', 'uint', []);
+const takeWorkerThreads = native('AndroidTakeThreads', 'uint', ['pointer','uint']);
+const releaseWorkerThreads = native('AndroidReleaseThreads', 'void', []);
+const beginThreadCloak = native('AndroidCloakBegin', 'void', []);
 const pending = native('FridaPending', 'int', []);
 const target = native('FridaTarget', 'pointer', ['uint']);
 const installed = native('FridaInstalled', 'int', ['uint']);
@@ -154,8 +158,19 @@ function metadataImports() {
     return {table, count:names.length};
 }
 const metadata = metadataImports();
+beginThreadCloak();
 if (startWorker(Memory.allocUtf8String(JSON.stringify(captureConfig)), metadata.table, metadata.count) !== 1)
     throw Error('Android capture owner unavailable');
+// The startup and engine worker threads are created by our own native library,
+// outside GLib, so Gum.Cloak does not track them. Register their ids before
+// they run any initialization, then let them proceed.
+const workerThreadCount = workerThreads();
+const workerThreadIds = Memory.alloc(workerThreadCount * 4);
+const parkedThreads = takeWorkerThreads(workerThreadIds, workerThreadCount);
+try {
+    for (let i = 0; i < parkedThreads; ++i)
+        Cloak.addThread(workerThreadIds.add(i * 4).readU32());
+} finally { releaseWorkerThreads(); }
 // Script loss invalidates any outstanding read. Explicit stop retains the
 // quiet receipt only in its owning session until the script is unloaded.
 Script.bindWeak(owner,() => closeWorker());

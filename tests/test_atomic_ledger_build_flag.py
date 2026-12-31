@@ -65,7 +65,8 @@ def standard_package(tmp_path, monkeypatch, label=None, **retired):
     assert ('update_protocol' in release) is (not label)
     assert (package.release_notes.NOTES_PATH in release['files']) is (not label)
     for item in ('atomic_hp.py', 'atomic_components.py', 'atomic_resources.py',
-                 'event_probe_runtime.js', 'native_publication.py', 'mumu/arm64.js', *package.android_capture.PAYLOAD):
+                 'event_probe_runtime.js', 'native_publication.py', 'mumu/arm64.js',
+                 'mumu/cloak.py', 'mumu/cloak.js', *package.android_capture.PAYLOAD):
         assert 'collector/' + item in release['files']
     for item in ('mumu/event_probe_runtime.js', 'mumu/event_probe_store.js', 'event_probe_android2791.js',
                  'event_probe_legacy.js', 'native_pc/legacy_profiles.py',
