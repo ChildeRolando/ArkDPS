@@ -117,16 +117,21 @@ def test_terminal_frozen_combat_details_still_pass_schema2_archive_validation():
     assert len(player(archived, 3)['actor_ledgers']) == 1
 
 
-def test_scoped_native_terminal_tail_keeps_combat_rows_and_primary_ack_once():
+@pytest.mark.parametrize('phase,wait_for_destroy', [(8, False), (7, True), (8, True)])
+def test_scoped_native_terminal_tail_keeps_combat_rows_and_primary_ack_once(phase, wait_for_destroy):
+    from event_probe import NATIVE_PC_CONTRACT
     from test_native_pc_autochess_acquisition import ScopedNativeBattle
 
     battle = ScopedNativeBattle()
+    if wait_for_destroy:
+        battle.observer.contract = NATIVE_PC_CONTRACT
+        battle.quality_changes['terminal_read_version'] = 1
     battle.poll()
     battle.advance(1)
     battle.advance(1, [battle.scoped_hit(1, 3, 30)])
     battle.poll()
     old_scope = battle.native_scope
-    battle.native_phase, battle.autochess_epoch = 8, 2
+    battle.native_phase, battle.autochess_epoch = phase, 2
     battle.advance(2)
     tail = [battle.scoped_hit(2, 3, 20, scope=old_scope, phase=4),
             battle.scoped_hit(3, 3, 999)]
@@ -134,7 +139,11 @@ def test_scoped_native_terminal_tail_keeps_combat_rows_and_primary_ack_once():
     observation = battle.poll()
     result = battle.runtime.display_sample()['multiplayer']
     assert observation.kind == 'terminal'
-    assert result['status'] == 'ended'
+    if wait_for_destroy:
+        assert battle.runtime.sessions.capture.terminal_pending
+        assert result['status'] == 'observing'
+    else:
+        assert result['status'] == 'ended'
     assert result['scope_kind'] == 'defense'
     assert result['players'][2]['observed_damage'] == 50
     assert len(result['players'][2]['actor_ledgers']) == 1
