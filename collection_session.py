@@ -318,7 +318,7 @@ class CollectionSession:
         self._audit_diagnostic('observer_waiting', {'code': reason.code})
         return False
 
-    def _attach_observer(self, *, reconnect=False):
+    def _attach_observer(self, *, reconnect=False, replace_pc=None):
         # A failed stop can leave live hooks or a native session behind. The
         # session keeps their ownership across snapshot fallback and must not
         # construct another observer until every retired owner is released.
@@ -369,6 +369,10 @@ class CollectionSession:
             if self._observer_lease:
                 mode = self._observer_lease.recheck() if reconnect else self._observer_lease.check()
             self._configure_observer(factory)
+            if replace_pc is not None and (
+                    type(self.observer) is not type(replace_pc) or self.observer is replace_pc
+                    or self.observer.collector is not self.collector or not replace_pc.owns_live_process()):
+                raise RuntimeError('无法确认原 PC 进程及 Frida 采集入口')
             if android:
                 self._audit_diagnostic('observer_starting', {'agent': mode} if mode else {})
             self.observer.start()
@@ -674,6 +678,36 @@ class CollectionSession:
             return False
         return observer.has_live_owned_transport()
 
+    def _recover_pc_publication(self):
+        """Retire a proven failed producer once. Never resume its old cursor."""
+        old = self._snapshot_fallback_observer
+        if (old is None or self.observer is not old or self.events_paused
+                or not self._observer_requested() or old.interceptor != 'frida'
+                or old._owned_process_instance in self.runtime.pc_publication_restarts
+                or not self._enter_native_snapshot_fallback() or not old.can_replace_failed_publication()):
+            return
+        instance = old._owned_process_instance
+        self.runtime.pc_publication_restarts.add(instance)
+        released = self._retire_observer()
+        if not released or not old.frida_retirement_confirmed or not old.owns_live_process():
+            self._audit_diagnostic('observer_recovery_failed', dict(code='retirement_unconfirmed'))
+            return
+        if not self._attach_observer(replace_pc=old):
+            self.event_status = 'failed'
+            self.event_error = self.event_error or '事件源重连失败，累计快照继续'
+            self.collector.event_capability = dict(status='failed', error=self.event_error)
+            self._audit_diagnostic('observer_recovery_failed', dict(code='reattach_failed'))
+            return
+        self._snapshot_fallback_observer = self._observer_generation = None
+        self.collector.event_identity_only = self._event_identity_only
+        self.collector.event_capability = dict(status='ready', error=None)
+        sessions = self.runtime.sessions
+        if sessions.latest_sample is not None and sessions.state in ('playing', 'frozen'):
+            boundary = self.runtime.begin_observer_recovery_segment(native_pc=True)
+            self.audit('event_capture_segment', boundary)
+            self._drain_archives()
+        self.capture = LiveEventCapture(self.collector, self.observer, audit=self.audit)
+
     def _enter_native_snapshot_fallback(self):
         """Retire failed event coverage, preserving the independent read owner.
 
@@ -684,6 +718,10 @@ class CollectionSession:
         from connection import DetectionStatus, VersionStatus
         from native_pc.native_hook_source import NativeHookEventProbe
         observer = self.observer
+        if observer is None and self._snapshot_fallback_observer is not None:
+            # A failed retirement/reattach must not trigger automatic battle
+            # retries. The independent counter reader remains available.
+            return True
         diagnostics = getattr(self.collector, 'diagnostics', None)
         if (self.closed or not isinstance(self.collector, NativePcCollector)
                 or not isinstance(observer, NativeHookEventProbe)
@@ -716,6 +754,8 @@ class CollectionSession:
         from native_pc.native_hook_source import NativeHookEventProbe
         if isinstance(self.observer, NativeHookEventProbe):
             self.observer.raise_uncontained_request_failure()
+        if self._snapshot_fallback_observer is not None:
+            self._recover_pc_publication()
         snapshot_fallback = self._enter_native_snapshot_fallback()
         try:
             observer = self.observer

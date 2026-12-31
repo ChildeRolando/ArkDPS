@@ -41,7 +41,7 @@ def owned_pipe(reply):
     return pipe
 
 
-def owned_session(tmp_path, *, missing_roster=False, observations=None):
+def owned_session(tmp_path, *, missing_roster=False, observations=None, source_type=NativeHookEventProbe):
     collector, process, original, acknowledgements, records = fixture(
         tmp_path, failed_field='roster' if missing_roster else None)
     acquire = process.sample
@@ -53,7 +53,7 @@ def owned_session(tmp_path, *, missing_roster=False, observations=None):
         return report
 
     process.sample = independent_sample
-    source = NativeHookEventProbe(collector)
+    source = source_type(collector)
     source.status = ObserverStatus.READY
     source._owned_process_instance = process.process_instance
 

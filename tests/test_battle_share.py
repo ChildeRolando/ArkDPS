@@ -29,6 +29,7 @@ def exported_record(payload):
 
 
 @pytest.mark.parametrize('reason,label', [('mumu_observer_reconnected', '事件重连'),
+                                         ('pc_observer_reconnected', '事件重连'),
                                          ('event_capture_paused', '事件暂停'),
                                          ('event_capture_resumed', '事件恢复')])
 def test_capture_fragments_are_labeled_in_history_and_export(reason, label):
@@ -40,7 +41,7 @@ def test_capture_fragments_are_labeled_in_history_and_export(reason, label):
     assert display['outcome'] == '采样片段'
     assert display['capture_segment_label'] == '采样片段 · ' + label
     assert '逐次统计仅覆盖本片段' in display['capture_warning']
-    if reason == 'mumu_observer_reconnected':
+    if reason in ('mumu_observer_reconnected', 'pc_observer_reconnected'):
         assert '事件连接曾中断' in display['capture_warning']
     exported, preserved = exported_record(json_bytes(fragment))
     assert exported['capture_segment_label'] == display['capture_segment_label']

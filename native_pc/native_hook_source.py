@@ -1318,6 +1318,24 @@ class NativeHookEventProbe(NativePublication):
         return (self._current_request_failure() and self._transport_failure[3]
                 and self._pipe._poisoned is True)
 
+    def can_replace_failed_publication(self):
+        """Only a closed producer with a settled delivered prefix can be replaced."""
+        if (self.interceptor != 'frida' or not self.has_owned_transport_failure()
+                or self._transport_failure[4] != 'mark' or not self._started
+                or self.queue_recovery_generation is not None or self._ack_error is not None
+                or not self.can_restore_owned_transport()):
+            return False
+        from metrics import sanitize_native_publication_failure
+        error = self._transport_failure[0]
+        pipe = sanitize_native_pipe_failure(getattr(error, 'native_pipe_failure', None))
+        failure = sanitize_native_publication_failure(getattr(error, 'publication_failure', None))
+        # publication.js v1 reason 6 is an actual producer error/stop, not a
+        # rejected sample, inconsistent certificate, or a recoverable pipe loss.
+        return bool(pipe and pipe['stage'] == 'server' and pipe['reason'] == 'runtime_error'
+                    and failure and failure['reason_code'] == 6 and failure['store_state_available']
+                    and failure['published_through'] == failure['read_through']
+                    == failure['acknowledged'] == self._acknowledged_sequence == self._committed_sequence)
+
     def raise_uncontained_request_failure(self):
         """Preserve fundamental failures even if a feed converted them to a retry."""
         if self._current_request_failure() and not self._transport_failure[3]:
@@ -1343,6 +1361,7 @@ class NativeHookEventProbe(NativePublication):
         self._started = self._attempted = False
         self._owned_process_instance = None
         self._transport_failure = None
+        self.frida_retirement_confirmed = False
         self._transport_endpoint = None
         self._startup_cleanup_endpoint = None
         self._transport_retry_at = 0.0
@@ -2014,7 +2033,7 @@ class NativeHookEventProbe(NativePublication):
             if ((intact_pipe or self._transport_endpoint is not None)
                     and self._pipe is pipe and self._cursor_lifetime is lifetime):
                 self._transport_failure = (exc, pipe, lifetime,
-                    not resource_or_lifecycle and pipe._poisoned is True)
+                    not resource_or_lifecycle and pipe._poisoned is True, operation)
             if resource_or_lifecycle:
                 raise
             self.error = str(exc)
@@ -2275,7 +2294,13 @@ class NativeHookEventProbe(NativePublication):
                 if self._confirmed_owned_process_exit():
                     self.hook_disable_confirmed = True
                     stop_error = None
+        if quiet_reply is not None and self.interceptor == 'frida':
+            self.frida_retirement_confirmed = self._listener_live()
         if stop_error is not None and self._listener_gone():
+            # A still-live Frida listener can report gone only via its pinned
+            # worker's retired() proof. A destroyed script alone cannot do so.
+            if self.interceptor == 'frida':
+                self.frida_retirement_confirmed = self._listener_live()
             # No Frida listener remains to stop. This is a lost source,
             # never a quiet receipt or permission to retry its cursor.
             self.error = self.error or str(stop_error)

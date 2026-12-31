@@ -2522,7 +2522,7 @@ class BattleSessions:
     def next_capture_segment(self, reason, feed_id, *, queue_reset=None, queue_gap=None):
         """Shared live/replay boundary for a partial observation."""
         if (reason not in ('event_capture_paused', 'event_capture_resumed', 'native_event_queue_reset',
-                           'mumu_observer_reconnected')
+                           'mumu_observer_reconnected', 'pc_observer_reconnected')
                 or not isinstance(feed_id, str) or not feed_id or feed_id == self.feed_id):
             raise ValueError('invalid capture segment boundary')
         self._close_event_gap(reason)
@@ -2534,7 +2534,7 @@ class BattleSessions:
         successor = BattleSessions(feed_id)
         successor._archives.extend(self.pop_archives())
         successor.capture_segment_reason = reason
-        if reason == 'mumu_observer_reconnected':
+        if reason in ('mumu_observer_reconnected', 'pc_observer_reconnected'):
             # A new Frida session owns a new queue. Its cursor need not
             # reach the previous session's last accepted event.
             successor.capture_segment_native_session = self.latest_sample['native_session']
@@ -3319,6 +3319,9 @@ class BattleRuntime:
         self.view = BattleView(self.sessions)
         # Frozen handoffs outlive the transport session during in-process rescans.
         self.pending_history = deque()
+        # CollectionSession may be rebuilt on rescan. Retain the one-shot
+        # automatic replacement budget for each process birth across sessions.
+        self.pc_publication_restarts = set()
         self.record = lambda observation: None
         self.record_terminal_ack = None
         self._pending_event_ack = None
@@ -3505,11 +3508,11 @@ class BattleRuntime:
                 raise CaptureRetry('被拒绝的旧事件前缀尚未处理，不能切换采集片段')
         return self._switch_capture_segment(reason)
 
-    def begin_observer_recovery_segment(self):
+    def begin_observer_recovery_segment(self, *, native_pc=False):
         """Seal a lost producer's partial coverage after retiring all its rights."""
         if self._pending_event_ack is not None or self._accepted_event_observer is not None:
             raise RuntimeError('旧观察器仍持有逐次事件')
-        return self._switch_capture_segment('mumu_observer_reconnected')
+        return self._switch_capture_segment('pc_observer_reconnected' if native_pc else 'mumu_observer_reconnected')
 
     def begin_queue_recovery_segment(self, observer, previous_cursor, receipt):
         """Close an overflowed cursor after its producer confirmed a new queue."""
