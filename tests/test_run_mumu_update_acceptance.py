@@ -57,3 +57,41 @@ def test_copilot_job_does_not_start_for_a_different_native_stage(tmp_path):
     runner._check_job_stage(tmp_path, 'LS-5', 'Obt/Weekly/level_weekly_killcost_5')
     with pytest.raises(RuntimeError, match='differs from the expected native stage'):
         runner._check_job_stage(tmp_path, 'CE-5', 'Obt/Weekly/level_weekly_killcost_5')
+
+
+def test_battle_lasts_beyond_copilot_actions_and_history_is_bound_to_archive(tmp_path, monkeypatch):
+    journal = tmp_path / 'capture.jsonl'
+    journal.touch()
+    receipt = {'phase': 'copilot'}
+    clock = [0.]
+    task = SimpleNamespace(poll=lambda: 0 if clock[0] >= 1 else None)
+    capture = SimpleNamespace(poll=lambda: None)
+    events = iter([
+        (1, 'published', {'frame': 10}),
+        (6, 'archive_ready', {'battle_id': 'current'}),
+        (7, 'history_saved', {'battle_id': 'previous', 'written': True}),
+        (8, 'history_saved', {'battle_id': 'current', 'written': True}),
+    ])
+
+    def advance(_):
+        at, kind, data = next(events)
+        clock[0] = at
+        with journal.open('a') as stream:
+            print(json.dumps(dict(kind=kind, data=data)), file=stream)
+
+    monkeypatch.setattr(runner, 'time', SimpleNamespace(monotonic=lambda: clock[0], sleep=advance))
+    runner._wait_battle(task, capture, journal, receipt, job_timeout=7, archive_timeout=3)
+    assert clock[0] == 8 and receipt['phase'] == 'history'
+
+
+def test_job_and_play_share_a_deadline_without_a_terminal_receipt(tmp_path, monkeypatch):
+    journal = tmp_path / 'capture.jsonl'
+    journal.touch()
+    clock = [0.]
+    capture = SimpleNamespace(poll=lambda: None)
+    task = SimpleNamespace(poll=lambda: 0 if clock[0] >= 2 else None)
+    monkeypatch.setattr(runner, 'time', SimpleNamespace(monotonic=lambda: clock[0],
+                                                       sleep=lambda _: clock.append(clock.pop() + 1)))
+    with pytest.raises(TimeoutError, match='archive_ready'):
+        runner._wait_battle(task, capture, journal, {}, job_timeout=3, archive_timeout=10)
+    assert clock[0] == 3

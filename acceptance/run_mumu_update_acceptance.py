@@ -80,9 +80,25 @@ def _wait_capture_record(capture, journal, kind, accepts, timeout):
                 time.sleep(.2)
                 continue
             # Most capture records carry large event/sample payloads.
-            if line.startswith(prefix) and accepts(json.loads(line)['data']):
-                return
+            if line.startswith(prefix):
+                data = json.loads(line)['data']
+                if accepts(data):
+                    return data
     raise TimeoutError(f'No qualifying {kind} record before the capture timeout')
+
+
+def _wait_battle(task, capture, journal, receipt, job_timeout, archive_timeout):
+    # Copilot completes its actions independently of the game clock. Keep a
+    # single budget for play, then time persistence from the archive handoff.
+    deadline = time.monotonic() + job_timeout
+    _wait_job(task, capture, job_timeout)
+    receipt['phase'] = 'battle'
+    archive = _wait_capture_record(capture, journal, 'archive_ready',
+                                   lambda row: bool(row.get('battle_id')), deadline - time.monotonic())
+    receipt['phase'] = 'history'
+    _wait_capture_record(capture, journal, 'history_saved',
+                         lambda row: row.get('battle_id') == archive['battle_id'] and row.get('written') is True,
+                         archive_timeout)
 
 
 def _stable_lobby(record):
@@ -272,10 +288,7 @@ def run(args):
         receipt['phase'] = 'copilot'
         task = _launch([sys.executable, '-B', str(Path(__file__).resolve()), '--maa-worker', str(config)],
                        output / 'maa.log', ROOT)
-        _wait_job(task, capture, args.job_timeout)
-        receipt['phase'] = 'history'
-        _wait_capture_record(capture, journal, 'history_saved',
-                             lambda record: record.get('written') is True, args.archive_timeout)
+        _wait_battle(task, capture, journal, receipt, args.job_timeout, args.archive_timeout)
         _stop(capture, capture_stop)
         _require(capture.returncode == 0, 'Product capture failed during finalization')
         receipt['phase'] = 'verification'
@@ -332,8 +345,10 @@ def main(argv=None):
     parser.add_argument('--stage-detail-ready', action='store_true',
                         help='Use single-file mode when the pinned stage detail screen is already open')
     parser.add_argument('--ready-timeout', type=_positive, default=180)
-    parser.add_argument('--job-timeout', type=_positive, default=360)
-    parser.add_argument('--archive-timeout', type=_positive, default=45)
+    parser.add_argument('--job-timeout', type=_positive, default=360,
+                        help='Total seconds for Copilot and battle completion, including play after the last action')
+    parser.add_argument('--archive-timeout', type=_positive, default=45,
+                        help='Seconds for history persistence after the battle archive is ready')
     try:
         print(run(parser.parse_args(argv)))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, KeyboardInterrupt) as exc:
