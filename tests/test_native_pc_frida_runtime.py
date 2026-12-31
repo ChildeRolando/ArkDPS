@@ -134,10 +134,10 @@ def environment(tmp_path, monkeypatch):
             admin_check=lambda: True, **kwargs)
         def verify(record):
             assert api.rows[record['pid']].module
-            assert len(runtime._credentials(record)) >= 32
+            assert len(runtime._credentials(record)[1]) >= 32
             if runtime._endpoint_owner is None:
                 runtime._endpoint_owner = SimpleNamespace(
-                    birth=runtime._birth(record), address='127.0.0.1:27382',
+                    birth=runtime._birth(record), address=f'127.0.0.1:{module.PORT}',
                     manager=SimpleNamespace(remove_remote_device=lambda _: None),
                     device=SimpleNamespace(enumerate_processes=lambda: [SimpleNamespace(pid=record['pid'])]))
             verified.append(record['pid'])
@@ -580,25 +580,54 @@ def test_moved_dead_lease_only_removes_copied_credentials(environment):
     assert old_config.exists() and len(environment.loaders.loads) == 1
 
 
+def test_product_endpoint_is_disjoint_from_range_and_old_lease_is_bound(environment):
+    runtime = arm(environment)
+    add_new(environment, runtime)
+    lease = runtime.wait_ready(2)
+    config = json.loads(runtime.config_path.read_bytes())
+    control_ports = range(27382, 27390)
+    interaction = config['interaction']
+    assert interaction['port'] == module.PORT and module.PORT not in control_ports
+    assert interaction['on_port_conflict'] == 'fail'
+    assert interaction['address'] == '127.0.0.1'
+    original = runtime.config_path.read_bytes()
+    try:
+        for port in (27382, 27383, 27382.0):
+            interaction['port'] = port
+            raw = json.dumps(config).encode()
+            runtime.config_path.write_bytes(raw)
+            with pytest.raises(RuntimeFailure, match='credential'):
+                runtime._credentials(lease)
+            previous = dict(lease, config_sha256=hashlib.sha256(raw).hexdigest())
+            if type(port) is int and port == 27382:
+                assert runtime._credentials(previous) == (27382, interaction['token'])
+            else:
+                with pytest.raises(RuntimeFailure, match='credential'):
+                    runtime._credentials(previous)
+    finally:
+        runtime.config_path.write_bytes(original)
+
+
 def test_authenticated_endpoint_is_pid_bound_and_backend_errors_are_redacted(environment):
     runtime = arm(environment)
     pid = add_new(environment, runtime)
     lease = runtime.wait_ready(2)
-    token = runtime._credentials(lease)
+    port, token = runtime._credentials(lease)
+    assert port == module.PORT
     removed = []
     manager = SimpleNamespace(
         add_remote_device=lambda address, **kw: SimpleNamespace(enumerate_processes=lambda: [SimpleNamespace(pid=pid + 1)]),
         remove_remote_device=lambda address: removed.append(address))
     backend = SimpleNamespace(get_device_manager=lambda: manager)
     def refused(address, **kwargs):
-        assert address == '127.0.0.1:27382' and kwargs == {'token': token}
+        assert address == f'127.0.0.1:{module.PORT}' and kwargs == {'token': token}
         raise RuntimeError('backend accidentally includes ' + token)
     with runtime._condition:
         runtime._state(module.RuntimeState.AUTHENTICATING)
         runtime._release_endpoint()
         with pytest.raises(RuntimeFailure) as mismatch:
             runtime._connect(backend, lease)
-        assert mismatch.value.code == 'endpoint_mismatch' and removed == ['127.0.0.1:27382']
+        assert mismatch.value.code == 'endpoint_mismatch' and removed == [f'127.0.0.1:{module.PORT}']
         manager.add_remote_device = refused
         with pytest.raises(RuntimeFailure) as unavailable:
             runtime._connect(backend, lease)
@@ -636,7 +665,7 @@ def test_gadget_observer_reuses_native_event_protocol_and_releases_only_client_r
         return Session()
     device = SimpleNamespace(enumerate_processes=lambda: [SimpleNamespace(pid=pid)], attach=attach)
     def remote(address, **kwargs):
-        assert address == '127.0.0.1:27382' and kwargs['token'] == runtime._credentials(lease)
+        assert address == f'127.0.0.1:{module.PORT}' and kwargs['token'] == runtime._credentials(lease)[1]
         return device
     manager = SimpleNamespace(add_remote_device=remote,
         remove_remote_device=lambda address: calls.append(('remove', address)))
@@ -678,4 +707,4 @@ def test_gadget_observer_reuses_native_event_protocol_and_releases_only_client_r
     assert len(environment.loaders.loads) == 1
     assert runtime.describe()['endpoint_owned'] and runtime.describe()['active_observers'] == 0
     runtime.close()
-    assert calls[-1] == ('remove', '127.0.0.1:27382')
+    assert calls[-1] == ('remove', f'127.0.0.1:{module.PORT}')

@@ -33,7 +33,10 @@ GADGET_NAME = 'frida-gadget-17.26.1-windows-x86_64.dll'
 GADGET_SHA256 = 'e18e5869be6207fa79cdfcc05aa4e4fe3e304f1d8a28c6d7f1329276e84e5b67'
 DEFAULT_ASSET = Path(__file__).resolve().parents[1] / 'vendor' / 'frida' / FRIDA_VERSION / GADGET_NAME
 ADDRESS = '127.0.0.1'
-PORT = 27382
+# Keep fresh leases outside the range controller's discovery interval
+# (27382..27389). A live, verified older lease keeps its exact endpoint.
+PORT = 27482
+_LEGACY_PORT = 27382
 POLL_SECONDS = .025
 FILETIME_EPOCH = 116444736000000000
 LOADER_PREPARATION_SECONDS = 10.0
@@ -517,10 +520,12 @@ class NativePcFridaRuntime:
             interaction = configuration.get('interaction')
             if (not isinstance(interaction, dict)
                     or any(interaction.get(key) != value for key, value in
-                           (('type', 'listen'), ('address', ADDRESS), ('port', PORT), ('on_load', 'resume')))
+                           (('type', 'listen'), ('address', ADDRESS), ('on_load', 'resume')))
+                    or type(interaction.get('port')) is not int
+                    or interaction['port'] not in (PORT, _LEGACY_PORT)
                     or not isinstance(interaction.get('token'), str) or len(interaction['token']) < 32):
                 raise ValueError('credential shape differs')
-            return interaction['token']
+            return interaction['port'], interaction['token']
         except (ValueError, OSError, AttributeError) as exc:
             raise RuntimeFailure('credential_conflict', 'PC Frida credential file changed or is unavailable; it was preserved') from exc
 
@@ -585,10 +590,10 @@ class NativePcFridaRuntime:
 
     def _connect(self, frida, record):
         self._check_cancelled()
-        token = self._credentials(record)
+        port, token = self._credentials(record)
         if self._endpoint_needs_cleanup:
             self._release_endpoint()
-        address = f'{ADDRESS}:{PORT}'
+        address = f'{ADDRESS}:{port}'
         try:
             owner = self._endpoint_owner
             if owner is None:
@@ -598,8 +603,8 @@ class NativePcFridaRuntime:
                 with self._condition:
                     # Retain ownership before validation, including cancellation.
                     self._endpoint_owner = owner
-            elif owner.birth != self._birth(record):
-                raise RuntimeFailure('endpoint_mismatch', 'PC Frida registration belongs to a different process birth')
+            elif owner.birth != self._birth(record) or owner.address != address:
+                raise RuntimeFailure('endpoint_mismatch', 'PC Frida registration belongs to a different endpoint or process birth')
             self._check_cancelled()
             processes = owner.device.enumerate_processes()
             self._check_cancelled()
