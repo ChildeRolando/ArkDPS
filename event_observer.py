@@ -272,6 +272,8 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
             raise
 
     def _raw_request(self, operation, *, timeout=None, **arguments):
+        if self.queue_recovery_generation is not None and operation != 'queue_reset':
+            raise ObserverReadRetry('MuMu 原生事件队列等待恢复')
         result = self._post_request(operation, timeout=timeout, **arguments)
         if 'native_request_error' in result:
             raise NativeRequestRejected.from_result(result)
@@ -371,8 +373,11 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
         try:
             if script.is_destroyed is not False or session.is_detached is not False:
                 return None
-            process = getattr(self.collector, 'process', None)
-            if process is not None:
+            if self.contract is MUMU_C8_CONTRACT:
+                birth, build = self.binding.identity()
+                identity = ('mumu', *birth, build)
+            else:
+                process = self.collector.process
                 instance = getattr(process, 'process_instance', None)
                 if (type(instance) not in (tuple, list) or len(instance) != 2
                         or any(type(value) is not int or value <= 0 for value in instance)
@@ -380,11 +385,6 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
                         or process.process_alive() is not True):
                     return None
                 identity = ('native_pc', *instance)
-            else:
-                pid = self.collector.core.mc.pid
-                if type(pid) is not int or pid <= 0:
-                    return None
-                identity = ('mumu', pid)
         except Exception:
             return None
         return script, session, self._cursor_lifetime, identity

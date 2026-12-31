@@ -9,19 +9,20 @@ class AndroidBinding(NativeJournalBinding):
     platform = 'MuMu'
     contract = MUMU_C8_CONTRACT
 
-    def _identity(self):
+    def identity(self):
+        """Current authenticated process and build, without device I/O."""
         mc = self.collector.core.mc
         boot, ticks = mc.process_instance
         diagnostics = self.collector.diagnostics
         if (type(boot) is not str or not boot or ':' in boot or not boot.isascii()
                 or type(ticks) is not int or ticks <= 0 or type(mc.pid) is not int or mc.pid <= 0
                 or diagnostics.version_status != VersionStatus.COMPATIBLE
-                or not diagnostics.version_actual):
+                or type(diagnostics.version_actual) is not str or not diagnostics.version_actual):
             raise StreamGap('MuMu 采集进程或客户端版本未通过校验')
         return (mc.pid, boot, ticks), f'android:{diagnostics.version_actual}'
 
     def _propose(self, values, generation):
-        birth, build = self._identity()
+        birth, build = self.identity()
         roots = values['native_identity']
         stage = values['native_stage_id']
         if (type(values['native_process_pid']) is not int or values['native_process_pid'] != birth[0]
@@ -42,7 +43,7 @@ class AndroidBinding(NativeJournalBinding):
         return dict(native_session=session, source_build=build), scope
 
     def _verified_birth(self, sample, mark):
-        birth, build = self._identity()
+        birth, build = self.identity()
         if (mark['native_process_pid'] != birth[0] or mark['source_build'] != build
                 or not android_journal_identity(sample, mark)):
             raise StreamGap('MuMu 终局凭据与已确认的采样不匹配')
@@ -50,7 +51,7 @@ class AndroidBinding(NativeJournalBinding):
 
     def _birth_matches(self, birth, mark):
         self.collector._check_process_identity()
-        return self._identity() == (birth, mark['source_build'])
+        return self.identity() == (birth, mark['source_build'])
 
     def _proposal_matches(self, candidate, sample, mark, birth):
         return (candidate['process_instance'] == birth and candidate['source_build'] == mark['source_build']

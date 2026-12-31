@@ -118,6 +118,11 @@ def test_uncommitted_or_unavailable_source_cannot_issue_a_receipt():
     probe.session=SimpleNamespace(is_detached=False)
     assert probe.accepted_ack_receipt(1)is None
     probe._committed_sequence=1
+    # A PID alone no longer identifies a MuMu journal after a guest restart.
+    assert probe.accepted_ack_receipt(1)is None
+    from connection import VersionStatus
+    probe.collector.core.mc.process_instance=('boot-a',500)
+    probe.collector.diagnostics=SimpleNamespace(version_status=VersionStatus.COMPATIBLE,version_actual='2.8.01')
     receipt=probe.accepted_ack_receipt(1)
     assert receipt is not None
     probe.collector.core.mc.pid=13

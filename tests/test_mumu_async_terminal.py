@@ -13,7 +13,7 @@ from test_native_pc_terminal_tail import owned_battle, ROOTS
 from test_terminal_counters import packet
 
 
-def android_battle(*, later=False, corrupt=None):
+def android_source(*, later=False, corrupt=None):
     collector, runtime, base, records, calls, closed = owned_battle(atomic_hp_version=8)
     del collector.process, collector.observer_binding
     collector.core.mc.process_instance = ('owned-boot', 100)
@@ -51,6 +51,11 @@ def android_battle(*, later=False, corrupt=None):
                     corrupt(operation, reply)
         return reply
     observer._post_request = request
+    return collector, runtime, observer, records, calls, closed
+
+
+def android_battle(*, later=False, corrupt=None):
+    collector, runtime, observer, records, calls, closed = android_source(later=later, corrupt=corrupt)
     start = runtime.poll(collector, observer)
     assert runtime.sessions.event_status == 'recording', (runtime.sessions.event_error, start.events)
     assert observer.binding._terminal_cache is not None
@@ -114,3 +119,52 @@ def test_android_counter_cannot_authorize_a_new_clock_or_ack_without_proof(case)
     assert runtime.sessions.adapter.event_stream.sequence == 0
     assert runtime.sessions.adapter.statistics.sources['a']['values']['damage'] == 0
     assert not [call for call in calls if call[0] == 'ack']
+
+
+@pytest.mark.parametrize('on_sample', [False, True])
+def test_ordinary_window_defers_next_frame_and_retries_if_a_callback_crosses_the_sample(on_sample):
+    collector, runtime, owner, records, calls, _ = android_source()
+    post = owner._post_request
+    seen = []
+
+    def advance(frame):
+        collector.advance(time=float(frame - 20), frame=frame, damage=0.)
+        collector.sample['guard'] = dict(start=frame, end=frame, complete=True)
+
+    def push(frame):
+        records.append(dict(sequence=len(records) + 1, frame=frame, game_time=float(frame - 20),
+                            source='a', kind='skill_end', amount=1, proof=dict(method='Character.OnSkillFinish')))
+
+    def request(op, **args):
+        if op == 'mark' and args['sampling'] == 'confirm' and collector.sample['frame'] == 32:
+            advance(33)
+            push(33)
+        reply = post(op, **args)
+        if op != 'ack':
+            reply['native_publication']['bounded_read_version'] = 1
+            if op == 'read':
+                reply.update(bounded_read_version=1, hp_context=[])
+        if op == 'mark' and args['sampling'] == 'fresh':
+            seen.append((collector.sample['frame'], owner._committed_sequence))
+            if collector.sample['frame'] == 31:
+                advance(32)
+                push(32 if on_sample else 31)
+        return reply
+
+    owner._post_request = request
+    advance(30)
+    runtime.poll(collector, owner)
+    advance(31)
+    push(31)
+    accepted = runtime.poll(collector, owner)
+    if on_sample:
+        assert seen == [(30, 0), (31, 0), (33, 0)]
+        assert accepted.sample['frame'] == 33 and 'ordinary_event_window' not in accepted.events
+    else:
+        assert accepted.sample['frame'] == 32
+        assert accepted.events['ordinary_event_window']['events'] == [[2, 31, 11.], [3, 33, 13.]]
+        assert owner._committed_sequence == 2
+        assert accepted.events['drain']['events'] == records[:2]
+        assert runtime.poll(collector, owner).events['drain']['events'] == records[2:]
+    assert owner._committed_sequence == runtime.sessions.adapter.event_stream.sequence == 3
+    assert [call[1] for call in calls if call[0] == 'ack'] == ([3] if on_sample else [2, 3])
