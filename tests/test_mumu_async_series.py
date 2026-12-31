@@ -33,17 +33,15 @@ def reports():
     return json.loads(run.stdout)
 
 
-def exercise(producer, history, *, detailed=True):
+def exercise(producer, history, *, detailed=True, smoke=False):
     journal = []
 
     def record(kind, data):
-        journal.append(dict(kind=kind, data=deepcopy(data)))
+        journal.append(dict(kind=kind, data=asdict(data) if kind == 'lifecycle_observation' else deepcopy(data)))
 
     record('log_header', dict(source='desktop_capture', desktop_run_id='a' * 32, build=dict(head='b' * 40)))
     runtime = BattleRuntime()
     record('lifecycle_header', dict(feed=runtime.feed.id, publication_version=2))
-    runtime.record = lambda obs: record('lifecycle_observation', asdict(obs))
-    runtime.record_terminal_ack = lambda data: record('terminal_ack_decision', data)
     collector = FakeCollector()
     collector._check_process_identity = lambda: None
     collector.diagnostics = ConnectionDiagnostics(connection_ok=True, version_actual='2.8.01',
@@ -51,6 +49,7 @@ def exercise(producer, history, *, detailed=True):
     collector.core.mc.process_instance = ('owned-boot', 55)
     collector.core.mc.pid = producer['first']['mark']['native_process_pid']
     session = CollectionSession(None, None, collector=collector, audit=record, debug_mode=lambda: detailed)
+    session.enable_lifecycle(runtime)
     session._configure_observer(FridaEventObserver)
     observer = session.observer
     observer.status = ObserverStatus.READY
@@ -69,7 +68,7 @@ def exercise(producer, history, *, detailed=True):
             result = deepcopy(source['terminal_mark'] if destroyed else mark)
         elif operation == 'read':
             assert args['through'] == end and not destroyed
-            result = deepcopy(source['batch'])
+            result = deepcopy(source['batch'] if end else source['zeroBatch'])
             if args.get('baseline') or args['after'] == end:
                 assert args['after'] == end
                 assert args.get('baseline') or acknowledgements[-1] == end
@@ -84,7 +83,11 @@ def exercise(producer, history, *, detailed=True):
         return result
 
     observer._post_request = reply
-    for g, name in enumerate(('first', 'second'), 1):
+    if smoke:
+        collector.lifecycle.update(battle=None, target='home', source='', state=0)
+        assert runtime.poll(collector, observer).kind == 'waiting'
+        collector.lifecycle.update(target='', source='level_a')
+    for g, name in enumerate(('first',) if smoke else ('first', 'second'), 1):
         destroyed = False
         source = producer[name]
         mark = source['mark']
@@ -105,29 +108,47 @@ def exercise(producer, history, *, detailed=True):
         collector.advance(time=1., frame=30, damage=0.)
         collector.roster = RosterSnapshot(30, (CharacterEntry(cid, uid, False, False, None, None, 0),),
                                           frozenset({uid}), True, 0)
+        if smoke:
+            mark = source['zero']
+            collector.advance(time=0., frame=0, damage=0.)
+            assert runtime.poll(collector, observer).kind == 'sample'
+            record('published', runtime.display_sample())
+            mark = source['mark']
+            collector.advance(time=1., frame=30, damage=10.)
         opening = runtime.poll(collector, observer)
         sessions = runtime.sessions
         assert opening.kind == 'sample' and sessions.event_status == 'recording', sessions.event_error
         assert sessions.adapter.event_stream.baseline_sequence == (g - 1) * 2
-        assert opening.events['drain']['native_battle_start_events'] == [hit, commit]
-        assert opening.events['drain']['hp_context'] == []
-        assert opening.events['drain']['native_battle_start_hp_context'] == source['batch']['hp_context']
+        if smoke:
+            assert opening.events['drain']['events'] == [hit, commit]
+            record('published', runtime.display_sample())
+            collector.lifecycle['metadata']['outcome'] = 'victory'
+        else:
+            assert opening.events['drain']['native_battle_start_events'] == [hit, commit]
+            assert opening.events['drain']['hp_context'] == []
+            assert opening.events['drain']['native_battle_start_hp_context'] == source['batch']['hp_context']
         collector.lifecycle['state'] = 3
         assert runtime.poll(collector, observer).kind == 'terminal'
         assert sessions.capture.terminal_pending
+        if smoke:
+            record('published', runtime.display_sample())
         destroyed = True
         collector.lifecycle['battle'] = None
         ending = runtime.poll(collector, observer)
         archive, = sessions.pop_archives()
         assert archive['event_status'] == 'finished', (archive['event_error'], ending.events.get('terminal_diagnostic'))
         assert archive['metadata']['terminal_ack_status'] == 'confirmed'
-        assert archive['last_sample']['rows'][0]['damage'] == 0
+        assert archive['last_sample']['rows'][0]['damage'] == (10 if smoke else 0)
         lane = archive['statistics']['rows'][cid]['settled_damage']
         assert lane['observed_hits'] == 1 and lane['known_hp_damage'] == g * 10
         record('archive_ready', archive)
         assert history.save(BattleRecord.from_archive(archive)).written
-    assert acknowledgements == [2, 4]
+        record('history_saved', dict(battle_id=archive['battle_id'], written=True, diagnostics=[]))
+    assert acknowledgements == ([2] if smoke else [2, 4])
+    if smoke:
+        runtime.disconnected('capture_stopped')
     record('lifecycle_summary', runtime.sessions.live())
+    record('coverage_closed', runtime.sessions.adapter.result())
     return journal
 
 
@@ -286,3 +307,77 @@ def test_foreground_does_not_relax_the_desktop_gate(captured, tmp_path, fault):
     with pytest.raises(ValueError):
         tool['audit_capture']([path, path] if fault == 'mixed' else [path], history_dir=directory,
                               expected_head='b' * 40, mumu_cli=True)
+
+
+@pytest.fixture(scope='module')
+def smoke_capture(reports, tmp_path_factory):
+    directory = tmp_path_factory.mktemp('mumu-c8-acceptance')
+    history = directory / 'history'
+    rows, _ = foreground_journal((exercise(reports['valid'], BattleHistory(history), smoke=True), history))
+    rows.insert(2, dict(kind='observer_game_init_ready', data=dict(pid=1234)))
+    rows[3]['data']['remote'] = 'owned'
+    return rows, history
+
+
+def verify_smoke_journal(tmp_path, rows, history):
+    from acceptance.verify_mumu_update import verify
+
+    publications = [r['data'] for r in rows if r['kind'] == 'published']
+    common = dict(pid=1234, process_instance=['owned-boot', 55], head='b' * 40, game_version='2.8.01',
+                  frida_remote='owned', require_events=True)
+    ready = dict(common, status='observer_ready', event_status='ready', event_error=None)
+    closed, = [r['data'] for r in rows if r['kind'] == 'coverage_closed']
+    summary = dict(common, samples=len(publications), error=None, last_sample=publications[-1],
+                   final_statistics=closed)
+    (tmp_path / 'capture.jsonl').write_text(''.join(json.dumps(row, default=sorted) + '\n' for row in rows),
+                                          encoding='utf-8')
+    for name, data in [('READY', ready), ('summary', summary)]:
+        (tmp_path / (name + '.json')).write_text(json.dumps(data, default=sorted), encoding='utf-8')
+    return verify(tmp_path, history_dir=history, expect_head=common['head'], game_version='2.8.01',
+                  stage='Owned/OrdinaryFirst')
+
+
+def test_mumu_update_smoke_requires_a_later_confirmed_archive(smoke_capture, tmp_path):
+    rows, history = smoke_capture
+    last = [r['data'] for r in rows if r['kind'] == 'published'][-1]
+    assert last['event_status'] == 'recording' and last['lifecycle_state'] == 'finalizing'
+    assert last['statistics']['ended'] is False
+    result = verify_smoke_journal(tmp_path, rows, history)
+    assert result['status'] == 'passed' and result['outcome'] == 'victory' and result['terminal_through'] == 2
+    assert result['ledger_totals']['hp'] == 10 and result['positive_hp_owners'] == ['char_owned_source']
+    assert not result['native_f32_replayed'] and not result['native_from_zero_verified']
+
+
+@pytest.mark.parametrize('fault', [
+    'unwritten', 'missing_decision', 'no_lobby', 'observer', 'published_rows', 'stale_clock',
+    'terminal_note', 'extra_stream', 'missing_terminal', 'unreliable_sampling', 'rollback',
+])
+def test_android_c8_cannot_borrow_v7_or_other_battle_evidence(smoke_capture, tmp_path, fault):
+    source, history = smoke_capture
+    rows = deepcopy(source)
+    publications = [r['data'] for r in rows if r['kind'] == 'published']
+    observations = [r['data'] for r in rows if r['kind'] == 'lifecycle_observation']
+    if fault == 'unwritten':
+        next(r['data'] for r in rows if r['kind'] == 'history_saved')['written'] = False
+    elif fault == 'missing_decision':
+        rows = [r for r in rows if r['kind'] != 'terminal_ack_decision']
+    elif fault == 'no_lobby':
+        observations[0]['lifecycle']['target'] = 'loading'
+    elif fault == 'observer':
+        del rows[3]['data']['native_android_worker_version']
+    elif fault == 'published_rows':
+        publications[1]['native_rows'][0]['damage'] = 1000
+    elif fault == 'stale_clock':
+        publications[1]['event_watermark']['sequence'] = 0
+    elif fault == 'terminal_note':
+        next(r['data'] for r in rows if r['kind'] == 'coverage_closed')['ended'] = False
+    elif fault == 'extra_stream':
+        rows.insert(-1, dict(kind='drain', data=dict(events=[dict(sequence=3)])))
+    elif fault == 'missing_terminal':
+        rows = [r for r in rows if r['kind'] != 'lifecycle_observation' or r['data']['kind'] != 'end']
+    elif fault == 'unreliable_sampling':
+        publications[-1]['statistics_complete'] = False
+    else:
+        observations[2]['events']['drain']['events'].reverse()
+    with pytest.raises(ValueError):
+        verify_smoke_journal(tmp_path, rows, history)

@@ -34,9 +34,10 @@ function run(fault=null,platform='native_pc'){
   state.onLeave.call(call);return {preparing,mark:mark()};
  }
  const firstZero=enter('Owned/OrdinaryFirst');assert.equal(firstZero.mark.initial_boundary.version,1);
+ const zeroBatch=platform==='mumu'?f.context.rpc.exports.readEvents(0,0):undefined;
  f.clock(30,fixed(1));hit(0,10);
  const firstMark=mark(),firstBatch=f.context.rpc.exports.readEvents(0,firstMark.sequence);
- const first={zero:firstZero.mark,mark:firstMark,batch:firstBatch,events:firstBatch.events};
+ const first={zero:firstZero.mark,zeroBatch,mark:firstMark,batch:firstBatch,events:firstBatch.events};
  if(fault!=='unacked')assert.equal(f.context.rpc.exports.ackEvents(firstMark.sequence).acknowledged,firstMark.sequence);
  f.write(f.controller.add(0x228),3);
  const destroy=f.callback('OnDestroy',f.controllerClass),call={threadId:1};

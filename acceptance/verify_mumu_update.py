@@ -15,6 +15,7 @@ from acceptance.verify_live_events import (captured_records, check_native_f32_co
                                            native_counter_observations)
 from battle_history import BattleHistory, BattleRecord
 from deployment_lifecycle import lifecycle_proof
+from event_probe import unique_message_fields
 
 
 def require(condition, message):
@@ -31,8 +32,8 @@ def exact_record(records, kind):
 def verify(directory, *, history_dir, expect_head, game_version, stage=None):
     directory = Path(directory)
     evidence = {name: (directory / name).read_bytes() for name in ('READY.json', 'summary.json', 'capture.jsonl')}
-    ready, summary = (json.loads(evidence[name]) for name in ('READY.json', 'summary.json'))
-    records = [json.loads(line) for line in evidence['capture.jsonl'].splitlines()]
+    ready, summary = (json.loads(evidence[name], object_pairs_hook=unique_message_fields) for name in ('READY.json', 'summary.json'))
+    records = [json.loads(line, object_pairs_hook=unique_message_fields) for line in evidence['capture.jsonl'].splitlines()]
     require(expect_head and all(report.get('head') == expect_head for report in (ready, summary)),
             'capture candidate differs from expected HEAD')
     require(game_version and all(report.get('game_version') == game_version for report in (ready, summary)),
@@ -74,6 +75,14 @@ def verify(directory, *, history_dir, expect_head, game_version, stage=None):
         sample.get('battle_id') == sample.get('session') == battle_id
         and sample.get('event_status') in ('recording', 'finished') for sample in publications),
         'publications do not belong to one reliable battle')
+    if ('native_android_worker_version' in observer or any(
+            sample.get('statistics', {}).get('hp_settlement_basis') == 'atomic_hp_v8_ledger_only'
+            for sample in publications)):
+        from acceptance.verify_mumu_c8 import verify_c8
+        digests = {name: sha256(raw).hexdigest() for name, raw in evidence.items()}
+        checked = verify_c8(directory, history_dir, records, publications, summary, stage, digests['capture.jsonl'])
+        return dict(checked, input_sha256=digests, reference_build=diagnostics.get('version_expected'))
+
     require(first['frame'] < last['frame'] and first['game_time'] < last['game_time']
             and first['event_status'] == 'recording' and last['event_status'] == 'finished'
             and last.get('statistics_complete') is True and last == summary.get('last_sample')
