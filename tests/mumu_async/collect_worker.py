@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from threading import Timer
 import time
 from types import SimpleNamespace
 
@@ -89,7 +90,19 @@ class OwnedObserver(FridaEventObserver):
         self._staged = capture.StagedWorker(self.collector.core.mc)
         self._staged.push(worker)
         self.raw['sha256'] = worker.sha256
-        return worker.source(self._staged.path, self._configuration) + """
+        # Delimit only startup operations. Never interact with a callback.
+        source = worker.source(self._staged.path, self._configuration)
+        for stage, needle in (
+            ('script', 'if (Frida.version'), ('verify', 'if (!/^'), ('module', 'const worker = Module.load'),
+            ('exports', 'const symbol = '), ('cmodule', 'const callbacks = new CModule'),
+            ('start', 'if (startWorker('), ('poll', 'setImmediate(poll);'),
+            ('listeners', 'for (let i=0; i<count; ++i)'), ('installed', 'if (installed(count)'),
+            ('hello', 'const hello = JSON.parse(p.readUtf8String())'),
+        ):
+            if source.count(needle) != 1:
+                raise ValueError('startup trace does not match the bridge')
+            source = source.replace(needle, "send({owned_stage:'" + stage + "'});\n" + needle)
+        return source + """
 // Only the test image exports this fixed scenario. No arbitrary calls or writes.
 const runOwned = native('OwnedRun','int',['uint','pointer']);
 rpc.exports.exercise = function (index) {
@@ -118,7 +131,16 @@ rpc.exports.guard = function () {
         self.raw['wire'].append(dict(op=operation, arguments=kw, result=deepcopy(reply)))
         return reply
 
+    def _detached(self, reason, crash=None, *_args):
+        self.raw['detached'] = dict(reason=reason, crash=getattr(crash, 'summary', None))
+        return super()._detached(reason, crash, *_args)
+
     def _message(self, message, data):
+        payload = message.get('payload')
+        if isinstance(payload, dict) and payload.get('owned_stage'):
+            self.raw.setdefault('init', []).append(payload['owned_stage'])
+        if isinstance(payload, dict) and 'ready' in payload:
+            self.raw['hello'] = payload
         if message.get('type') == 'error':
             self.raw['script_errors'].append(str(message.get('stack', message.get('description')))[:1600])
         return super()._message(message, data)
@@ -207,14 +229,22 @@ def run(cfg, result):
             row = dict(case=case, wire=[], calls=[], script_errors=[], error=None)
             result['trials'].append(row)
             observer = OwnedObserver(mc, device, 'full' if case == 'loss' else case, row)
+            deadline = frida.Cancellable()
+            timer = Timer(12, lambda: (deadline.cancel(), observer.ready.set()))
+            timer.start()
             try:
-                collect(observer, row, case)
+                with deadline:
+                    collect(observer, row, case)
             except Exception as exc:
                 row['error'] = (type(exc).__name__ + ' ' + str(exc)).replace(cfg['token'], '***')[:1200]
             finally:
+                timer.cancel()
                 row['step'] = observer.mumu_attach_step
-                observer.stop()
-                row['released'] = observer.session is observer.script is observer._staged is None
+                row['app_alive'] = mc.shell('pidof ' + PACKAGE + ' || true') == str(mc.pid)
+                try:
+                    observer.stop()
+                finally:
+                    row['released'] = observer.session is observer.script is observer._staged is None
             if row['error'] and case not in ('product', 'missing'):
                 break
     finally:
