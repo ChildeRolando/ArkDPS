@@ -859,7 +859,7 @@ class BattleSeries:
         require(row.get('kind') == 'sample' and type(drain) is dict and type(window.get('after')) is dict
                 and type(row.get('sample')) is dict,
                 'missing first ordinary sample')
-        boundary = verified_native_battle_start(row['sample'], drain, window['after'])
+        boundary = verified_native_battle_start(row['sample'], drain, window['after'], window=window)
         require(boundary is not None and boundary[0]['sequence'] == start,
                 'missing or discontinuous native opening')
         audit = LedgerAudit()

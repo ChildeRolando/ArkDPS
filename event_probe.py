@@ -1476,7 +1476,20 @@ def _native_start_mode_matches(point, drained, mark):
             and atomic_hp_settlement_capability(drained) == atomic_hp_settlement_capability(mark))
 
 
-def verified_native_battle_start(sample, drained, mark):
+def _opening_cut(sample, mark, window, contract, point):
+    """Resolve the event prefix owned by the snapshot, not by the closing clock."""
+    from event_stream import snapshot_cut
+    if window is None or 'ordinary_event_window' not in window:
+        return snapshot_cut(sample, mark, contract)
+    before = window.get('before')
+    if (contract is not MUMU_C8_CONTRACT or not isinstance(before, dict)
+            or native_battle_start_boundary(before) != point
+            or type(before.get('sequence')) is not int or before['sequence'] < point['sequence']):
+        raise StreamGap('ordinary opening is not bound to the retained origin')
+    return snapshot_cut(sample, mark, contract, window)
+
+
+def verified_native_battle_start(sample, drained, mark, *, window=None):
     """Validate a retained native prefix without changing native snapshots."""
     fields = ('native_battle_start_events', 'native_battle_start_events_complete')
     if not isinstance(drained, dict) or not any(key in drained for key in fields):
@@ -1492,6 +1505,7 @@ def verified_native_battle_start(sample, drained, mark):
     metadata = sample.get('battle_metadata') or {}
     contract = contract_for(sample=sample, descriptor=drained.get('probe_contract'))
     android = contract is MUMU_C8_CONTRACT
+    through = drained.get('native_battle_start_read_through')
     if (metadata.get('platform') != ('android' if android else 'native_pc')
             or point['source'] != ('native-android-producer' if android else 'native-pc-producer')
             or type(sample.get('state')) is not int or sample['state'] != 2
@@ -1506,19 +1520,30 @@ def verified_native_battle_start(sample, drained, mark):
                    for key in (*_ROUND_START_BINDING, 'damage_settlement_scope'))
             or point['native_stage_id'] != metadata.get('stage_id')
             or type(mark.get('epoch')) is not int or mark['epoch'] < point['epoch']
-            or not _round_start_integer(mark.get('sequence')) or not start <= mark['sequence'] <= start + _ROUND_START_PREFIX_LIMIT
+            or not _round_start_integer(mark.get('sequence')) or not _round_start_integer(through)
+            or not start <= through <= mark['sequence'] or through - start > _ROUND_START_PREFIX_LIMIT
             or not (android_journal_identity(sample, mark) if android else _native_pc_mark_binding_valid(sample, mark))
             or any(type(drained.get(key)) is not int or drained[key] != expected for key, expected in (
-                ('native_battle_start_read_after', start), ('native_battle_start_read_through', mark['sequence']),
+                ('native_battle_start_read_after', start),
                 ('native_battle_start_committed_sequence', start)))
             or drained.get('native_battle_start_events_complete') is not True):
         raise StreamGap('invalid native battle-start producer fence')
     contract.validate_binding(sample, mark, drained)
-    from event_stream import baseline_barrier
-    baseline_barrier(mark, sample, mark, contract=contract)
+    if _opening_cut(sample, mark, window, contract, point) != through:
+        raise StreamGap('native battle-start producer fence does not match the snapshot cut')
     records = drained.get('native_battle_start_events')
-    if not isinstance(records, list) or len(records) != mark['sequence'] - start:
+    if not isinstance(records, list) or len(records) != through - start:
         raise StreamGap('incomplete native battle-start prefix')
+    if window is not None and 'ordinary_event_window' in window:
+        if any(type(drained.get(k)) is not int or drained[k] != through for k in ('after', 'through')):
+            raise StreamGap('ordinary baseline read does not end at the snapshot cut')
+        # Prefix and window were read independently. Their overlap must agree.
+        for seq, frame, when in window['ordinary_event_window']['events']:
+            if seq > through:
+                break
+            record = records[seq - start - 1]
+            if not isinstance(record, dict) or record.get('frame') != frame or record.get('game_time') != when:
+                raise StreamGap('ordinary opening prefix disagrees with the event window')
     previous_frame, previous_time = 0, 0
     for number, record in enumerate(records, start + 1):
         if (not isinstance(record, dict) or type(record.get('sequence')) is not int or record['sequence'] != number
@@ -3284,13 +3309,18 @@ class NativeJournalBinding:
                        for key in ('native_stage_id', 'native_session', 'source_build'))):
             raise RuntimeError('terminal watermark has no exact clock or bound scope')
 
-    def remember_verified_mark(self, sample, mark):
+    def remember_verified_mark(self, sample, mark, *, window=None):
         """Called only after guarded lifecycle ingestion, never by predictive bind()."""
         self._terminal_cache = None
         try:
             self._terminal_mark_valid(mark)
-            from event_stream import baseline_barrier
-            baseline_barrier(mark, sample, mark, contract=self.contract)
+            from event_stream import snapshot_cut
+            cut = snapshot_cut(sample, mark, self.contract, window)
+            # The cache authorizes a later Destroy read. Never advance the
+            # trusted anchor over pending events, nor fabricate a middle mark.
+            if cut < mark['sequence']:
+                mark = window['before']
+                self._terminal_mark_valid(mark)
             birth = self._verified_birth(sample, mark)
             candidate = self._pending_generation_binding
             if (candidate is not None and candidate['generation'] == mark['native_generation']

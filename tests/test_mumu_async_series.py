@@ -381,3 +381,76 @@ def test_android_c8_cannot_borrow_v7_or_other_battle_evidence(smoke_capture, tmp
         observations[2]['events']['drain']['events'].reverse()
     with pytest.raises(ValueError):
         verify_smoke_journal(tmp_path, rows, history)
+
+
+def bracketed_opening(captured, *, overlap=False, deferred=False):
+    from capture_battles import observation_from_json
+    first = next(row['data'] for row in captured[0]
+                 if row['kind'] == 'lifecycle_observation' and row['data']['kind'] == 'sample')
+    row = deepcopy(first)
+    sample = row['sample']
+    sample.update(frame=32, game_time=1.25, guard=dict(start=32, end=32, complete=True))
+    row['roster']['frame'] = 32
+    window = row['events']
+    before, after = window['before'], window['after']
+    proof = []
+    if overlap:
+        before.update(frame=28, native_frame=28, game_time=.75, native_fixed_time=str(3 << 30),
+                      epoch=1, sequence=0, native_publication=publication(0, epoch=1))
+        proof.extend([[1, 30, 1.], [2, 30, 1.]])
+    after.update(frame=34, native_frame=34, game_time=1.5, native_fixed_time=str(3 << 31))
+    if deferred:
+        proof.append([3, 33, 1.375])
+        after.update(sequence=3, epoch=4, native_publication=publication(3, epoch=4))
+    window['ordinary_event_window'] = dict(version=1, events=proof)
+    return observation_from_json(row)
+
+
+@pytest.mark.parametrize('overlap', [False, True])
+@pytest.mark.parametrize('deferred', [False, True])
+def test_ordinary_opening_preserves_the_real_counter_clock_and_exact_cut(captured, overlap, deferred):
+    from battle_lifecycle import BattleSessions
+    from event_capture import source_attribution_batch
+    row = bracketed_opening(captured, overlap=overlap, deferred=deferred)
+    sessions = BattleSessions(row.feed)
+    window = row.events
+    raw = deepcopy(window)
+    owners = source_attribution_batch(window['drain'], 2, 2, sample=row.sample, mark=window['after'], window=window)
+    assert list(owners['source_events']) == window['drain']['native_battle_start_events']
+    sessions.consume(row)
+    assert sessions.event_status == 'recording', sessions.event_error
+    stream = sessions.adapter.event_stream
+    assert (stream.baseline_sequence, stream.sequence, stream.frame, stream.game_time) == (0, 2, 32, 1.25)
+    assert window == raw
+    hit = window['drain']['native_battle_start_events'][0]
+    assert sessions.adapter.result()['rows'][hit['source']]['settled_damage']['known_hp_damage'] == 10
+
+
+@pytest.mark.parametrize('fault', [
+    'no_window', 'cut', 'gap', 'overlap', 'clock', 'same_frame', 'missing_origin', 'future', 'guard',
+])
+def test_ordinary_opening_cannot_borrow_an_unproved_prefix(captured, fault):
+    from event_probe import BarrierBusy, StreamGap, verified_native_battle_start
+    row = bracketed_opening(captured, overlap=True, deferred=True)
+    window = row.events
+    proof = window['ordinary_event_window']['events']
+    if fault == 'no_window':
+        del window['ordinary_event_window']
+    elif fault == 'cut':
+        window['sequence'] = 3
+    elif fault == 'gap':
+        proof.pop()
+    elif fault == 'overlap':
+        proof[0][1] -= 1
+    elif fault == 'clock':
+        proof[0][2] = .875
+    elif fault == 'same_frame':
+        proof[-1][1] = 32
+    elif fault == 'missing_origin':
+        del window['before']['initial_boundary']
+    elif fault == 'future':
+        window['drain']['through'] = 3
+    else:
+        row.sample['guard']['end'] += 1
+    with pytest.raises((StreamGap, BarrierBusy)):
+        verified_native_battle_start(row.sample, window['drain'], window['after'], window=window)

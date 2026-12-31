@@ -168,3 +168,50 @@ def test_ordinary_window_defers_next_frame_and_retries_if_a_callback_crosses_the
         assert runtime.poll(collector, owner).events['drain']['events'] == records[2:]
     assert owner._committed_sequence == runtime.sessions.adapter.event_stream.sequence == 3
     assert [call[1] for call in calls if call[0] == 'ack'] == ([3] if on_sample else [2, 3])
+
+
+@pytest.mark.parametrize('later_event', [False, True])
+def test_cross_frame_sample_binds_destroy_without_acking_a_future_callback(later_event):
+    collector, runtime, owner, records, calls, closed = android_source(later=True)
+    post = owner._post_request
+
+    def advance(frame):
+        collector.advance(time=float(frame - 20), frame=frame, damage=0.)
+        collector.sample['guard'] = dict(start=frame, end=frame, complete=True)
+
+    def push():
+        records.append(dict(sequence=1, frame=33, game_time=13., source='a', kind='skill_end',
+                            amount=1, proof=dict(method='Character.OnSkillFinish')))
+
+    def request(op, **args):
+        if op == 'mark' and args.get('sampling') == 'confirm' and not closed[0]:
+            advance(33)
+            if later_event:
+                push()
+        reply = post(op, **args)
+        if op != 'ack':
+            reply['native_publication']['bounded_read_version'] = 1
+            if op in ('read', 'terminal_read'):
+                reply.update(bounded_read_version=1, hp_context=[])
+        if op == 'mark' and args.get('sampling') == 'fresh' and not closed[0]:
+            advance(32)
+        return reply
+
+    owner._post_request = request
+    advance(30)
+    sample = runtime.poll(collector, owner)
+    assert sample.sample['frame'] == 32 and sample.events['after']['frame'] == 33
+    assert owner.binding._terminal_cache is not None and owner._committed_sequence == 0
+    assert not [call for call in calls if call[0] == 'ack']
+    if not later_event:
+        push()
+        records[0].update(frame=40, game_time=16.)
+    closed[0] = True
+    collector.lifecycle['battle'] = None
+    end = runtime.poll(collector, owner)
+    archive, = runtime.sessions.pop_archives()
+    assert archive['event_status'] == 'finished', (archive.get('event_error'), end.events)
+    assert archive['metadata']['terminal_ack_status'] == 'confirmed'
+    assert archive['last_sample']['frame'] == 32
+    assert archive['metadata']['native_counter_watermark']['frame'] == 60
+    assert [call for call in calls if call[0] == 'ack'] == [('ack', 1)]

@@ -274,8 +274,8 @@ class NativePublication:
             except Exception:
                 pass  # Diagnostics must not change delivery or ACK behavior.
 
-    def remember_verified_mark(self, sample, mark):
-        return self.binding.remember_verified_mark(sample, mark)
+    def remember_verified_mark(self, sample, mark, *, window=None):
+        return self.binding.remember_verified_mark(sample, mark, window=window)
 
     def _mark_options(self):
         return {} if self._autochess_enabled is None else dict(autochess_enabled=self._autochess_enabled())

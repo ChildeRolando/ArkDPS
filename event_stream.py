@@ -13,7 +13,8 @@ from stats_core import ENEMY_STATE_KINDS, Statistics
 from deployment_lifecycle import lifecycle_proof
 from atomic_components import ComponentResolution, LedgerHit, UnappliedModifier
 from atomic_hp import ResourceDecision, atomic_hp_provenance, preflight_settlements
-from event_probe import BarrierBusy, StreamGap, contract_for, event_processing_payload
+from event_probe import (BarrierBusy, StreamGap, contract_for, event_processing_payload,
+                         MUMU_CONTRACT, MUMU_C8_CONTRACT)
 
 
 _RECORD_SCALARS = frozenset((str, int, float, bool, type(None)))
@@ -166,6 +167,127 @@ def baseline_barrier(before, sample, after, *, contract=None):
     except (KeyError, TypeError):
         raise StreamGap('incomplete producer mark or baseline') from None
     return after['sequence']
+
+
+_ORDINARY_EVENT_WINDOW_VERSION = 1
+_ORDINARY_EVENT_WINDOW_LIMIT = 1024
+
+
+def _ordinary_event_window_scope(sample, contract):
+    if contract not in (MUMU_CONTRACT, MUMU_C8_CONTRACT) or not isinstance(sample, dict):
+        return False
+    metadata = sample.get('battle_metadata') or {}
+    if not isinstance(metadata, dict) or metadata.get('platform') != 'android':
+        return False
+    stage = metadata.get('stage_id')
+    if not isinstance(stage, str) or not stage or 'AUTOCHESS' in stage.upper():
+        return False
+    if sample.get('state') != 2 or sample.get('native_counter_scope') == 'events_only':
+        return False
+    if 'autochess_snapshot_anchor' in sample:
+        return False
+    frame, guard = sample.get('frame'), sample.get('guard')
+    return bool(type(frame) is int and frame >= 0 and isinstance(guard, dict)
+                and guard.get('complete') is True and type(guard.get('start')) is int
+                and guard.get('start') == frame and guard.get('end') == frame)
+
+
+def _ordinary_event_mark_valid(mark, sample, contract):
+    if (not isinstance(mark, dict) or mark.get('error') or mark.get('stopped')
+            or mark.get('retry') is True):
+        raise StreamGap('ordinary event window mark is unavailable')
+    frame, when = mark.get('frame'), mark.get('game_time')
+    if (type(frame) is not int or isinstance(frame, bool) or frame < 0
+            or type(when) not in (int, float) or isinstance(when, bool)
+            or not isfinite(when) or when < 0):
+        raise StreamGap('ordinary event window mark clock is invalid')
+    projected = dict(sample, frame=frame, game_time=when)
+    baseline_barrier(mark, projected, mark, contract=contract)
+
+
+def _ordinary_event_window_bounds_ok(before, sample, after):
+    scope = before.get('damage_settlement_scope')
+    return bool(
+        type(before.get('sequence')) is int and before['sequence'] >= 0
+        and type(after.get('sequence')) is int and after['sequence'] >= 0
+        and type(before.get('epoch')) is int and before['epoch'] >= 0
+        and type(after.get('epoch')) is int and after['epoch'] >= 0
+        and before['sequence'] <= after['sequence']
+        and before['frame'] <= sample['frame'] <= after['frame']
+        and before['game_time'] <= sample['game_time'] <= after['game_time']
+        and type(scope) is int and not isinstance(scope, bool) and scope >= 0
+        and type(after.get('damage_settlement_scope')) is int
+        and not isinstance(after.get('damage_settlement_scope'), bool)
+        and after['damage_settlement_scope'] == scope
+        and before['epoch'] <= after['epoch']
+        and (after['sequence'] == before['sequence'] or after['epoch'] > before['epoch']))
+
+
+def _ordinary_event_window_ready(before, sample, after, contract):
+    if not _ordinary_event_window_scope(sample, contract):
+        return False
+    try:
+        _ordinary_event_mark_valid(before, sample, contract)
+        if after is None:
+            return before['frame'] <= sample['frame'] and before['game_time'] <= sample['game_time']
+        _ordinary_event_mark_valid(after, sample, contract)
+    except (BarrierBusy, StreamGap):
+        return False
+    if contract is MUMU_C8_CONTRACT:
+        contract.validate_binding(sample, before, after)
+    return _ordinary_event_window_bounds_ok(before, sample, after)
+
+
+def _verify_ordinary_event_window(before, sample, after, proof, *, minimum_sequence=0, contract=MUMU_CONTRACT):
+    if (not isinstance(proof, dict) or set(proof) != {'version', 'events'}
+            or type(proof.get('version')) is not int or proof['version'] != _ORDINARY_EVENT_WINDOW_VERSION
+            or not isinstance(proof.get('events'), list)):
+        raise StreamGap('ordinary event window proof is invalid')
+    if (type(minimum_sequence) is not int or isinstance(minimum_sequence, bool)
+            or minimum_sequence < 0):
+        raise StreamGap('ordinary event window baseline bound is invalid')
+    if not _ordinary_event_window_ready(before, sample, after, contract):
+        raise StreamGap('ordinary event window marks are invalid')
+    records = proof['events']
+    if (len(records) > _ORDINARY_EVENT_WINDOW_LIMIT
+            or len(records) != after['sequence'] - before['sequence']):
+        raise StreamGap('ordinary event window prefix length is invalid')
+    snapshot_frame = sample['frame']
+    baseline, deferred = before['sequence'], False
+    for index, record in enumerate(records, 1):
+        if not (isinstance(record, list) and len(record) == 3):
+            raise StreamGap('ordinary event window proof record is invalid')
+        sequence, frame, when = record
+        if (type(sequence) is not int or sequence != before['sequence'] + index
+                or type(frame) is not int or isinstance(frame, bool) or frame < 0
+                or type(when) not in (int, float) or isinstance(when, bool)
+                or not isfinite(when) or when < 0):
+            raise StreamGap('ordinary event window proof record is invalid')
+        if not (before['frame'] <= frame <= after['frame']
+                and before['game_time'] <= when <= after['game_time']):
+            raise StreamGap('ordinary event window proof record is outside its marks')
+        if frame == snapshot_frame:
+            raise StreamGap('ordinary event window proof contains a snapshot-frame callback')
+        if frame < snapshot_frame:
+            if deferred:
+                raise StreamGap('ordinary event window proof order regressed')
+            baseline = sequence
+        else:
+            deferred = True
+    if baseline < minimum_sequence:
+        raise StreamGap('ordinary event window baseline regressed')
+    return baseline
+
+
+def snapshot_cut(sample, mark, contract, window=None):
+    """Recover the admitted sequence without inventing a mark at the sample clock."""
+    if window is None or 'ordinary_event_window' not in window:
+        return baseline_barrier(mark, sample, mark, contract=contract)
+    cut = _verify_ordinary_event_window(window.get('before'), sample, mark,
+                                        window['ordinary_event_window'], contract=contract)
+    if type(window.get('sequence')) is not int or window['sequence'] != cut:
+        raise StreamGap('ordinary event window cut changed')
+    return cut
 
 
 class EventStream:

@@ -415,7 +415,7 @@ def acknowledge_event_batch(observer, sequence):
     return True
 
 
-def source_attribution_batch(drained, after, through, *, sample=None, mark=None):
+def source_attribution_batch(drained, after, through, *, sample=None, mark=None, window=None):
     """Use identity evidence only from this battle's uncommitted, bounded prefix."""
     version = drained.get('source_attribution_version')
     if type(version) is not int or version != 1 or drained.get('error') or drained.get('stopped'):
@@ -423,7 +423,7 @@ def source_attribution_batch(drained, after, through, *, sample=None, mark=None)
     events = drained.get('events', ())
     if sample is not None and mark is not None:
         try:
-            origin = verified_native_battle_start(sample, drained, mark)
+            origin = verified_native_battle_start(sample, drained, mark, window=window)
         except StreamGap:
             return {}  # Ingestion reports the invalid prefix; it grants no ownership here.
         if origin is not None:
@@ -587,7 +587,7 @@ class LiveEventCapture:
                                 initial_drain=self.initial_drain)
 
     def ingest(self, sample, roster, sequence, drained, *, mark=None, allow_late_baseline=False,
-               partial_prefix=None, successor_tail=None):
+               partial_prefix=None, successor_tail=None, window=None):
         """Apply an acquired barrier/drain to the lifecycle-owned adapter.
 
         Acquisition has already bracketed the singleton and updated the native
@@ -661,7 +661,7 @@ class LiveEventCapture:
             except ValueError as exc:
                 raise StreamGap(str(exc)) from exc
             if self.baseline_sequence is None:
-                origin = verified_native_battle_start(sample, drained, mark)
+                origin = verified_native_battle_start(sample, drained, mark, window=window)
                 if origin is not None and partial is not None:
                     raise StreamGap('retained partial prefix cannot replace a verified zero origin')
                 if origin is not None:
