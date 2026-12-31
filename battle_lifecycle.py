@@ -2349,7 +2349,7 @@ class BattleSessions:
         except (KeyError, TypeError, ValueError, AttributeError):
             return False
 
-    def _finish_at_verified_watermark(self, observation, *, fresh_counters=None):
+    def _finish_at_verified_watermark(self, observation, *, fresh_counters=None, advanced_tail=None):
         if (self.event_status != 'recording' or self._last_event_mark is None or
                 self.latest_sample is None):
             if self.event_status == 'recording':
@@ -2389,6 +2389,17 @@ class BattleSessions:
         self.adapter.statistics.invalidate_rates()
         self.adapter.finish()
         self.event_status, self.event_error = 'finished', None
+        if advanced_tail is not None and self.multiplayer is not None:
+            # This prefix is already accepted locally. The event-only C8
+            # projection needs its original player identity and each hit's
+            # own scope, never a new roster, CID snapshot, read or ACK.
+            if (fresh_counters is None and native_autochess_context_bound(self.latest_sample)
+                    and atomic_hp_settlement_capability(advanced_tail) == 8):
+                self._multiplayer_call('consume', self.latest_sample, self.adapter.last_roster,
+                    stream.sequence, advanced_tail, mark=advanced_tail, round_id=self.battle_id,
+                    terminal=True, return_result=False)
+            else:
+                self._multiplayer_call('gap', '终局尾部缺少独立的玩家累计修订')
         self._multiplayer_call('finish', self.adapter.last_game_time, complete=True)
         self._retain_multiplayer()
         return True
@@ -2700,14 +2711,10 @@ class BattleSessions:
                 # These are genuine later callbacks, not a fresh native total.
                 final_adapter.statistics.invalidate_snapshots()
                 final_adapter.types_current.clear()
-            if advanced:
-                # The optional player reducer has its own frame-bound counter
-                # admission. Do not silently finish its old prefix without the
-                # newly consumed source records or re-feed cached CID totals.
-                self._multiplayer_call('gap', '终局尾部缺少独立的玩家累计修订')
             self.adapter, self.capture = final_adapter, final_capture
             self._last_event_mark = mark
             if not self._finish_at_verified_watermark(observation,
+                    advanced_tail=drained if advanced else None,
                     fresh_counters=fresh_counters if later_clock and counters_applied else None):
                 raise StreamGap('terminal tail does not reach the exact final source fence')
             self.capture.terminal_pending = False
