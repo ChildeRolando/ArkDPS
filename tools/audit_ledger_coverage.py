@@ -133,6 +133,7 @@ class LedgerAudit:
     def __init__(self):
         self.cursor = self.batches = self.notes = 0
         self.identity = self.coverage = None
+        self.android_anchor = None
         self.counter_publication = None
         self.total = Counter({key: 0 for key in (
             'hits', 'hp', 'hp_hits', 'shield', 'shield_hits', 'observed_shield', 'observed_shield_hits',
@@ -744,10 +745,63 @@ def has_native_opening(window):
     return 'native_battle_start_events' in drain or 'native_battle_start_events_complete' in drain
 
 
-def check_ordinary_sample(row, identity, process):
+def _android_ordinary(row):
+    from event_probe import MUMU_C8_CONTRACT
+
+    sample = row.get('sample') or {}
+    window = row['events']
+    return (not sample.get('autochess_context') and (
+        (sample.get('battle_metadata') or {}).get('platform') == 'android'
+        or window.get('probe_contract') == MUMU_C8_CONTRACT.describe()
+        or (window.get('drain') or {}).get('probe_contract') == MUMU_C8_CONTRACT.describe()))
+
+
+def _check_android_sample(row, identity, process, audit):
+    """Rebind every ordinary window, including Destroy after the objects disappear."""
+    from event_probe import MUMU_C8_CONTRACT, NativeJournalBinding, android_journal_identity
+
+    window, sample = row['events'], row.get('sample')
+    drain = window.get('drain')
+    descriptor = MUMU_C8_CONTRACT.describe()
+    require(window.get('probe_contract') == descriptor and type(drain) is dict
+            and drain.get('probe_contract') == descriptor, 'missing Android C8 contract')
+    tail = (row.get('kind') == 'end' and type(window.get('terminal_tail_version')) is int
+            and window['terminal_tail_version'] == 1)
+    if sample is None:
+        require(tail and audit.android_anchor is not None, 'missing Android sample')
+        sample = audit.android_anchor
+    require(type(sample) is dict and sample.get('session') == f"{row['feed']}:{row['generation']}"
+            and not sample.get('autochess_context') and 'native_window_guard' not in sample,
+            'expected ordinary Android sample')
+    for key in ('before', 'after', 'drain'):
+        point = window.get(key)
+        require(android_journal_identity(sample, point)
+                and (audit.android_anchor is None or android_journal_identity(audit.android_anchor, point)),
+                f'Android sample disagrees with guarded {key}')
+        require(identity and all(NativeJournalBinding._same(point.get(k), identity.get(k)) for k in IDENTITY),
+                'Android scope differs from opening')
+    if tail:
+        require(all(NativeJournalBinding._same(window['before'], item) for item in (
+            window['after'], window.get('terminal_boundary'), drain.get('terminal_boundary'))),
+            'Android terminal fence differs')
+    for envelope in ((drain, window.get('terminal_raw_mark')) if tail else (drain, window['before'], window['after'])):
+        require(type(envelope) is dict and all(type(envelope.get(key)) is int and envelope[key] == 8
+                for key in ('partial_damage_version', 'atomic_hp_settlement_version')), 'expected Android C8')
+    birth = tuple(sample['native_session'].rsplit(':', 5)[:3])
+    require(process is None or process == birth, 'Android process changed within battle')
+    if audit.android_anchor is None:
+        require(audit.identity is None, 'missing Android opening binding')
+        audit.android_anchor = {k: sample[k] for k in (
+            'session', 'native_session', 'battle_metadata', 'battle_identity', 'observer_logger')}
+    return birth
+
+
+def check_ordinary_sample(row, identity, process, audit):
     """Bind each desktop sample to its own guarded read and the accepted opening."""
     from event_probe import NativePcBinding, _native_pc_mark_binding_valid
 
+    if audit.android_anchor is not None or _android_ordinary(row):
+        return _check_android_sample(row, identity, process, audit)
     sample, window = row.get('sample'), row['events']
     if sample is None and row.get('kind') != 'sample':
         return  # A terminal tail can consist solely of delivery evidence.
@@ -775,7 +829,7 @@ def check_ordinary_sample(row, identity, process):
 
 
 class BattleSeries:
-    """One ordinary PC desktop run, fresh ledger per verified opening."""
+    """One ordinary desktop run, fresh ledger per verified opening."""
 
     def __init__(self):
         self.scopes = {}
@@ -791,7 +845,7 @@ class BattleSeries:
         previous = next(reversed(self.scopes), None)
         if generation == previous:
             require(not has_native_opening(window), 'repeated opening in generation')
-            check_ordinary_sample(row, self.scopes[generation].identity, self.process)
+            check_ordinary_sample(row, self.scopes[generation].identity, self.process, self.scopes[generation])
             return self.scopes[generation], row
         start = receipts.confirmed
         require(not receipts.pending and start == receipts.seen and not receipts.issues,
@@ -808,7 +862,8 @@ class BattleSeries:
         boundary = verified_native_battle_start(row['sample'], drain, window['after'])
         require(boundary is not None and boundary[0]['sequence'] == start,
                 'missing or discontinuous native opening')
-        process = check_ordinary_sample(row, drain, None)
+        audit = LedgerAudit()
+        process = check_ordinary_sample(row, drain, None, audit)
         require(self.process in (None, process), 'process changed between battles')
         prefix = boundary[1]
         require(type(drain['through']) is int and type(drain['after']) is int
@@ -828,12 +883,17 @@ class BattleSeries:
                     'reused or unrelated native scope')
         self.process = process
         self.after[generation], self.opening_events[generation] = start, len(prefix)
-        audit = self.scopes[generation] = LedgerAudit()
+        self.scopes[generation] = audit
         audit.cursor = start
         if prefix:
             # The storage envelope is an empty baseline, followed logically by
             # the independently verified range. Never edit the input batch.
-            row = dict(row, events=dict(window, drain=dict(drain, after=start, events=prefix)))
+            restored = dict(drain, after=start, events=prefix)
+            if 'native_battle_start_hp_context' in drain:
+                notes = drain['native_battle_start_hp_context']
+                require(type(notes) is list and not drain.get('hp_context'), 'ambiguous opening observations')
+                restored['hp_context'] = notes
+            row = dict(row, events=dict(window, drain=restored))
         return audit, row
 
     def report(self, receipts, directory, *, replay=None):
@@ -910,8 +970,9 @@ def audit_capture(files, history=None, *, expected_head=None, history_dir=None):
                             if history_dir is None and series.scopes:
                                 require(data['generation'] in series.scopes, 'expected one continuous scope')
                             audit, data = series.select(data, receipts)
-                        elif (data.get('sample') or {}).get('native_window_guard') is not None:
-                            check_ordinary_sample(data, audit.identity or window.get('drain'), None)
+                        elif (audit.android_anchor is not None or _android_ordinary(data)
+                              or (data.get('sample') or {}).get('native_window_guard') is not None):
+                            check_ordinary_sample(data, audit.identity or window.get('drain'), None, audit)
                     except ValueError as error:
                         raise ValueError(f'{path.name}:{line}: {error}') from error
                 receipts.ingest(kind, original, line)

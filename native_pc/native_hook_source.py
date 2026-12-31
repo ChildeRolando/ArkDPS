@@ -1462,9 +1462,6 @@ class NativeHookEventProbe(NativePublication):
                 'effective_mib': self.effective_event_queue_memory_mib,
                 'applicable': True, 'supported': self._queue_memory_supported}
 
-    def set_request_timing_audit(self, sink=None, *, enabled=None):
-        self._timing_sink, self._timing_enabled = sink, enabled
-
     def set_performance_diagnostics(self, sink=None, *, enabled=None):
         self._performance_sink = sink
         self._performance_enabled = enabled or (lambda: False)

@@ -167,7 +167,7 @@ def _read_native_battle_start_prefix(observer, sequence, batch, contract, lifeti
     if any(key in batch and (type(batch[key]) is not int or batch[key] != sequence)
            for key in ('after', 'through')):
         raise StreamGap('native battle-start baseline range changed')
-    records = []
+    records, contexts = [], []
     for after in range(start, sequence, _ROUND_START_READ_SIZE):
         through = min(sequence, after + _ROUND_START_READ_SIZE)
         page = read_range(after, through)
@@ -186,6 +186,13 @@ def _read_native_battle_start_prefix(observer, sequence, batch, contract, lifeti
         if prior_terminal and not _same_battle_start_cursor(observer, lifetime, start):
             raise StreamGap('native battle-start cursor changed during prefix read')
         records.extend(page['events'])
+        # A native baseline is an empty (sequence, sequence] read. Its
+        # diagnostic samples travel with the retained pages, never as hits.
+        if (batch.get('atomic_hp_settlement_version') == 8 and not batch.get('hp_context')
+                and isinstance(page.get('hp_context'), list)):
+            contexts.extend(page['hp_context'])
+    if contexts:
+        batch = dict(batch, native_battle_start_hp_context=contexts)
     if prior_terminal:
         batch = dict(batch, native_battle_start_acknowledged_sequence=start)
     batch = dict(batch, native_battle_start_events=records,

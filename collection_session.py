@@ -302,7 +302,7 @@ class CollectionSession:
             configure = getattr(self.observer, 'set_autochess_setting', None)
             if callable(configure):
                 configure(self.autochess_enabled)
-        timing = getattr(self.observer, 'set_request_timing_audit', None) if self._is_native_pc() else None
+        timing = getattr(self.observer, 'set_request_timing_audit', None)
         if callable(timing):
             if self.debug_mode is None:
                 timing(self.audit)

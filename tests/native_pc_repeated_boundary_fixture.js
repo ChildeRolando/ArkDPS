@@ -3,8 +3,11 @@
 const assert=require('node:assert/strict');
 const {harness}=require('./event_probe_atomic_ledger_fixture');
 const fixed=n=>BigInt(Math.round(n*4294967296));
-function run(fault=null){
- const {f}=harness({main:true,hitEvidence:true});
+function run(fault=null,platform='native_pc'){
+ const markHooks=platform==='mumu'?{__androidArm64Worker:true,arkdpsAndroidBattleLayout:{
+   native:16,nativeOwner:40,logger:224,loggerOwner:24,stats:48,level:352,state:552,
+   levelId:24,characterData:0x538,enemyTile:0x360}}:{};
+ const {f}=harness({platform,main:true,hitEvidence:true,markHooks});
  const state=f.callback('set_state',f.controllerClass),apply=f.callback('ApplyModifier',f.entity),hp=f.callback('SetHpInternal',f.entity);
  const mark=()=>f.context.rpc.exports.mark();
  let level=f.level;
@@ -62,4 +65,4 @@ function run(fault=null){
 }
 module.exports={run};
 if(require.main===module)process.stdout.write(JSON.stringify(Object.fromEntries(
- [null,'unacked','event_inside_transition','clock','closing_epoch'].map(fault=>[fault??'valid',run(fault)]))));
+ [null,'unacked','event_inside_transition','clock','closing_epoch'].map(fault=>[fault??'valid',run(fault,process.argv[2])]))));

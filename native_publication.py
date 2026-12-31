@@ -69,6 +69,9 @@ class NativePublication:
     _wraps_request_timing = False
     _timing_sink = _timing_enabled = None
 
+    def set_request_timing_audit(self, sink=None, *, enabled=None):
+        self._timing_sink, self._timing_enabled = sink, enabled
+
     def _reset_publication(self):
         self._publication_token = self._atomic_publication = None
         self._configured_options = self._sample_options = None
