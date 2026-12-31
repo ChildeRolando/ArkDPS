@@ -81,8 +81,9 @@ def confirm_sampling_mark(observer, opening, *, with_presence=False):
     Providers still return their own independently verified closing mark. The
     ordinary barrier below remains the authority for matching clocks/scopes.
     """
-    confirm = getattr(observer, 'confirm_mark', None)
-    if not with_presence and callable(confirm):
+    name = 'confirm_mark_with_presence' if with_presence else 'confirm_mark'
+    confirm = getattr(observer, name, None)
+    if callable(confirm):
         return confirm(opening)
     return observer.mark_with_presence() if with_presence else observer.mark()
 

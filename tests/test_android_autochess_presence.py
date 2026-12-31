@@ -18,12 +18,12 @@ from test_multiplayer_native_skill_baseline import activation
 
 @pytest.fixture(scope='module')
 def source(tmp_path_factory):
-    # Exercise the exact program selected by each host. The old fixture's
-    # shared runtime and experimental HP patches predate the two writers.
+    # Both platforms embed the same four modules. The owned VM controls the
+    # physical layout and chooses the Android-only presence endpoint.
     root = tmp_path_factory.mktemp('platform-inputs')
-    for platform in ('mumu', 'native_pc'):
-        program = assemble_probe_source(platform)
-        (root / program.adapter_file).write_bytes(program.source.encode('utf-8'))
+    program = assemble_probe_source('mumu')
+    assert program.source == assemble_probe_source('native_pc').source
+    (root / program.adapter_file).write_bytes(program.source.encode('utf-8'))
     fixture = Path(__file__).with_name('event_probe_android_presence_fixture.js')
     result = subprocess.run(['node', str(fixture)], capture_output=True,
                             env=dict(os.environ, ARKDPS_PROBE_FIXTURE_ROOT=str(root)),

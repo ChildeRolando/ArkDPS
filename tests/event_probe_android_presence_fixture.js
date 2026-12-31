@@ -1,12 +1,16 @@
-// Exercise the existing Frida mark request against owned Android memory.
+// The owned VM supplies an independent mark oracle. Production marks stay
+// inside the sealed journal. Presence sees only a detached receipt copy.
 const assert=require('node:assert/strict');
 const {performance}=require('node:perf_hooks');
-const {world}=require('./native_pc_autochess_context_fixture.js');
+const layout={native:16,nativeOwner:40,logger:224,loggerOwner:24,stats:48,level:352,state:552,
+ levelId:24,characterData:0x538,enemyTile:0x360};
 const {harness}=require('./event_probe_atomic_ledger_fixture.js');
 
 const budgets={};
 function sampled({phase=5,count=2,enemies=0,fault=null,platform='mumu',profile=null,wire=false}={}){
- const f=platform==='native_pc'?harness({main:true,hitEvidence:true}).f:world({platform,sameCid:true});
+ const markHooks=platform==='mumu'?{__androidArm64Worker:true,arkdpsAndroidBattleLayout:layout,arkdpsAutoChessMode:'all'}:{};
+ const f=harness({platform,main:true,hitEvidence:true,markHooks}).f;
+ assert.equal(f.requests.has('arkdps-event-request'),false);
  f.players.forEach(([,player],index)=>f.write(player.add(0x18),f.text(String(100+index))));
  f.write(f.machine.add(0x5c),phase);
  f.clock(30,4294967296n);
@@ -94,8 +98,9 @@ function sampled({phase=5,count=2,enemies=0,fault=null,platform='mumu',profile=n
   f.vm.runInContext('const measureTarget=captureAutoChessPresence; captureAutoChessPresence=mark=>measureOwnedPresence(measureTarget,mark)',f.context);
  }
  function request(with_presence){
-  f.requests.get('arkdps-event-request')({operation:'mark',id:1,with_presence});
-  return f.messages.at(-1).result;
+  const original=f.mark();
+  const point=with_presence?f.context.__arkdpsAndroidPresence(JSON.parse(JSON.stringify(original))):undefined;
+  return point?{...original,native_autochess_presence:JSON.parse(point)}:original;
  }
  try{
   if(wire){
@@ -113,9 +118,9 @@ function sampled({phase=5,count=2,enemies=0,fault=null,platform='mumu',profile=n
     const opening=request(false);
     f.clock(closingFrame,BigInt(closingFrame)<<27n);
     const closing=request(true);
-    f.requests.get('arkdps-event-request')({operation:'read',id:2,after,through:closing.sequence});
+    const drain=f.context.rpc.exports.readEvents(after,closing.sequence);
     after=closing.sequence;
-    return {opening,closing,drain:f.messages.at(-1).result};
+    return {opening,closing,drain};
    });
   }
  // Only MuMu accepts a presence request. The PC worker has no direct
@@ -126,7 +131,7 @@ function sampled({phase=5,count=2,enemies=0,fault=null,platform='mumu',profile=n
   const observe=f.context.captureAutoChessPresence;
   f.context.captureAutoChessPresence=mark=>{pcReads++;return observe(mark);};
  }
- const marked=platform==='native_pc'?f.mark():request(true);
+ const marked=request(true);
  assert.equal(pcReads,0,'PC mark requested an Android presence scan');
   const check={...marked};delete check.native_autochess_presence;
   assert.equal(JSON.stringify(check),JSON.stringify(original),'optional observation changed core mark or fence');

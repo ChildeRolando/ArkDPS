@@ -563,6 +563,7 @@ const probeAdapter={
  captureRead(role,read){return typeof __arkdpsReplayWitness==='function'?__arkdpsReplayWitness(role,read):read();},
  moduleName:androidCapture?'libil2cpp.so':'GameAssembly.dll',imageSizeType:'size_t',
  requiredClasses:['LevelData'],allowNullClassRows:!androidCapture,androidCapture,
+ autoChessStateOffset:0x228,autoChessStageOffset:0x18,
  characterDataOffset:nativePcEventLayout.characterData,enemyTileOffset:nativePcEventLayout.enemyTile,
  autoChessFieldCounts:{BattleController:nativePcEventLayout.battleControllerFieldCount,
   AutoChessGameManager:nativePcEventLayout.autoChessGameManagerFieldCount},
@@ -577,7 +578,8 @@ const probeAdapter={
  scopedModifierTrace:true,directHealingProof:true,
  terminalReadVersion:1,captureTerminalBinding:captureNativeTerminalBinding,
  validateTerminalBinding:validateNativeTerminalBinding,
- supportsAutoChessAllDefense:true,
+ // Android's defense view is still scoped to the verified local player.
+ supportsAutoChessAllDefense:!androidCapture,
  eventCollectionOwner:autoEventOwner,
  stampClock(when){stampAutoChessClock(when);},
  baselineEnvelope(fields,records,acknowledged,through){return discardedAutoChessSkills(fields,records,acknowledged,through);},

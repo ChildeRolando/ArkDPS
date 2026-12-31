@@ -160,8 +160,10 @@ function __arkdpsPrepareColdMetadata(meta){
  const layouts={};
  for(const [name,space,count,spec]of specs){classes[name]=need(name,space);layouts[name]=layout(classes[name],name,space,count,spec);}
  concrete(layouts.BattleCharacterData.prefabKey); // Also freeze System.String identity/parent.
- layout(classes.BattleController,'BattleController','Torappu.Battle',nativePcEventLayout.battleControllerFieldCount,[[110,'m_singletonHost',0x2e8,[18]]]);
- layout(classes.BattleController,'BattleController','Torappu.Battle',nativePcEventLayout.battleControllerFieldCount,[[100,'<unitManager>k__BackingField',0x2c0,[18]]]);
+ const controllerSlot=(i,name,offset)=>layout(classes.BattleController,'BattleController','Torappu.Battle',
+  nativePcEventLayout.battleControllerFieldCount,[[i,name,offset,[18]]])[name].offset;
+ const slots={host:controllerSlot(110,'m_singletonHost',0x2e8),units:controllerSlot(100,'<unitManager>k__BackingField',0x2c0)};
+ if(slots.host===slots.units)throw new Error('ambiguous controller references');
  layout(classes.Character,'Character','Torappu.Battle',356,[[78,'<data>k__BackingField',characterDataOffset,[18]]]);
  const bspec=[[1,'<instanceUid>k__BackingField',0x18,[9]],[3,'<playerSide>k__BackingField',0x20,[17]],
   [4,'<inited>k__BackingField',0x24,[2]],[5,'<borned>k__BackingField',0x25,[2]],[6,'<isDisappeared>k__BackingField',0x26,[2]]];
@@ -193,6 +195,7 @@ function __arkdpsPrepareColdMetadata(meta){
  __arkdpsSealClassHierarchy(parents);
  return {classes:Object.fromEntries(Object.entries(classes).filter(([,k])=>k&&!k.isNull()).map(([name,k])=>[name,k.toString()])),
   cold_metadata_ready:true,terminal_counter_setup_rejection:terminalCounterSetupRejection,
+  ...(probeAdapter.androidCapture?{controller_slots:Object.freeze(slots)}:{}),
   ...(terminalCounterTypes?{terminal_counter_types:terminalCounterTypes}:{})};
 }
 function __arkdpsBuildColdCapturePlan(metadata){
@@ -224,10 +227,13 @@ function __arkdpsBuildColdCapturePlan(metadata){
  // exact-class gate copies only their class, then skips the manager subtree.
  const manager=typed('AutoChessGameManager',[16],8,[status,center],{max_visits:32,allow_null:true});
  const dict=object([0x10],48,[object([0x18],32),array([],0x20,0x18,24,32,1,[manager],{skip_negative_i32_offset:0})]);
- const host=typed('SingletonHost',[0x2e8],8,[dict]);
+ const slots=typeof probeAdapter!=='undefined'&&probeAdapter.androidCapture?metadata.controller_slots:{host:0x2e8,units:0x2c0};
+ if(!slots||slots.units===slots.host||[slots.host,slots.units].some(n=>!Number.isInteger(n)||n<16||n>8192||n%8))
+  throw new Error('invalid controller references');
+ const host=typed('SingletonHost',[slots.host],8,[dict]);
  const character=object([0],40,[data([characterDataOffset],128)],{gate:'class_set',expected_classes:__arkdpsColdAssignableClasses(klass('Character')),max_visits:128,local_fail_boundary:true});
  const container=object([0x18],36,[arrayHeader(1),array([],0x20,0x10,8,128,1,[character])]);
- const units=typed('UnitManager',[0x2c0],8,[container],{local_fail_boundary:true});
+ const units=typed('UnitManager',[slots.units],8,[container],{local_fail_boundary:true});
  // Minimal header is bracketed independently of the optional players/body.
  // NONE/INITED roots retain their existing null-safe, low-cost proof path.
  const headerForState=state=>{
@@ -238,7 +244,7 @@ function __arkdpsBuildColdCapturePlan(metadata){
   const manager=typed('AutoChessGameManager',[16],8,[status,center],{max_visits:32,allow_null:true});
   const dict=object([0x10],48,[object([0x18],32,[],{allow_null:true}),
    array([],0x20,0x18,24,32,1,[manager],{skip_negative_i32_offset:0})],{allow_null:true});
-  return typed('SingletonHost',[0x2e8],8,[dict],{
+  return typed('SingletonHost',[slots.host],8,[dict],{
    allow_null:true,parent_byte_offset:0x228,parent_byte_value:state});
  };
  const root=typed('BattleController',[0x58,0xb8,0],0x18,[object([0x10],48,[],{allow_null:true}),object([0xe0],56,[object([0x30],8,[],{allow_null:true})],{allow_null:true}),

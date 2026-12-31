@@ -223,7 +223,7 @@ def collect(observer, raw, scenario):
         raw['calls'].append(api.exercise(route))
     opening = poll(observer.mark)
     guard = raw['guard'] = api.guard()
-    mark = poll(lambda: observer.confirm_mark(opening))
+    mark = poll(lambda: observer.confirm_mark_with_presence(opening))
     bound = sample(observer.collector.core.mc, guard)
     observer.contract.validate_binding(bound, opening, mark)
     seq = mark['sequence']

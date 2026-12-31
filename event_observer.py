@@ -340,6 +340,12 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
             with self._request_lock:
                 self._pending_request = None
 
+    def mark_with_presence(self):
+        return self._open_mark(with_presence=True)
+
+    def confirm_mark_with_presence(self, opening):
+        return self._confirm_mark(opening, with_presence=True)
+
     def read_event_window(self, after, through):
         # The diagnostic window may start later than the undelivered prefix.
         # Fetch it contiguously. The window reader checks and selects its own range.

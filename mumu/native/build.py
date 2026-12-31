@@ -19,7 +19,7 @@ OUTPUT = ROOT / 'runtime/mumu/native' / NAME
 TARGET = 'aarch64-linux-android24'
 NDK_VERSION = '25.2.9519653'
 NOTICE = 'Android-NDK-NOTICE.txt'
-ANDROID_FILES = ('android_bridge.cpp', 'android_module.h', 'build.py')
+ANDROID_FILES = ('android_bridge.cpp', 'android_module.h', 'android_presence.h', 'build.py')
 
 
 def toolchain(ndk):
@@ -75,11 +75,11 @@ def build(output, cache, ndk, *, offline=True):
         objects = []
         for source in core.quickjs_c_sources(vm):
             obj = stage / (source.stem + '.o')
-            run(cc, *flags, '-fwrapv', '-DCONFIG_VERSION="2025-09-13"', '-c', source, '-o', obj)
+            run(cc, *flags, '-fwrapv', '-DCONFIG_VERSION="2025-09-13"', '-c', source.relative_to(stage), '-o', obj)
             objects.append(obj)
         for name in ('native_capture', 'engine', 'android_bridge'):
             obj = stage / (name + '.o')
-            run(cxx, *flags, '-std=c++17', '-Wall', '-Werror=return-type', '-isystem', headers,
+            run(cxx, *flags, '-std=c++17', '-Wall', '-Werror=return-type', '-isystem', headers.relative_to(stage),
                 '-c', name + '.cpp', '-o', obj)
             objects.append(obj)
         binary = stage / NAME

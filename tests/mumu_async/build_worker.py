@@ -42,6 +42,9 @@ const dllAddresses=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(offset=>dllHelper.
     script = once(script, "send({ready:true,fixture:'delivered-DLL-real-damage-formula-consumers'",
                   "send({ready:true,arch:Process.arch,capture_pause_version:1,terminal_read_version:1,"
                   "owned_controller:f.controller.toString(),fixture:'owned-android-c8'")
+    script = once(script, 'globalThis.__arkdpsSamplingCapturePlan=f.context.__arkdpsSamplingCapturePlan;',
+                  'globalThis.__arkdpsSamplingCapturePlan=f.context.__arkdpsSamplingCapturePlan;\n'
+                  'globalThis.__arkdpsAndroidPresence=point=>f.context.__arkdpsAndroidPresence(point);')
     # No source templating of any of the six production inputs.
     assert files == json.JSONDecoder().raw_decode(script.split('const __files=', 1)[1])[0]
     return script, writer
@@ -81,7 +84,8 @@ def build(stage, cache, ndk, *, missing=False):
     deps = (core.ARCHIVES[0], *core.JSON_FILES)
     inputs = {a[0]: core.dependency(Path(cache), a, offline=True) for a in deps}
     shared = {name: (core.SOURCE / name).read_bytes() for name in core.CORE_FILES}
-    common = dict(shared, **{'android_module.h': (android.HERE / 'android_module.h').read_bytes()})
+    common = dict(shared, **{name: (android.HERE / name).read_bytes()
+                             for name in android.ANDROID_FILES if name.endswith('.h')})
     for name, data in common.items():
         (stage / name).write_bytes(data)
     marker = stage / 'inputs.sha256'
@@ -115,12 +119,12 @@ def build(stage, cache, ndk, *, missing=False):
     for c in core.quickjs_c_sources(vm):
         obj = stage / (c.stem + '.o')
         if not cached or not obj.exists():
-            run(cc, *flags, '-fwrapv', '-DCONFIG_VERSION="2025-09-13"', '-c', c, '-o', obj)
+            run(cc, *flags, '-fwrapv', '-DCONFIG_VERSION="2025-09-13"', '-c', c.relative_to(stage), '-o', obj)
         objects.append(obj)
     for name in ('native_capture', 'engine', 'android_bridge'):
         obj = stage / (name + '.o')
         if not cached or not obj.exists() or name == 'android_bridge':
-            run(cxx, *flags, '-std=c++17', '-Wall', '-Werror=return-type', '-isystem', headers,
+            run(cxx, *flags, '-std=c++17', '-Wall', '-Werror=return-type', '-isystem', headers.relative_to(stage),
                 '-c', name + '.cpp', '-o', obj)
         objects.append(obj)
         if name == 'engine':

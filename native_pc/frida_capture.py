@@ -39,15 +39,17 @@ void outgoing(GumInvocationContext *ic) {
     capture_leave(*mode, gum_invocation_context_get_return_value(ic));
 }
 `, { capture_enter: symbol('Enter'), capture_leave: symbol('Leave') });
-const listeners = [];
+// A listener holds native entry addresses. Keep the CModule object reachable
+// through the teardown closure for the entire life of those addresses.
+const owner = { callbacks, listeners: [] };
 function detachCapture() {
     lost();
-    for (const listener of listeners.splice(0)) listener.detach();
+    for (const listener of owner.listeners.splice(0)) listener.detach();
     Interceptor.flush();
 }
 // A session loss must invalidate the retained prefix even when the pipe
 // survives. On an orderly stop the native gate is already closed and quiet.
-Script.bindWeak(listeners, lost);
+Script.bindWeak(owner, lost);
 rpc.exports.dispose = detachCapture;
 // Stop failure only. A permanently retired worker cannot answer on its pipe.
 const retired = new NativeFunction(symbol('Retired'), 'int', []);
@@ -64,7 +66,7 @@ function installCapture() {
         for (let i = 0; i < count; i++) {
             const address = target(i);
             if (address.isNull()) throw Error('invalid capture target');
-            listeners.push(Interceptor.attach(address, {
+            owner.listeners.push(Interceptor.attach(address, {
                 onEnter: callbacks.incoming, onLeave: callbacks.outgoing
             }, ptr(i)));
         }

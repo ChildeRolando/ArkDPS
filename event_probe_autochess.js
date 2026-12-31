@@ -127,8 +127,13 @@ function autoLayout(k,name,namespace,count,specs,check=null){
    f=matches[0];
   }
   const t=f.add(8).readPointer(),actualOffset=f.add(24).readS32();
+  // The Android controller has two independently reflected references.
+  // The cold plan consumes these same offsets before enabling listeners.
+  const controllerReference=probeAdapter.androidCapture===true&&name==='BattleController'&&
+   (field==='m_singletonHost'||field==='<unitManager>k__BackingField');
   if((!reflected&&index>=count)||!f.add(16).readPointer().equals(k)||f.readPointer().readCString()!==field
-     ||((!reflected||probeAdapter.androidCapture===true)&&actualOffset!==offset)||actualOffset<0x10||actualOffset>0x2000||t.isNull())
+     ||(controllerReference?actualOffset%8!==0:(!reflected||probeAdapter.androidCapture===true)&&actualOffset!==offset)
+     ||actualOffset<0x10||actualOffset>0x2000||t.isNull())
    throw new Error('AutoChess field '+name+'.'+field);
   // These inline value layouts establish the array stride. A different
   // Android value layout is unknown, never traversed with a PC stride.
@@ -916,6 +921,16 @@ function captureAutoChessPresence(mark){
   verifyBinding();check();
   return {...point,status:'available',units};
  }catch(e){return point;}
+}
+// Only the Android worker may request this optional endpoint. Its input is
+// a detached copy of an already serialized mark. Neither replay nor a host
+// request can pass an address, replace the mark or publish a new prefix.
+function __arkdpsAndroidPresence(mark){
+ if(probeAdapter.androidCapture!==true||typeof __arkdpsReplayActive!=='function'||__arkdpsReplayActive()||
+    mark?.native_process_pid!==Process.id||mark.error||mark.stopped||mark.retry||
+    mark.native_autochess_context?.frame!==mark.frame||mark.native_autochess_context?.game_time!==mark.game_time)return;
+ const point=captureAutoChessPresence(mark);
+ return point?JSON.stringify(point):undefined;
 }
 let nativeAutoBodyCache=null;
 function discardAutoChessBody(){

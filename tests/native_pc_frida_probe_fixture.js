@@ -462,7 +462,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSo
     }}, ptr: strictPtr, recv: (kind,callback) => requests.set(kind,callback), send: value => messages.push(value), rpc: {},
   };
   // An owned VM registry is the only test substitute for the C++ worker.
-  if(platform==='native_pc')context.__arkdpsRegisterCaptureHook=context.Interceptor.attach;
+  if(platform==='native_pc'||globals.__androidArm64Worker===true)context.__arkdpsRegisterCaptureHook=context.Interceptor.attach;
   Object.assign(context,globals);
   vm.createContext(context);
   const source = loadProbeSource(sourcePath,researchHpReference&&context.arkdpsCollectEnemyHpChanges===true,

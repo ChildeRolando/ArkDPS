@@ -296,6 +296,9 @@ class NativePublication:
         return {}
 
     def mark(self):
+        return self._open_mark()
+
+    def _open_mark(self, **observation):
         options = self._mark_options()
         wire_options = self._scheduled_options(options)
         self.cancel_sampling_confirmation()
@@ -310,7 +313,7 @@ class NativePublication:
             arguments['sampling'] = 'fresh'
             if self._sample_request is not None:
                 arguments['sample_request'] = self._sample_request
-        result = self._request('mark', native_publication_version=1, **arguments, **wire_options)
+        result = self._request('mark', native_publication_version=1, **arguments, **wire_options, **observation)
         if self._sampling_supported:
             self._sampling_anchor = result, self._cursor_lifetime, controls
         return result
@@ -325,6 +328,9 @@ class NativePublication:
                 and self._publication_token == (opening.get('native_publication') or {}).get('token'))
 
     def confirm_mark(self, opening):
+        return self._confirm_mark(opening)
+
+    def _confirm_mark(self, opening, **observation):
         if not getattr(self, '_sampling_supported', False):
             return self.mark()
         anchor = self._sampling_anchor
@@ -341,7 +347,7 @@ class NativePublication:
             arguments['sample_request'] = self._confirm_sample_request
         try:
             result = self._request('mark', sampling='confirm', publication_token=token,
-                native_publication_version=1, **arguments, **self._scheduled_options(options))
+                native_publication_version=1, **arguments, **self._scheduled_options(options), **observation)
         except ObserverReadRetry:
             if self._confirm_sample_request is None:
                 self.cancel_sampling_confirmation()

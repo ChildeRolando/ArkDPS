@@ -6,7 +6,7 @@ const {fixture}=require('./native_pc_frida_probe_fixture.js');
 const sourcePath=path.join(process.env.ARKDPS_PROBE_FIXTURE_ROOT ?? path.join(__dirname,'..'),'event_probe_native_pc.js');
 
 function world({sameCid=true,conflictingUid=false,duplicatePlayer=false,token=false,unknownToken=false,tokenCount=1,rolesPerPlayer=1,fixtureOptions={},platform='native_pc'}={}){
- const actualSource=platform==='mumu'?path.join(process.env.ARKDPS_PROBE_FIXTURE_ROOT ?? path.join(__dirname,'..'),'event_probe_android2791.js'):sourcePath;
+ const actualSource=platform==='mumu'&&fixtureOptions.globals?.__androidArm64Worker!==true?path.join(process.env.ARKDPS_PROBE_FIXTURE_ROOT ?? path.join(__dirname,'..'),'event_probe_android2791.js'):sourcePath;
  const nativePcLayout=platform==='native_pc'?fixtureOptions.globals?.arkdpsNativePcEventLayout:null;
  const f=fixture({platform,sourcePath:actualSource,...fixtureOptions}),zero=f.ptr(0),NS='Torappu.Battle.AutoChess';
  const adapter=vm.runInContext('probeAdapter',f.context);
@@ -15,7 +15,12 @@ function world({sameCid=true,conflictingUid=false,duplicatePlayer=false,token=fa
  assert.equal(oldMark.native_autochess_context,undefined,'ordinary stages must not read an absent host');
  function type(kind,data=zero){const p=f.alloc();f.write(p,data);f.write(p.add(8),kind<<16);return p;}
  function klass(name,ns,count,fields=[],parent=zero,existing=null){
-  if(platform==='mumu'){fields=fields.map((field,index)=>[index,...field.slice(1)]);count=fields.length;}
+  if(platform==='mumu'){
+   fields=fields.map((field,index)=>[index,...field.slice(1)]);
+   // A native Android fixture still has the ListDict wrapper field even
+   // though all list operations use its verified parent layout.
+   if(fields.length||fixtureOptions.globals?.__androidArm64Worker!==true)count=fields.length;
+  }
   const k=existing||f.alloc(),table=f.alloc();
   f.write(k.add(0x10),f.text(name));f.write(k.add(0x18),f.text(ns));
   f.write(k.add(0x124),count);f.write(k.add(0x80),table);f.write(k.add(0x58),parent);

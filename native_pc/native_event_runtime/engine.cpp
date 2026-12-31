@@ -3513,6 +3513,10 @@ std::string reset_queue_on_worker(Runtime& runtime,const nlohmann::json& command
     runtime.lanes->enabled.store(true,std::memory_order_seq_cst);
     return nlohmann::json{{"native_queue_reset",queue_reset_receipt(runtime)}}.dump();
 }
+#ifdef __ANDROID__
+#include "android_presence.h"
+#endif
+
 std::string request_on_worker(const std::string& json,std::uint64_t legacy_minimum=0) {
     auto& runtime=state();
     if (json.size()>8*max_read) throw std::runtime_error("request too large");
@@ -3522,6 +3526,11 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     });
     const auto operation=command.value("operation",std::string());
     TimingSpan timing(operation,true);
+#ifdef __ANDROID__
+    const bool with_presence=operation=="mark" && command.value("with_presence",false)
+        && (command.value("sampling","")=="fresh" || command.value("sampling","")=="confirm");
+    command.erase("with_presence");
+#endif
     if (operation=="queue_reset") return reset_queue_on_worker(runtime,command);
     if (operation!="stop" && queue_recovery_pending(runtime)) return queue_recovery_retry(runtime);
     if (operation=="capture_control") return capture_control(runtime,command);
@@ -3947,6 +3956,9 @@ std::string request_on_worker(const std::string& json,std::uint64_t legacy_minim
     }
 
     if (!response.is_object()) throw std::runtime_error("native worker reply must be an object");
+#ifdef __ANDROID__
+    if(with_presence)observe_android_presence(runtime,response);
+#endif
     // JSONStringify already produced a complete object. Extend its bytes once
     // for ordinary reads. Keep the native validation of the parsed event
     // sequence below and the existing replacement rules for reserved fields.
