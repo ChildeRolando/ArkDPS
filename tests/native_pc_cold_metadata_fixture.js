@@ -73,7 +73,7 @@ const apiTable={
  il2cpp_image_get_class_count:()=>classes.length,il2cpp_image_get_class:(_image,i)=>classes[i],
  il2cpp_class_from_type:type=>types.get(type.toString())??zero,
 };
-const context=vm.createContext({ArrayBuffer,DataView,Uint8Array,domain,ptr,Memory:{alloc},
+const context=vm.createContext({captureAbi:'win64-gp',probeAdapter:{androidCapture:false},ArrayBuffer,DataView,Uint8Array,domain,ptr,Memory:{alloc},
  characterDataOffset:0x538,nativePcEventLayout:{characterData:0x538,enemyTile:0x360,battleControllerFieldCount:515,autoChessGameManagerFieldCount:152},
  api(name){return (...args)=>{if(replaying)throw Error('metadata API in replay');calls++;return apiTable[name](...args);};},
  className:k=>names.get(k.toString()).name,classNamespace:k=>names.get(k.toString()).namespace,

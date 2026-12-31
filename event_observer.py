@@ -500,7 +500,8 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
             else:
                 setattr(self, name, None)
         try:
-            self._release_staged_worker()
+            if getattr(self, '_staged', None) is not None:
+                self._release_staged_worker()
         except BaseException as exc:
             errors['staging'] = str(exc)
             if not isinstance(exc, Exception):

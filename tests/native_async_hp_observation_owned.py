@@ -30,7 +30,7 @@ const fs=require('fs'),vm=require('vm');
 const input=JSON.parse(fs.readFileSync(0,'utf8')),adapter=fs.readFileSync(input.adapter,'utf8');
 const first=adapter.indexOf('function nativeCapturePlan('),last=adapter.indexOf('// copies both live observations',first);
 if(first<0||last<0)throw Error('producer capture-plan boundaries missing');
-const context={};context.globalThis=context;
+const context={captureAbi:'win64-gp'};context.globalThis=context;
 for(const name of ['__arkdpsReplayPoint','__arkdpsReplayWitness','__arkdpsReplayCheckpoint','__arkdpsReplayOptional','__arkdpsReplayEnd','__arkdpsOwnedRead'])context[name]=()=>{};
 vm.createContext(context);vm.runInContext(adapter.slice(first,last),context);
 const a=input.layout.addresses;

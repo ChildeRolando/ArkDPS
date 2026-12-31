@@ -1748,7 +1748,11 @@ def test_generic_native_f32_profiles_share_identical_math_but_bind_the_actual_re
     from event_probe import assemble_probe_source
     root = Path(module.__file__).resolve().parents[1]
     pc_writer = assemble_probe_source('native_pc', directory=root)
-    android_writer = assemble_probe_source('mumu', directory=root)
+    # This calculation consumes the v7 native_modifier_observation witness.
+    # C8 payments no longer assert that historical counter projection.
+    android_writer = assemble_probe_source('mumu_v7_archive', directory=root)
+    assert android_writer.assembly_version == 3
+    assert assemble_probe_source('mumu', directory=root).runtime_file == pc_writer.runtime_file
     assert pc['source_domain_evidence']['shared_runtime_path'] == str(root / pc_writer.runtime_file)
     assert pc['source_domain_evidence']['shared_runtime_sha256'] == pc_writer.runtime_sha256
     expected = deepcopy(pc)

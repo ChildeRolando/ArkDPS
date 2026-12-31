@@ -2,7 +2,7 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert');
 const text=fs.readFileSync('event_probe_native_pc.js','utf8');
 // The sliced builder retains the production optional source-metadata binding.
-const context=vm.createContext({nativeSourceReferenceMetadata:null});vm.runInContext(text.slice(text.indexOf('function nativeCapturePlan(')),context);
+const context=vm.createContext({nativeSourceReferenceMetadata:null,captureAbi:'win64-gp'});vm.runInContext(text.slice(text.indexOf('function nativeCapturePlan(')),context);
 const meta={clock:{toString:()=> '0x1000'},string_class:'0x2000',skill_offsets:{charSkill:0x100,owner:0x20,data:0x28,prefab:0x10,id:0x18,name:0x20},skill_wait:0x50,attack_type_offset:0x30,classes:{Character:'0x3000'},factory_addresses:['0x7000','0x8000']};
 const names=require('./fixtures/native_capture/hook-names.json');
 for(const name of names){
@@ -33,7 +33,12 @@ for(const async of [undefined,false,true]){
   probeAdapter:{moduleName:'GameAssembly.dll'},rpc:{exports:{}},Interceptor:{attach:forbidden},
   recv:forbidden,send:forbidden,arkdpsNativeAsyncCapture:async,__arkdpsNativeCaptureControl:true,
   arkdpsTraceHpContext:true,arkdpsTraceNestedParent:true,arkdpsStudyApplyResults:true};
- assert.throws(()=>vm.runInNewContext(shared,legacy),/requires the Windows x64 native capture worker/);
+ assert.throws(()=>vm.runInNewContext(shared,legacy),/ledger requires a supported native capture worker/);
+ const android={...legacy,Process:{platform:'linux',arch:'arm64',getModuleByName:forbidden},
+  probeAdapter:{moduleName:'libil2cpp.so',androidCapture:true}};
+ assert.throws(()=>vm.runInNewContext(shared,{...android}),/ledger requires a supported native capture worker/);
+ android.__arkdpsRegisterCaptureHook=forbidden;
+ assert.throws(()=>vm.runInNewContext(shared,{...android}),/ledger requires a supported native capture worker/);
  assert.equal(calls,0);assert.deepEqual(legacy.rpc.exports,{});
 }
 const worker=vm.createContext({__pid:()=>1});

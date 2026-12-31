@@ -148,7 +148,7 @@ const cases=[];
 for(const directFrida of [false,true])for(const outputObserver of [true,false]){
   require('node:assert/strict').throws(
     ()=>harness({main:true,hitEvidence:true,directFrida:true,markHooks:{__arkdpsRegisterCaptureHook:undefined},shieldExecute:true,outputObserver}),
-    /PC ledger requires the Windows x64 native capture worker/);
+    /ledger requires a supported native capture worker/);
   const {f,source,spawn,apply,writeHp,enemy}=harness({main:true,hitEvidence:true,directFrida,shieldExecute:true,outputObserver});
   const t=enemy('enemy_check',502);
   writeHp(t,90);

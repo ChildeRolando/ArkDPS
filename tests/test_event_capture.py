@@ -522,8 +522,24 @@ def test_unknown_source_keeps_coverage_and_only_hides_its_overkill():
     assert row['overkill_damage'] is None
 
 
-def test_probe_records_hp_evidence_only_after_onleave():
+def test_live_mumu_registers_only_pending_originals_and_the_c8_commit():
     js = assemble_probe_source('mumu').source
+    assert js == assemble_probe_source('native_pc').source
+    assert "record(this.source,'hp_damage'" not in js
+    assert "record(frame.source,'damage_settlement',0,when,proof,evidence,frame.sourceCharacterUid)" in js
+    assert "record(null,'atomic_hp_commit',0,end" in js
+    assert 'atomic_hp_pending:{version:1' in js and 'atomic_hp_settlement_version:8' in js
+    start = js.index('for(const m of cfg.methods.filter(shouldObserveCallback))')
+    production = js[start:js.index('\ninstallEnemyEntryHooks();', start)]
+    enter, leave = re.split(r'\bonLeave\([^)]*\)\{', production, maxsplit=1)
+    assert 'recordHpContext(' not in enter and 'finalizeModifierSettlement(' not in enter
+    guard = leave.index('if(!sameMitigationTime(end,this.when))')
+    assert guard < leave.index('recordHpContext(')
+    assert guard < leave.index('if(this.tracksModifier)finalizeModifierSettlement(this,end)')
+
+
+def test_archived_probe_records_hp_evidence_only_after_onleave():
+    js = assemble_probe_source('mumu_v7_archive').source
     start = js.index('for(const m of cfg.methods.filter(shouldObserveCallback))')
     production = js[start:js.index('\ninstallEnemyEntryHooks();', start)]
     # Return-value consumers may name the callback argument; the boundary
@@ -537,8 +553,8 @@ def test_probe_records_hp_evidence_only_after_onleave():
     assert 'if(traceHpContext){\n      const hpAfter=' in leave
 
 
-def test_probe_recovers_targetless_damage_from_the_same_modifier_invocation():
-    js = assemble_probe_source('mumu').source
+def test_archived_probe_recovers_targetless_damage_from_the_same_modifier_invocation():
+    js = assemble_probe_source('mumu_v7_archive').source
     assert 'scopes[index].mod.equals(modifier)' in js
     assert 'scope.source===this.source&&sameMitigationTime(scope.when,this.when)' in js
     assert 'if(scope.targetHit||scope.targetCallbackMismatch){\n        scope.targetHitAmbiguous=true' in js

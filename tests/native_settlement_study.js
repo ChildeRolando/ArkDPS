@@ -31,7 +31,7 @@ A.link(0x538,make().link(80,key));logger.link(48,stats);
 rows.link(16,array).put(24,1);array.link(32,key).link(40,entry);
 entry.link(48,slotList);slotList.link(16,slots).put(24,2);
 const meta={character_data_offset:0x538,string_class:'0x100',terminal_counter_types:{logger:'0x101',stats:'0x102',rows:'0x103',summary:'0x104'}};
-const context=vm.createContext({ptr,str:p=>texts.get(p.n),nativeCaptureMetadata:meta,recordHpContext:n=>notes.push(n),
+const context=vm.createContext({captureAbi:'win64-gp',ptr,str:p=>texts.get(p.n),nativeCaptureMetadata:meta,recordHpContext:n=>notes.push(n),
  hpContextDropped:0,hooks,registerProbeHook:(address,config)=>callbacks.set(config.arkdpsName,config),
  __arkdpsReplayOptional(role,read){
    assert(available.has(role),'attempted undeclared '+role);
