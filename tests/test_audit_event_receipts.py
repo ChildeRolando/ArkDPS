@@ -176,3 +176,45 @@ def test_ambiguous_stream_is_incomplete(fault):
     if fault == 'late':
         rows[1:3] = rows[1:3][::-1]
     assert check(*rows)['status'] == 'incomplete'
+
+
+def frida(end, **changes):
+    return ('native_pc_request_timing', {**dict(op='ack', outcome='success', error_type=None,
+        acknowledgement='confirmed', ack_sequence=end), **changes})
+
+
+def test_frida_order_matches_without_inventing_cursor_or_terminal_receipt():
+    batch_rows = [observe(1, 0, 1), frida(1), observe(2, 1, 3, read_after=1,
+        terminal_tail_version=1, after={'sequence': 3}), frida(3)]
+    result = check(*batch_rows)
+    assert result['frida_ordered']['terminal_review'] == [1]
+    result = check(*batch_rows, decision())
+    assert result['frida_ordered'] == dict(status='matched', rows=2, replies=2,
+        matched_through=3, cursor_verified=False, terminal_review=[])
+    assert result['status'] == 'incomplete' and result['terminal_review'] == [1]
+    assert result['replies'] == result['confirmed_through'] == 0
+    assert result['issues']['frida_ack_cursor_not_recorded'] == 2
+
+
+@pytest.mark.parametrize('change', [
+    dict(acknowledgement='unknown'), dict(acknowledgement='rejected'), dict(acknowledgement=None),
+    dict(ack_sequence=True), dict(ack_sequence=2), dict(ack_sequence=None), dict(ack_returned=1),
+    dict(error_type='RuntimeError'), dict(outcome='error')])
+def test_frida_requires_unambiguous_success_matching_observed_sequence(change):
+    result = check(observe(1, 0, 1), frida(1, **change))
+    assert result['frida_ordered']['status'] == 'incomplete'
+    assert result['frida_ordered']['replies'] == 0
+
+
+def test_frida_sequence_rejects_ambiguous_owner_and_late_missing_or_duplicate_replies():
+    first = observe(1, 0, 1)
+    last = observe(2, 1, 3, read_after=1, terminal_tail_version=1, after={'sequence': 3})
+    owner = dict(pid=7, process_created_filetime=1000, queue_epoch=1)
+    for rows in ([first, frida(1), last], [first, last, frida(3)], [first, frida(1), frida(1)],
+                 [first, frida(1), last, decision(), frida(3)], [first, frida(1), last, reply(1, 3)],
+                 [first, reply(0, 1), last, frida(3)], [first, frida(1), ('observer_ready', {}), last, frida(3)],
+                 [first, frida(1), ('event_capture_segment', {}), last, frida(3)],
+                 [('native_source_diagnostics', owner), first, frida(1),
+                  ('native_source_diagnostics', dict(owner, queue_epoch=2)), last, frida(3)]):
+        result = check(*rows)
+        assert result['frida_ordered']['status'] == result['status'] == 'incomplete'

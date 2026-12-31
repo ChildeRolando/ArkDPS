@@ -38,6 +38,8 @@ class EventReceipts:
         self.examples = []
         self.via = Counter()
         self.legacy = self.retries = self.replies = 0
+        self.frida_rows = self.frida_replies = self.frida_through = 0
+        self.last_advance = self.frida_source_change = self.frida_owner = None
 
     def _issue(self, reason, where):
         self.issues[reason] += 1
@@ -61,6 +63,15 @@ class EventReceipts:
                 self._observe(data, where)
             elif kind == 'native_hook_request_timing' and data.get('op') == 'ack':
                 self._ack(data, where)
+            elif kind == 'native_pc_request_timing' and data.get('op') == 'ack':
+                self._frida_ack(data)
+            elif kind in ('connected', 'observer_ready', 'lifecycle_header') and self.seen:
+                self.frida_source_change = where
+            elif kind == 'native_source_diagnostics':
+                owner = tuple(data.get(k) for k in ('pid', 'process_created_filetime', 'queue_epoch'))
+                if self.seen and self.frida_owner not in (None, owner):
+                    self.frida_source_change = where
+                self.frida_owner = owner
             elif kind == 'terminal_ack_decision':
                 self._terminal_decision(data, where)
             elif kind == 'event_capture_segment':
@@ -152,6 +163,7 @@ class EventReceipts:
         self.via[source] += end - self.seen
         self.seen = end
         self.pending.append((g, end))
+        self.last_advance = number
 
     def _terminal_decision(self, row, where):
         group = self.generations.get(self.generation)
@@ -169,7 +181,25 @@ class EventReceipts:
             _check(self.confirmed == through and not self.pending, 'missing_terminal_reply')
             group['terminal_confirmed'] = True
 
+    def _frida_ack(self, row):
+        # The desktop Frida wrapper checks the server's returned sequence.
+        # It does not log cursor identity or previous ACK. Match one explicit
+        # reply per advancing observation, leaving strict pending intact.
+        self.frida_rows += 1
+        _check(not self.cursor and not self.legacy, 'mixed_ack_formats')
+        _check(self.observation == self.last_advance and self.frida_replies + 1 == len(self.pending)
+               and not self.generations[self.generation].get('terminal_owner_confirmed')
+               and self.frida_through < self.seen == _index(row.get('ack_sequence'), 1),
+               'unexpected_frida_ack_range')
+        _check(row.get('outcome') == 'success' and row.get('acknowledgement') == 'confirmed'
+               and 'error_type' in row and row['error_type'] is None
+               and not any(key.startswith('ack_') and key != 'ack_sequence' for key in row),
+               'unconfirmed_frida_ack')
+        self.frida_through = self.seen
+        self.frida_replies += 1
+
     def _ack(self, row, where):
+        _check(not self.frida_rows, 'mixed_ack_formats')
         if 'ack_version' not in row:
             self.legacy += 1
             return
@@ -202,12 +232,26 @@ class EventReceipts:
             issues['missing_successor_head'] += 1
         if self.legacy:
             issues['unsequenced_ack'] += self.legacy
+        extra = {}
+        if self.frida_rows:
+            if self.frida_source_change:
+                issues['frida_source_changed'] += 1
+            # A bound local terminal decision is still insufficient for the
+            # strict audit. Distinguish this from a missing sequential reply.
+            matched = (not set(issues).difference({'missing_terminal_reply'})
+                       and self.frida_rows == self.frida_replies == len(self.pending)
+                       and self.frida_through == self.seen > 0)
+            extra['frida_ordered'] = dict(status='matched' if matched else 'incomplete',
+                rows=self.frida_rows, replies=self.frida_replies, matched_through=self.frida_through,
+                cursor_verified=False, terminal_review=[g['generation'] for g in self.generations.values()
+                    if g['terminal_tail'] and not (matched and g.get('terminal_owner_confirmed'))])
+            issues['frida_ack_cursor_not_recorded'] += self.frida_rows
         if self.pending:
             issues['unconfirmed_batches'] += len(self.pending)
         if not self.seen:
             issues['no_observed_events'] += 1
         return dict(status='incomplete' if issues else 'observed_prefix_confirmed',
-                    through=self.seen, confirmed_through=self.confirmed, by_source=self.via,
+                    through=self.seen, confirmed_through=self.confirmed, by_source=self.via, **extra,
                     batches=sum(g['batches'] for g in self.generations.values()),
                     replies=self.replies, retries=self.retries, unsequenced=self.legacy,
                     terminal_review=[g['generation'] for g in self.generations.values()
