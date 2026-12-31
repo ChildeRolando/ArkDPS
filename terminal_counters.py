@@ -53,9 +53,18 @@ def _same(left, right):
 
 def terminal_counter_resolution(sample, fence, raw, drained):
     """Read only the certificate bound by the validated terminal envelope."""
-    packet = fence.get('terminal_counter_snapshot')
-    if packet is None:
+    if fence.get('terminal_counter_snapshot') is None:
         return None
+    _require_counter_scope(sample, fence)
+    if sample['battle_metadata']['platform'] == 'android':
+        _require(raw.get('atomic_hp_settlement_version') == drained.get('atomic_hp_settlement_version') == 8,
+                 'Android Destroy counters require the C8 journal')
+    return closed_counter_packet(fence, raw, drained)
+
+
+def closed_counter_packet(fence, raw, drained):
+    """Validate a sealed pair of mirrors. Only a bound sample can accept the result."""
+    packet = fence.get('terminal_counter_snapshot')
     _require(all(type(envelope.get('partial_damage_version')) is int
                  and envelope['partial_damage_version'] == 8
                  and type(envelope.get('atomic_hp_settlement_version')) is int
@@ -65,7 +74,7 @@ def terminal_counter_resolution(sample, fence, raw, drained):
              'undeclared controlled counter capability')
     _require(raw['atomic_hp_settlement_version'] == drained['atomic_hp_settlement_version'],
              'controlled counter capability changed')
-    result = _read_counter_packet(sample, fence, packet)
+    result = _read_counter_packet(fence, packet)
     # Bound and validate the authoritative packet before comparing mirrors.
     # A malformed large list/string must not drive unbounded recursive work.
     for envelope in (raw, drained):
@@ -97,7 +106,8 @@ def archived_terminal_counters(sample, metadata, *, publication=None):
              and not metadata.get('terminal_counter_error'), 'unconfirmed archive counter source')
     _require(type(sample) is dict and type(sample.get('battle_metadata')) is dict, 'missing source stage')
     if publication is None:
-        result = _read_counter_packet(sample, fence, packet)
+        _require_counter_scope(sample, fence)
+        result = _read_counter_packet(fence, packet)
     else:
         # A full capture also has the original mark and the delivered tail.
         # Never construct either view from the saved battle record.
@@ -116,13 +126,21 @@ def archived_terminal_counters(sample, metadata, *, publication=None):
     return result
 
 
-def _read_counter_packet(sample, fence, packet):
+def _require_counter_scope(sample, fence):
     _require(not sample.get('autochess_context') and sample.get('native_counter_scope') != 'events_only',
              'CID counters cannot certify player totals')
     metadata = sample.get('battle_metadata') or {}
-    _require(metadata.get('platform') == 'native_pc' and metadata.get('stage_id') == fence.get('native_stage_id')
-             and type(fence.get('native_stage_id')) is str and 'AUTOCHESS' not in fence['native_stage_id'].upper(),
-             'counter snapshot is not an independently bound ordinary PC stage')
+    if metadata.get('platform') == 'android':
+        from event_probe import android_journal_identity
+        _require(android_journal_identity(sample, fence), 'unbound Android counter source')
+    else:
+        _require(metadata.get('platform') == 'native_pc' and metadata.get('stage_id') == fence.get('native_stage_id'),
+                 'counter snapshot is not an independently bound ordinary PC stage')
+
+
+def _read_counter_packet(fence, packet):
+    _require(type(fence.get('native_stage_id')) is str and bool(fence['native_stage_id'])
+             and 'AUTOCHESS' not in fence['native_stage_id'].upper(), 'expected ordinary battle counters')
     _require(type(packet) is dict and packet.keys() == {
         'version', 'method', *SCOPE_FIELDS, 'rows', 'global_total', 'global_heal'}, 'invalid certificate shape')
     _require(type(packet['version']) is int and packet['version'] == 1

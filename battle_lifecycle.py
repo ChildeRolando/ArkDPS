@@ -2558,8 +2558,10 @@ class BattleSessions:
         self.capture.adapter = final_adapter
         final_events = False
         pending = getattr(self.capture, 'terminal_pending', False)
-        capable = (isinstance(self.capture.contract, NativePcProbeContract)
-                   and (observation.sample.get('battle_metadata') or {}).get('platform') == 'native_pc'
+        platform = (observation.sample.get('battle_metadata') or {}).get('platform')
+        journal = ((isinstance(self.capture.contract, NativePcProbeContract) and platform == 'native_pc')
+                   or (self.capture.contract is MUMU_C8_CONTRACT and platform == 'android'))
+        capable = (journal
                    and type(((observation.events or {}).get('after') or {}).get('terminal_read_version')) is int
                    and observation.events['after']['terminal_read_version'] == 1)
         try:
@@ -2631,6 +2633,10 @@ class BattleSessions:
                 battle_metadata=deepcopy(sample.get('battle_metadata')),
                 frame=mark['frame'],game_time=mark['game_time'])
                 if fresh_counters is not None else sample)
+            if fresh_counters is not None and self.capture.contract is MUMU_C8_CONTRACT:
+                # Keep the actual guarded Android roots. Never reconstruct them
+                # from the later counter packet being checked.
+                endpoint.update(battle_identity=sample['battle_identity'], observer_logger=sample['observer_logger'])
             sequence = evidence['sequence']
             if (type(sequence) is not int or sequence < stream.sequence
                     or baseline_barrier(evidence['before'], endpoint, mark,

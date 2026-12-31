@@ -770,13 +770,17 @@ class BattleStatisticsAdapter:
             metadata = sample.get('battle_metadata') or {}
             if (type(fresh_counters) is not TerminalCounterResolution or self.statistics is None
                     or self.statistics.end_time is not None or self._events_only or self._character_counters
-                    or sample.get('autochess_context') or metadata.get('platform') != 'native_pc'
+                    or sample.get('autochess_context')
+                    or not (metadata.get('platform') == 'native_pc'
+                            or metadata.get('platform') == 'android'
+                            and self.statistics.damage_settlement_version == 8
+                            and self.statistics.atomic_hp_settlement_version == 8)
                     or 'AUTOCHESS' in str(metadata.get('stage_id','')).upper()
                     or sample.get('session') != self.session or roster is not self.last_roster
                     or roster.frame != sample.get('frame')
                     or (self.last_frame,self.last_game_time) != (sample.get('frame'),sample.get('game_time'))
                     or fresh_counters.frame < self.last_frame or fresh_counters.game_time < self.last_game_time):
-                raise FrameMismatch('fresh terminal counter does not continue this open ordinary-PC adapter')
+                raise FrameMismatch('fresh terminal counter does not continue this open ordinary battle adapter')
             # The old physical sample and roster keep their original clocks.
             # Only the independent certificate stages the existing final point.
             self.last_frame, self.last_game_time = fresh_counters.frame, fresh_counters.game_time

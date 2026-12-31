@@ -2924,6 +2924,10 @@ def android_journal_identity(sample, payload):
 
 @dataclass(frozen=True)
 class MuMuC8ProbeContract(MuMuAutoChessProbeContract):
+    def __deepcopy__(self, memo):
+        # Detached capture snapshots must keep the registered immutable profile.
+        return self
+
     def validate_binding(self, sample, *payloads):
         if (any(not android_journal_identity(sample, payload) for payload in payloads)
                 or len({payload['native_generation'] for payload in payloads}) > 1):
@@ -3135,14 +3139,14 @@ def _fresh_terminal_counter_final(anchor, source):
     own clock and totals, never an inferred extension of the cached snapshot.
     This is read admission; the full final batch must still pass preflight.
     """
-    from terminal_counters import terminal_counter_resolution
+    from terminal_counters import closed_counter_packet
     candidate = source.get('terminal_boundary')
     declaration = _terminal_atomic_hp_declaration(anchor, source)
     if (not declaration or declaration['atomic_hp_settlement_version'] not in (4, 5, 6, 7, 8)
             or not isinstance(candidate, dict) or not isinstance(candidate.get('terminal_counter_snapshot'), dict)
             or anchor.get('native_autochess_context') is not None
             or 'AUTOCHESS' in str(anchor.get('native_stage_id', '')).upper()):
-        raise RuntimeError('later terminal clock requires an independent ordinary-PC counter certificate')
+        raise RuntimeError('later terminal clock requires an independent ordinary battle counter certificate')
     clock = ('frame', 'game_time', 'native_frame', 'native_fixed_time')
     if (any(key not in candidate or key not in source
             or not NativePcBinding._same(candidate[key], source[key]) for key in clock)
@@ -3155,8 +3159,9 @@ def _fresh_terminal_counter_final(anchor, source):
     # Keep the existing strict parser, including five roots and exact FP clock.
     NativePcBinding._terminal_mark_valid(dict(final, active_hooks=[]))
     boundary = NativePcBinding._bound_terminal(candidate, final)
-    ordinary = {'battle_metadata': {'platform': 'native_pc', 'stage_id': anchor['native_stage_id']}}
-    terminal_counter_resolution(ordinary, boundary, source, source)
+    # Validate the sealed packet before accepting a later clock. The caller
+    # still has to present the real platform sample and the second mirror.
+    closed_counter_packet(boundary, source, source)
     return final
 
 
