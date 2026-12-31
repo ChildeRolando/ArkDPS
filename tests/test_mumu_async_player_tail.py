@@ -17,7 +17,7 @@ from test_mumu_async_worker_recorded import recorded
 from test_multiplayer_native_context import PLAYERS
 
 
-def replay(name, trial, *, terminal, valid_players=True, change_endpoint=False):
+def replay(name, trial, *, terminal, valid_players=True, change_endpoint=False, phase=4):
     run = recorded(name)
     row = run['trials'][trial]
     wire = [msg['result'] for msg in row['wire'] if not msg['result'].get('retry')]
@@ -90,6 +90,14 @@ def replay(name, trial, *, terminal, valid_players=True, change_endpoint=False):
         assert sessions.event_status == 'recording', sessions.event_error
         assert sessions.adapter.event_stream.baseline_sequence == 3
     if terminal:
+        if phase != 4:
+            # The last physical sample has moved to settlement. The original
+            # queued hits, including those in Destroy, keep their combat scopes.
+            for msg in wire[8:]:
+                for envelope in (msg, msg.get('terminal_boundary') or {}):
+                    context = envelope.get('native_autochess_context')
+                    if context:
+                        context.update(phase=phase, scope_key=context['scope_key'].rsplit(':', 1)[0] + ':1')
         battle.state = 3
         assert battle.poll().kind == 'terminal'
         assert sessions.capture.terminal_pending and battle.commits == [3, 5, 7]
@@ -135,3 +143,9 @@ def test_unbound_fixture_accounts_cannot_create_a_player_ledger():
 
 def test_changed_terminal_player_identity_cannot_advance_the_prefix():
     replay('12', 0, terminal=True, change_endpoint=True)
+
+
+@pytest.mark.parametrize('name,trial', [('12', 0), ('12', 3), ('15', 0), ('15', 3)])
+@pytest.mark.parametrize('phase', [7, 8])
+def test_completion_phase_cannot_replace_combat_during_deferred_close(name, trial, phase):
+    assert replay(name, trial, terminal=True, phase=phase) == replay(name, trial, terminal=False)

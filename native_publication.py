@@ -8,7 +8,8 @@ from metrics import diagnostic_enabled, timed
 from event_probe import (
     CallbackBusyMark, NativePcBinding, ObserverReadRetry, PublicationPending, StreamGap,
     acknowledgement_matches, acquire_native_terminal_tail, atomic_publication_supports_pages,
-    check_cursor_lifetime, check_round_start_range, commit_probe_prefix, native_queue_reset_receipt,
+    check_cursor_lifetime, check_round_start_range, commit_probe_prefix, cursor_reply_succeeded,
+    native_queue_reset_receipt,
     read_atomic_publication_pages, read_probe_range, request_capture_pause, reset_probe_cursor,
 )
 
@@ -84,7 +85,8 @@ class NativePublication:
         if result.get('retry') is True:
             raise ObserverReadRetry('正在等待原生队列排空')
         reset = result.get('native_queue_reset')
-        if (not native_queue_reset_receipt(reset) or reset['generation'] != generation + 1
+        if (not cursor_reply_succeeded(result) or not native_queue_reset_receipt(reset)
+                or reset['generation'] != generation + 1
                 or reset['sequence'] < max(self._committed_sequence, self._native_queue_floor)
                 or (self._queue_reset_resume_floor is not None
                     and reset['sequence'] != self._queue_reset_resume_floor)):

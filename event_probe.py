@@ -162,9 +162,16 @@ def check_cursor_lifetime(probe, lifetime, *, phase='acquisition'):
         raise error
 
 
+def cursor_reply_succeeded(reply):
+    """Failure flags take precedence over echoed sequence or reset fields."""
+    return (isinstance(reply, dict) and not reply.get('error') and not reply.get('retry')
+            and not reply.get('stopped') and not reply.get('fatal')
+            and 'native_request_error' not in reply)
+
+
 def acknowledgement_matches(reply, sequence, *, exact_fields=False):
     """Interpret the common ACK value without weakening a transport envelope."""
-    return (isinstance(reply, dict) and not reply.get('error')
+    return (cursor_reply_succeeded(reply)
             and type(reply.get('acknowledged')) is int
             and reply['acknowledged'] == sequence
             and (not exact_fields or set(reply) == {'acknowledged'}))

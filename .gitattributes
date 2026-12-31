@@ -1,3 +1,9 @@
+# Binary manifests bind the exact Windows writer bytes.
+/event_probe_native_pc.js text eol=crlf
+/event_probe_store.js text eol=crlf
+/event_probe_autochess.js text eol=crlf
+/event_probe_runtime.js text eol=crlf
+
 # Preserve captured evidence bytes: manifest hashes must survive checkout.
 acceptance/capabilities/*.json -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 acceptance/capabilities/*.jsonl -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol

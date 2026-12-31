@@ -79,7 +79,7 @@ def test_queue_reset_lost_reply_never_bridges_ack_or_publication_lifetimes(monke
     observer.stop()
 
 
-@pytest.mark.parametrize('corrupt', ['epoch', 'floor', 'generation', 'boolean'])
+@pytest.mark.parametrize('corrupt', ['epoch', 'floor', 'generation', 'boolean', 'stopped', 'error', 'fatal'])
 def test_bad_reset_cannot_adopt_a_new_queue(monkeypatch, corrupt):
     observer = android_transport(monkeypatch)
     observer.start()
@@ -93,8 +93,9 @@ def test_bad_reset_cannot_adopt_a_new_queue(monkeypatch, corrupt):
         reset['generation'] = 3
     if corrupt == 'boolean':
         reset['version'] = True
+    failure = {corrupt: 'failed' if corrupt == 'error' else True} if corrupt in ('error', 'stopped', 'fatal') else {}
     observer._post_request = lambda *a, **kw: dict(queue_epoch=1 if corrupt == 'epoch' else 2,
-                                                 native_queue_reset=reset)
+                                                 native_queue_reset=reset, **failure)
     with pytest.raises(StreamGap):
         observer.recover_event_queue()
     assert observer._cursor_lifetime is old and observer._native_queue_generation == 1

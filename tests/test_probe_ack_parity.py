@@ -44,6 +44,8 @@ def test_lost_ack_keeps_consumed_prefix_and_retries_without_rereading(probe):
 @pytest.mark.parametrize('reply', [
     {'acknowledged': 4}, {'acknowledged': True}, {'acknowledged': 5.0},
     {'acknowledged': 5, 'error': 'wrong source'}, {}, None,
+    {'acknowledged': 5, 'retry': True}, {'acknowledged': 5, 'stopped': True},
+    {'acknowledged': 5, 'fatal': True},
 ])
 def test_invalid_ack_prevents_further_reads_instead_of_releasing_unconfirmed_data(probe, reply):
     requests = []
