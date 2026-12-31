@@ -50,13 +50,15 @@ void outgoing(GumInvocationContext *ic) {
 }
 `, { capture_enter: symbol('FridaEnter'), capture_leave: symbol('FridaLeave') });
 
-const listeners = [];
+// Gum keeps the callback addresses, not the JavaScript CModule owner.
+// Keep both reachable through the stop/dispose closures even after poll ends.
+const owner = { callbacks, listeners: [] };
 let closed = false, attached = false, receipt = null;
 function dispose() {
     if (closed) return;
     closed = true;
     closeWorker();
-    for (const handle of listeners.splice(0)) handle.detach();
+    for (const handle of owner.listeners.splice(0)) handle.detach();
     Interceptor.flush();
 }
 
@@ -108,7 +110,9 @@ function poll() {
                 for (let i=0; i<count; ++i) {
                     const p = target(i);
                     if (p.isNull()) throw Error('missing Android capture target');
-                    listeners.push(Interceptor.attach(p,{onEnter:callbacks.incoming,onLeave:callbacks.outgoing},ptr(i)));
+                    owner.listeners.push(Interceptor.attach(p, {
+                        onEnter:owner.callbacks.incoming, onLeave:owner.callbacks.outgoing
+                    }, ptr(i)));
                 }
                 Interceptor.flush();
                 if (installed(count) !== 1) throw Error('Android capture plan expired');
@@ -134,5 +138,5 @@ if (startWorker(Memory.allocUtf8String(JSON.stringify(captureConfig))) !== 1)
     throw Error('Android capture owner unavailable');
 // Script loss invalidates any outstanding read. Explicit stop retains the
 // quiet receipt only in its owning session until the script is unloaded.
-Script.bindWeak(listeners,() => closeWorker());
+Script.bindWeak(owner,() => closeWorker());
 setImmediate(poll);

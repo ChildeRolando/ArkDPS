@@ -2,6 +2,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
+import mumu_arm64_fakes as arm
 
 from connection import VersionStatus
 from event_observer import FridaEventObserver, ObserverStatus
@@ -148,63 +149,32 @@ def test_thread_name_guard_detaches_when_script_load_fails():
     assert guard.session is None
 
 
-def test_android_15_observer_starts_guard_before_emulated_session_and_releases_it(monkeypatch):
-    class InvalidOperationError(Exception):
-        pass
-
-    class NotSupportedError(Exception):
-        pass
-
+def test_android_15_observer_owns_only_the_emulated_session_and_releases_it(monkeypatch):
     events = []
-    realms = []
-
-    class GuardScript:
-        is_destroyed = False
-
-        def on(self, event, callback):
-            pass
-
-        def load(self):
-            events.append('guard_loaded')
-
-        def post(self, request):
-            events.append('guard_scan')
-
-        def unload(self):
-            self.is_destroyed = True
-            events.append('guard_unloaded')
-
-    class GuardSession:
-        is_detached = False
-
-        def create_script(self, source):
-            assert 'arkdps-thread-guard' in source
-            return GuardScript()
-
-        def detach(self):
-            self.is_detached = True
-            events.append('guard_detached')
+    active = arm.install(monkeypatch, pid=193)
 
     class ProbeScript:
         is_destroyed = False
 
-        def __init__(self, session):
-            self.session = session
-            self.exports_sync = self
-
-        def stop(self):
-            events.append('probe_stop')
-
         def on(self, event, callback):
-            self.notify = callback
+            assert event == 'message'
+            self.callback = callback
 
         def load(self):
-            events.append('probe_loaded')
-            self.notify({'type': 'send', 'payload': {'ready': True, 'arch': 'arm64'}}, None)
+            events.append('load')
+            self.callback({'type': 'send', 'payload': arm.ready(193)}, None)
+
+        @property
+        def exports_sync(self):
+            return self
+
+        def stop(self):
+            events.append('stop')
+            return arm.stopped()
 
         def unload(self):
             self.is_destroyed = True
-            events.append('probe_unloaded')
+            events.append('unload')
 
     class ProbeSession:
         is_detached = False
@@ -213,69 +183,52 @@ def test_android_15_observer_starts_guard_before_emulated_session_and_releases_i
             assert event == 'detached'
 
         def create_script(self, source):
-            return ProbeScript(self)
+            assert 'arkdps-thread-guard' not in source
+            assert 'new CModule(' in source and 'AndroidStart' in source
+            assert len(active.core.mc.staged) == 1
+            return ProbeScript()
 
-        def detach(self, reason='application-requested', crash=None):
+        def detach(self):
             self.is_detached = True
-            events.append('probe_detached')
+            events.append('detach')
 
-    guard_session = GuardSession()
-    probe_session = ProbeSession()
+    session = ProbeSession()
 
     def attach(pid, *, realm):
-        realms.append((pid, realm))
-        events.append(('attach', realm))
-        return guard_session if realm == 'native' else probe_session
+        events.append(('attach', pid, realm))
+        assert realm == 'emulated'
+        return session
 
-    device = SimpleNamespace(attach=attach)
-    manager = SimpleNamespace(add_remote_device=lambda remote: device)
+    manager = SimpleNamespace(add_remote_device=lambda remote: SimpleNamespace(attach=attach))
     monkeypatch.setitem(sys.modules, 'frida', SimpleNamespace(
-        __version__='17.26.1', get_device_manager=lambda: manager,
-        InvalidOperationError=InvalidOperationError, NotSupportedError=NotSupportedError,
-    ))
-    shell = FakeShell([
-        ('ro.build.version.release', '15\n'),
-        ('for t in /proc/193/task/*', '54159|35|0x1000|0x3000|pool-3-thread-1\n'),
-        ('/schedstat 2>/dev/null | cut -d" " -f1); i=0;', 'ARKDPS_SCAN_PASS\n'),
-        ('skip=512 ', '4 0\n'),
-    ])
-    active = SimpleNamespace(
-        diagnostics=SimpleNamespace(connection_ok=True, version_status=VersionStatus.COMPATIBLE),
-        core=SimpleNamespace(mc=SimpleNamespace(pid=193, shell=shell.shell)),
-    )
+        __version__='17.26.1', get_device_manager=lambda: manager))
     observer = FridaEventObserver(active, '127.0.0.1:27043')
-    monkeypatch.setattr(observer, '_probe_source', lambda: 'fixture')
     observer.start()
     assert observer.status == ObserverStatus.READY
-    assert realms == [(193, 'native'), (193, 'emulated')]
-    assert events.index(('attach', 'native')) < events.index(('attach', 'emulated'))
-    assert events.count('guard_scan') >= 2
+    assert not active.core.mc.staged
+    assert events == [('attach', 193, 'emulated'), 'load']
     observer.stop()
-    assert guard_session.is_detached is True
-    assert probe_session.is_detached is True
-    assert events.index('probe_unloaded') < events.index('guard_unloaded')
-    assert events.index('probe_detached') < events.index('guard_detached')
+    observer.stop()
+    assert session.is_detached
+    assert not hasattr(observer, '_thread_guard')
+    assert events == [('attach', 193, 'emulated'), 'load', 'stop', 'unload', 'detach']
 
 
 def test_android_12_observer_attaches_without_thread_guard(monkeypatch):
-    class NotSupportedError(Exception):
-        pass
-
     realms = []
-    device = SimpleNamespace(attach=lambda pid, *, realm: (realms.append((pid, realm)),
-                                                          SimpleNamespace(is_detached=True))[1])
-    manager = SimpleNamespace(add_remote_device=lambda remote: device)
+    active = arm.install(monkeypatch, pid=193)
+
+    def attach(pid, *, realm):
+        realms.append((pid, realm))
+        raise OSError('owned session closed')
+
+    manager = SimpleNamespace(add_remote_device=lambda remote: SimpleNamespace(attach=attach))
     monkeypatch.setitem(sys.modules, 'frida', SimpleNamespace(
-        __version__='17.26.1', get_device_manager=lambda: manager,
-        NotSupportedError=NotSupportedError,
-    ))
-    shell = FakeShell([('ro.build.version.release', '12\n')])
-    active = SimpleNamespace(
-        diagnostics=SimpleNamespace(connection_ok=True, version_status=VersionStatus.COMPATIBLE),
-        core=SimpleNamespace(mc=SimpleNamespace(pid=193, shell=shell.shell)),
-    )
+        __version__='17.26.1', get_device_manager=lambda: manager, NotSupportedError=ValueError))
     observer = FridaEventObserver(active, '127.0.0.1:27043')
-    with pytest.raises(Exception):
+    with pytest.raises(OSError, match='owned session closed'):
         observer.start()
     assert realms == [(193, 'emulated')]
-    assert observer._thread_guard is None
+    assert observer.status == ObserverStatus.FAILED
+    assert observer.script is observer.session is observer._staged is None
+    assert not active.core.mc.staged and not hasattr(observer, '_thread_guard')

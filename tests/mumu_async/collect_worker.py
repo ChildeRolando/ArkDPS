@@ -23,7 +23,7 @@ SCENARIO = ROOT / 'runtime/m6/owned-worker'
 
 
 def progress(stage, **fields):
-    print(json.dumps(dict(stage=stage, **fields), separators=(',', ':')), file=sys.stderr, flush=True)
+    print(json.dumps(dict(stage=stage, **fields, tick=round(time.monotonic(), 3)), separators=(',', ':')), file=sys.stderr, flush=True)
 
 
 class Device:
@@ -109,6 +109,14 @@ class OwnedObserver(FridaEventObserver):
                 raise ValueError('startup trace does not match the bridge')
             source = source.replace(needle, "send({owned_stage:'" + stage + "'});\n" + needle)
         return "'use strict';\nsetImmediate(function ownedInit(){\n" + source + """
+// Exercise the control script's lifetime without depending on its top-level
+// lexical scope. Poll must not be the last owner of the native callbacks.
+let codeRetired = false;
+Script.bindWeak(callbacks, () => {codeRetired = true;});
+rpc.exports.collectGarbage = () => new Promise(resolve => {
+    gc();
+    setImmediate(() => resolve(codeRetired));
+});
 // Only the test image exports this fixed scenario. No arbitrary calls or writes.
 const runOwned = native('OwnedRun','int',['uint','pointer']);
 rpc.exports.exercise = function (index) {
@@ -135,6 +143,7 @@ rpc.exports.guard = function () {
 
     def _post_request(self, operation, *, timeout=None, **kw):
         reply = super()._post_request(operation, timeout=timeout, **kw)
+        progress('control', op=operation)
         self.raw['wire'].append(dict(op=operation, arguments=kw, result=deepcopy(reply)))
         return reply
 
@@ -180,6 +189,7 @@ def sample(mc, guard):
 
 def collect(observer, raw, scenario):
     observer.start()
+    progress('started')
     raw['ready'] = observer._hello
     api = observer.script.exports_sync
     if scenario == 'product':
@@ -204,6 +214,11 @@ def collect(observer, raw, scenario):
         observer.read_through(through)
         raw['prefixes'].append(dict(route=route, through=through, acknowledged=observer.commit_events(through)))
     raw['read_after'] = observer._committed_sequence
+    # The terminal anchor is the last independently ingested prefix. The
+    # later unacknowledged replay must not advance this anchor.
+    first_guard = raw['anchor_guard'] = api.guard()
+    anchor = sample(observer.collector.core.mc, first_guard)
+    raw['remembered'] = observer.remember_verified_mark(anchor, published)
     for route in (0, 1, 2, 3, 0):
         raw['calls'].append(api.exercise(route))
     opening = poll(observer.mark)
@@ -215,8 +230,12 @@ def collect(observer, raw, scenario):
     observer._post_request('ack', sequence=seq)
     observer.read_through(seq)
     observer.read_through(seq)
-    raw['remembered'] = observer.remember_verified_mark(bound, mark)
+    raw['callback_code_retired'] = [api.collect_garbage(), api.collect_garbage()]
+    if any(raw['callback_code_retired']):
+        raise RuntimeError('callback code retired prematurely')
+    progress('destroy')
     raw['calls'].append(api.exercise(4))
+    progress('destroyed')
     tail = poll(lambda: observer.read_terminal_tail(raw['read_after']))
     raw['terminal'] = tail['terminal_boundary']
     raw['acknowledged'] = observer.commit_events(tail['sequence'])
@@ -253,9 +272,10 @@ def run(cfg, result):
                 try:
                     row['app_alive'] = mc.shell('pidof ' + PACKAGE + ' || true') == str(mc.pid)
                     if not row['app_alive']:
-                        time.sleep(.35)
-                        crash = mc.shell(f'logcat -b crash --pid={mc.pid} -d -v brief', timeout=2)
-                        progress('own_crash', lines=crash[:2000])
+                        time.sleep(.4)
+                        row['exit_info'] = mc.shell('dumpsys activity exit-info ' + PACKAGE, timeout=2)[:1500]
+                        row['crash'] = mc.shell(f'logcat -b crash --pid={mc.pid} -d -v brief', timeout=2)[:2600]
+                        progress('own_exit', lines=row['exit_info'][:650])
                 except Exception:
                     progress('status_unavailable')
                 try:
