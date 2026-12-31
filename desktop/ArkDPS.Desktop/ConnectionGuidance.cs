@@ -191,6 +191,8 @@ internal readonly record struct ConnectionGuidance(string Title, string Action, 
 
     private static ConnectionGuidance EmulatorProblem(JsonElement diagnostic)
     {
+        if (diagnostic.Text("code") == "android_observer_startup_terminated")
+            return new("逐击启动时游戏已退出", "已停止自动重试。重启游戏后，可取消勾选「记录每次伤害和治疗」并应用设置，使用累计快照，或点「重新连接」手动重试。", Error);
         if (diagnostic.Text("code") == "android_loaded_build_mismatch")
             return new("游戏版本有变化", "请在 MuMu 中重启游戏，再点「重新连接」。", Error);
         if (diagnostic.Text("version_status") == "incompatible" || diagnostic.Text("code") == "android_build_unsupported")

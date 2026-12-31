@@ -41,6 +41,10 @@ internal static class ConnectionGuidanceTests
             Error, "连接工具", "明日方舟 PC 版");
         Check("multiple instances", Show("disconnected", diagnostic: new { status = "needs_selection" }),
             Waiting, "多个模拟器", "应用设置并重连");
+        var startupExit = Show("disconnected", diagnostic: new { code = "android_observer_startup_terminated" });
+        Check("only manual retry after startup exit", startupExit, Error, "游戏已退出", "停止自动重试");
+        Check("offer counters after startup exit", startupExit, Error, "逐击", "累计快照");
+        Check("manual reconnection remains available", startupExit, Error, "逐击", "重新连接");
         Check("unsupported build", Show("disconnected", diagnostic: new { code = "android_build_unsupported" }),
             Error, "暂不支持", "更新");
         Check("stale loaded game takes precedence over incompatibility", Show("disconnected",

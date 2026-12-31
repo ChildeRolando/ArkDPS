@@ -197,6 +197,77 @@ def test_android_attach_step_survives_teardown_without_changing_observer_result(
     assert observer.session is observer.script is None
 
 
+@pytest.mark.parametrize('when', ['before_hello', 'after_hello', 'identity'])
+def test_android_startup_death_survives_retirement_without_admitting_a_snapshot(monkeypatch, when):
+    from collection_session import AndroidObserverStartupTerminated
+    from connection import ConnectionUnavailable
+
+    observer = android_transport(monkeypatch)
+    transport = observer._attach_session(None)
+    script = transport.create_script('fixture')
+    monkeypatch.setattr(observer, '_attach_session', lambda _: transport)
+    monkeypatch.setattr(transport, 'create_script', lambda _: script)
+    send_hello = script.load
+
+    def terminate():
+        transport.detach('process-terminated')
+
+    def load():
+        if when == 'after_hello':
+            send_hello()  # notification precedes host validation and admission
+        terminate()
+
+    if when == 'identity':
+        monkeypatch.setattr(observer.collector, '_check_process_identity',
+                            lambda: terminate() if observer.ready.is_set() else None)
+    else:
+        monkeypatch.setattr(script, 'load', load)
+    audit = []
+    session = CollectionSession(None, None, collector=observer.collector,
+                                observer_factory=lambda *_: observer, audit=lambda *row: audit.append(row))
+    with pytest.raises(AndroidObserverStartupTerminated) as caught:
+        session._attach_observer()
+    assert caught.value.diagnostics.code == 'android_observer_startup_terminated'
+    assert not caught.value.diagnostics.connection_ok and observer.collector.diagnostics.connection_ok
+    assert observer.startup_process_terminated and not observer.should_reconnect_android()
+    assert session.observer is observer.session is observer.script is None
+    assert session.event_status == 'failed' and not session.android_recovering
+    assert [row[0] for row in audit] == ['observer_starting', 'observer_error']
+    assert audit[-1][1]['mumu_attach_step'] == 'wait_ready'
+    for action in (session.read, session.connect, session.locate):
+        with pytest.raises(ConnectionUnavailable) as blocked:
+            action()
+        assert blocked.value.diagnostics == caught.value.diagnostics
+
+    # Reusing a released provider for a new owner starts a fresh lifetime.
+    monkeypatch.setattr(observer, '_attach_session', lambda _: type(transport)())
+    monkeypatch.setattr(observer.collector, '_check_process_identity',
+                        lambda: transport.notify('process-terminated'))
+    observer.start()
+    transport.notify('process-terminated')
+    assert not observer.startup_process_terminated and observer.status == ObserverStatus.READY
+    observer.stop()
+
+
+@pytest.mark.parametrize('reason', ['process-replaced', 'device-lost', 'connection-terminated', 'script'])
+def test_android_startup_requires_explicit_process_termination(monkeypatch, reason):
+    observer = android_transport(monkeypatch)
+    transport = observer._attach_session(None)
+    script = transport.create_script('fixture')
+    monkeypatch.setattr(observer, '_attach_session', lambda _: transport)
+    monkeypatch.setattr(transport, 'create_script', lambda _: script)
+
+    def fail():
+        if reason == 'script':
+            raise RuntimeError('observer detached: process-terminated')
+        transport.detach(reason)
+
+    monkeypatch.setattr(script, 'load', fail)
+    session = CollectionSession(None, None, collector=observer.collector, observer_factory=lambda *_: observer)
+    assert session._attach_observer() is False
+    assert not observer.startup_process_terminated and session.event_status == 'failed'
+
+
 @pytest.mark.parametrize('reason', ['connection-terminated', 'application-requested', 'device-lost'])
 def test_android_live_transport_loss_reconnects_but_cannot_ack_the_old_cursor(monkeypatch, reason):
     observer = android_transport(monkeypatch)
@@ -233,6 +304,7 @@ def test_unknown_or_terminated_target_is_not_a_reconnectable_transport(monkeypat
     observer = android_transport(monkeypatch)
     observer.start()
     observer.session.detach(reason, crash)
+    assert not observer.startup_process_terminated
     assert observer.status == ObserverStatus.FAILED and not observer.should_reconnect_android()
     observer.stop()
 

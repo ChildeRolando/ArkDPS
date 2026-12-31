@@ -15,7 +15,8 @@ from event_probe import ObserverPending, ObserverReadRetry, ObserverStatus
 from autochess_context import NATIVE_AUTOCHESS_CHARACTER_COUNTERS
 from event_probe import EventProbe, native_queue_reset_receipt, probe_cursor_lifetime
 from native_publication import NativePublication
-from connection import DEFAULT_EVENT_QUEUE_MEMORY_MIB, event_queue_memory_mib as validate_event_queue_memory_mib
+from connection import (ConnectionDiagnostics, ConnectionUnavailable, DetectionStatus,
+                        DEFAULT_EVENT_QUEUE_MEMORY_MIB, event_queue_memory_mib as validate_event_queue_memory_mib)
 from metrics import TimingWindow, timed, timing_batch
 from native_pc_collector import NativePcCollector
 
@@ -49,6 +50,20 @@ def _local_defense_enemy_damage(sample, scope):
                                                          and player.get('coverage_complete') is True))
 
 
+class AndroidObserverStartupTerminated(ProcessChanged):
+    """A confirmed process loss while admitting events also ends automatic startup."""
+    code = 'android_observer_startup_terminated'
+
+    def __init__(self, previous):
+        message = ('逐击统计启动期间游戏进程已退出，已停止自动重试。'
+                   '重启游戏后，可取消勾选「记录每次伤害和治疗」并应用设置，使用累计快照，'
+                   '或点「重新连接」手动重试。')
+        super().__init__(message)
+        base = previous if isinstance(previous, ConnectionDiagnostics) else ConnectionDiagnostics()
+        self.diagnostics = replace(base, status=DetectionStatus.ERROR, code=self.code,
+                                   connection_ok=False, message=message, error='')
+
+
 class CollectionSession:
     def __init__(self, adb, serial, *, frida_remote=DEFAULT_FRIDA_REMOTE, audit=None, log=print,
                  collector=None, observer_factory=None, prepare_observer=None,
@@ -74,6 +89,7 @@ class CollectionSession:
         self._performance_timings = TimingWindow(self.performance_diagnostics, self.audit, source='collector')
         self.event_status = 'unavailable'
         self._observer_lease = None
+        self._startup_failure = None
         self._android_recovery = None
         self._recovery_iteration = 0
         self._pause_revision = 0
@@ -146,7 +162,12 @@ class CollectionSession:
             return self.runtime is not None and self.frida_remote is None
         return bool(self.frida_remote)
 
+    def _require_live_target(self):
+        if self._startup_failure is not None:
+            raise ConnectionUnavailable(self._startup_failure.message, self._startup_failure)
+
     def connect(self):
+        self._require_live_target()
         # All capabilities, including snapshot-only collection, use the same
         # generation, terminal-evidence and archive owners.
         if self.runtime is None:
@@ -261,6 +282,7 @@ class CollectionSession:
 
     def wait_for_game_init(self, *, wait_seconds, cancelled=None):
         """Bound the CLI readiness wait, using the same probe as live collection."""
+        self._require_live_target()
         deadline = time.monotonic() + wait_seconds
         while self.event_status in _WAITING:
             if cancelled is not None and cancelled():
@@ -375,7 +397,19 @@ class CollectionSession:
                 raise RuntimeError('无法确认原 PC 进程及 Frida 采集入口')
             if android:
                 self._audit_diagnostic('observer_starting', {'agent': mode} if mode else {})
-            self.observer.start()
+            try:
+                self.observer.start()
+            except Exception as exc:
+                # A detached transport alone still permits a verified snapshot.
+                # A dead target cannot provide either source, even if a counter
+                # session was already opened while waiting for initialization.
+                if android and getattr(self.observer, 'startup_process_terminated', False) is True:
+                    failure = AndroidObserverStartupTerminated(self.collector.diagnostics)
+                    self._startup_failure = failure.diagnostics
+                    self._android_recovery = None
+                    self.event_status, self.event_error = 'failed', str(failure)
+                    raise failure from exc
+                raise
             if self._observer_lease:
                 self._observer_lease.confirm()
             self.event_status = 'ready'
@@ -645,6 +679,7 @@ class CollectionSession:
 
     @timing_batch
     def read(self):
+        self._require_live_target()
         try:
             self._recover_android_observer()
             if not self._finish_when_game_ready() and self.capture is None:

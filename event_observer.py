@@ -91,6 +91,8 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
 
     def _reset_native_session(self):
         self._session_lifetime = object()
+        self._startup_open = False
+        self.startup_process_terminated = False
         self._hello = None
         self._native_queue_generation = None
         self._native_queue_floor = 0
@@ -180,10 +182,17 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
                 self._hello = payload
                 self.ready.set()
 
-    def _detached(self, reason, crash=None, *_args):
+    def _detached(self, reason, crash=None, *_args, lifetime=None):
         with self._request_lock:
-            if self.status == ObserverStatus.STOPPED:
+            # A delayed notification must still own this attempt after taking
+            # the lock, not just when it entered the callback.
+            if (self.status == ObserverStatus.STOPPED
+                    or lifetime is not None and lifetime is not self._session_lifetime):
                 return
+            # ready is also a wakeup for errors. Only admission under this same
+            # lock ends startup. Remember an explicit death across handle release.
+            if self._startup_open and reason == 'process-terminated':
+                self.startup_process_terminated = True
             # An explicit session.detach() by another owner also reports
             # application-requested. Our own stop marks STOPPED before RPC.
             if (self.contract is MUMU_C8_CONTRACT and self.status == ObserverStatus.READY
@@ -226,12 +235,15 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
             self.status = ObserverStatus.INCOMPATIBLE
             raise RuntimeError('a build-checked collector connection is required')
         reset_probe_cursor(self)
-        self._reset_native_session()
-        self.status = ObserverStatus.ATTACHING
-        self._reconnect_session = None
-        self.target_detached = False
-        self.error = None
-        self.ready.clear()
+        with self._request_lock:
+            self._reset_native_session()
+            lifetime = self._session_lifetime
+            self.status = ObserverStatus.ATTACHING
+            self._startup_open = True
+            self._reconnect_session = None
+            self.target_detached = False
+            self.error = None
+            self.ready.clear()
         self.probe_modes = {}
         self.capture_paused = False
         self._capture_control_revision = self._capture_control_generation = 0
@@ -246,7 +258,8 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
             self.probe_modes['probe_source'] = dict(self._probe_source_manifest)
             self.mumu_attach_step = 'session'
             self.session = self._attach_session(frida)
-            self.session.on('detached', self._session_callback(self._detached))
+            self.session.on('detached', lambda reason, crash=None:
+                            self._detached(reason, crash, lifetime=lifetime))
             self.mumu_attach_step = 'create_script'
             self.script = self.session.create_script(source)
             self.script.on('message', self._session_callback(self._message))
@@ -263,9 +276,12 @@ class FridaEventObserver(NativePublication, ReceiptAckOwner):
             with self._request_lock:
                 if self.error or self.status != ObserverStatus.ATTACHING or _android_session_closed(self):
                     raise RuntimeError(self.error or 'observer did not become ready')
+                self._startup_open = False
                 self.status = ObserverStatus.READY
                 self.mumu_attach_step = 'ready'
         except Exception as exc:
+            with self._request_lock:
+                self._startup_open = False
             self.error = str(exc)
             try:
                 self._release()

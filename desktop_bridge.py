@@ -34,7 +34,7 @@ from battle_share import (AUTOCHESS_SNAPSHOT_NOTE, json_bytes, record_display, r
                          write_export)
 from collection_failures import can_contain_feature_failure
 from collection_session import (CollectionSession, DEFAULT_FRIDA_REMOTE, WAITING_GAME_INIT, WAITING_OBSERVER,
-                                HISTORY_NOTICE_FAILED)
+                                AndroidObserverStartupTerminated, HISTORY_NOTICE_FAILED)
 from collector import BattleChanged, NativeClockBusy, ProcessChanged, SampleUnavailable, SnapshotGap, ROOT
 from connection import (PC_EVENT_BACKENDS, ConnectionConfig, ConnectionConfigStore, ConnectionDiagnostics,
                         DetectionStatus, detect_instances, native_event_feed_path, resolve_configured,
@@ -77,7 +77,7 @@ NATIVE_BUSY_BUDGET = .04
 NATIVE_BUSY_REST = .005
 CONNECTION_ACTION_REQUIRED_CODES = frozenset((
     'native_permission_denied', 'native_root_required', 'native_unsupported_build',
-    'android_build_unsupported', 'android_loaded_build_mismatch',
+    'android_build_unsupported', 'android_loaded_build_mismatch', AndroidObserverStartupTerminated.code,
 ))
 BRIDGE_COMMANDS = frozenset((
     'hello', 'snapshot', 'save_status', 'quit', 'detect', 'rescan', 'panel_add', 'panel_duplicate',
@@ -3574,7 +3574,15 @@ class CollectionWorker:
                                     exited=isinstance(exc, ProcessChanged), publish_lifecycle=False)
                                 usable = False
                                 self.last_connect_attempt = time.monotonic()
-                                self._retry_connection(current_revision)
+                                # A deferred observer start can fail inside read().
+                                # Respect the same admission policy as connect().
+                                diag = getattr(exc, 'diagnostics', None)
+                                retry_allowed = getattr(diag, 'code', None) not in CONNECTION_ACTION_REQUIRED_CODES
+                                if retry_allowed:
+                                    self._retry_connection(current_revision)
+                                else:
+                                    self.events.put(('diagnostic', diag.as_dict()))
+                                    self.release()
                             except Exception as exc:
                                 capture_health.reset()
                                 if current_config.platform == 'mumu' and not _android_recovering(self.session):

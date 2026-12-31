@@ -1755,6 +1755,80 @@ def test_worker_waits_for_observer_without_rebinding_or_delaying_the_status(tmp_
     assert '自动重试' not in recovered[1]['event_text']
 
 
+@pytest.mark.parametrize('deferred', [False, True])
+@pytest.mark.parametrize('manual', [None, False, True])
+def test_mumu_startup_exit_requires_user_action_before_next_connection(tmp_path, monkeypatch, deferred, manual):
+    from types import SimpleNamespace
+    import desktop_bridge as bridge
+    import mumu_diagnostics
+    from collection_session import CollectionSession, AndroidObserverStartupTerminated
+    from connection import ConnectionDiagnostics, DetectionStatus, VersionStatus
+    from test_collection_session import Collector, LiveObserver
+
+    state = DesktopState(tmp_path / 'state')
+    worker = CollectionWorker(state)
+    config = worker.effective[0]
+    clock, attempts, calls, incidents, snapshots = [0.], [], [], [], []
+    diag = ConnectionDiagnostics(status=DetectionStatus.READY_UNIQUE, connection_ok=True,
+                                 version_status=VersionStatus.COMPATIBLE, selected_serial='test')
+    target = SimpleNamespace(adb_path='adb', serial='test', diagnostics=diag)
+
+    class Termination(LiveObserver):
+        def start(self):
+            self.target_detached = self.startup_process_terminated = True
+            self.mumu_attach_step = 'wait_ready'
+            raise RuntimeError('failed to initialize')
+
+    def session(adb, serial, **kwargs):
+        attempts.append((clock[0], bool(kwargs.get('frida_remote'))))
+        owner = Collector(calls)
+        owner.diagnostics = diag
+        if deferred:
+            def ready():
+                owner.observer_boot_ready = lambda: True
+                clock[0] += 2
+                return False
+            owner.observer_boot_ready = ready
+        return CollectionSession(adb, serial, collector=owner, observer_factory=Termination, **kwargs)
+
+    def wait(_delay):
+        while not worker.events.empty():
+            state.accept(*worker.events.get_nowait())
+        snapshots.append(state.snapshot())
+        clock[0] += 1
+        if manual is not None and len(snapshots) == 12:
+            worker.request(config, manual)
+        if len(snapshots) >= 24 or len(attempts) > 2:
+            worker.stop.set()
+
+    monkeypatch.setattr(bridge, 'ROOT', tmp_path)
+    monkeypatch.setattr(bridge.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(bridge, 'resolve_configured', lambda _: target)
+    monkeypatch.setattr(bridge, 'CollectionSession', session)
+    monkeypatch.setattr(bridge, 'ensure_frida_endpoint', lambda *a, **kw: calls.append('bind') or (True, 'ready'))
+    monkeypatch.setattr(bridge, 'keep_frida_endpoint', lambda *a, **kw: pytest.fail('no live endpoint'))
+    monkeypatch.setattr(mumu_diagnostics.IncidentMonitor, 'lost',
+                        lambda monitor, session, state, error=None, **kw: incidents.append(error))
+    monkeypatch.setattr(worker.stop, 'wait', wait)
+    worker.request(config, True)
+    worker.run()
+
+    assert [enabled for _, enabled in attempts] == ([True] if manual is None else [True, manual])
+    if manual is not None:
+        assert attempts[1][0] >= 12
+    assert worker.requests.empty() and worker.session is None
+    assert calls.count('collector_close') == len(attempts)
+    assert calls.count('bind') == calls.count('detach') == 1 + (manual is True)
+    assert len(incidents) == calls.count('bind')
+    assert all(isinstance(exc, AndroidObserverStartupTerminated) for exc in incidents)
+    blocked = snapshots[10]
+    assert blocked['diagnostic']['code'] == 'android_observer_startup_terminated'
+    assert '累计快照' in blocked['error'] and '重新连接' in blocked['error']
+    assert blocked['layout']['event_observation'] is True
+    if manual is False:
+        assert snapshots[-1]['observer_status'] == 'disabled'
+
+
 @pytest.mark.parametrize('game_exits', [False, True])
 def test_worker_hot_reconnect_owns_the_route_until_a_new_watermark(tmp_path, monkeypatch, game_exits):
     from types import SimpleNamespace
