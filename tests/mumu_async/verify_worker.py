@@ -6,6 +6,7 @@ scenario is in scope. These receipts do not establish gameplay performance.
 from argparse import ArgumentParser
 from datetime import datetime
 from hashlib import sha256
+import gzip
 import json
 from pathlib import Path
 import sys
@@ -34,7 +35,11 @@ def encode(value):
 
 
 def load(path):
-    return json.loads(Path(path).read_bytes(), object_pairs_hook=unique_message_fields)
+    path = Path(path)
+    raw = path.read_bytes()
+    if path.suffix == '.gz':
+        raw = gzip.decompress(raw)
+    return json.loads(raw, object_pairs_hook=unique_message_fields)
 
 
 def relative_events(events, *, mode, roots):

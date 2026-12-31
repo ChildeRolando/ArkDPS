@@ -101,12 +101,14 @@ ARK-6 生命周期接入补入同一固定提交 `5734c30bf54780056ff75850538032
 
 `tools/package_windows.py` 从官方 Python.org HTTPS 地址取得 CPython 3.12.10 embeddable x64，并使用固定 SHA-256 核验。原始 `python/LICENSE.txt` 保留在分发目录。自包含 .NET 10 / WPF 产物随包分发，保留 .NET `LICENSE.txt` 与 `ThirdPartyNotices.txt` 于 `licenses/`。标准便携包保留 PyPI `frida==17.26.1` wheel 的 `dist-info/licenses/COPYING` 及元数据，同时带有 [Frida 17.26.1 官方 Android x86_64 服务端](https://github.com/frida/frida/releases/tag/17.26.1)及对应 [frida-core 许可文本](https://github.com/frida/frida-core/blob/17.26.1/COPYING)。上游许可为 wxWindows Library Licence 3.1。`--without-events` 生成无 Frida 的累计快照版。ADB 由模拟器提供。
 
-## PC ArkPie 事件运行时
+## PC 和 MuMu 原生事件运行时
 
 `native_pc/native_event_runtime/build.py` 使用 [QuickJS 2025-09-13](https://bellard.org/quickjs/)（MIT）、
 [MinHook 1.3.4](https://github.com/TsudaKageyu/minhook/releases/tag/v1.3.4)（BSD 许可，含 HDE 声明）和
 [nlohmann/json 3.11.3](https://github.com/nlohmann/json/tree/v3.11.3)（MIT）。构建期下载源档，固定 SHA-256 核验；
 原许可文本与来源摘要随 `ArkDPS.NativeEvents.dll`、构建清单、运行时源码与补丁一同进入标准便携包。加载前核对各文件与发布清单的摘要。
+
+[Android ARM64 构建](mumu/native/build.py)复用同一份 QuickJS、补丁和 nlohmann/json 源文件。Android 组件使用 NDK r25c（25.2.9519653）静态链接 C++ 运行库。原始 NDK 许可声明以 `licenses/Android-NDK-NOTICE.txt` 随事件包分发。构建清单和发布清单均记录其 SHA-256。MinHook 仅用于 PC ArkPie 入口。
 
 QuickJS 带有本地[资源恢复补丁](native_pc/native_event_runtime/quickjs-2025-09-13-autoinit-retry.json)：内建属性构造失败时保留可重试状态，未发布的部分值在失败时释放；每个上下文预分配内存与栈耗尽异常，原生端按对象身份识别，避免错误构造再次耗尽内存后失去原始故障类别。补丁同时约束 C 源码与头文件的固定版本、原始摘要及唯一替换片段，摘要随构建清单记录；上游许可原文保留不变。[故障范围与验证记录](docs/arkpie-recovery-protocol-plan.md#ark-37-全失败路径作用域复核2026-12-03)。
 

@@ -10,13 +10,22 @@ Windows x64 便携包的已发布版本和各版说明见 [GitHub Releases](http
 
 便携包的清单位于 `metadata/release.json`。清单记录发行版本、源提交 `head`、载荷文件的逐文件 SHA-256、协议和运行时版本。启用应用内更新的标准包还包含 `update_protocol: 1`。复核时记录源提交、ZIP 摘要、命令、原始日志和截图。
 
-### PC 账本与平台分隔
+### 三入口原生组件与账本
 
-默认 Windows 事件包同时提供 PC Frida、PC ArkPie 和 MuMu。两种 PC 后端共用一份原生采集 DLL 和同一套 C8 结算。标准清单声明 `pc_settlement_version: 8`，不允许混入 `atomic_*` 开发声明。客户端选择采集后端不会切换伤害算法。MuMu 继续从 `collector/mumu/` 装配独立 v7 运行时和存储。历史记录按原协议读回。
+默认 Windows 事件包同时提供 PC Frida、PC ArkPie 和 MuMu。PC 两个入口共用原生 DLL。MuMu 使用同源构建的 Android ARM64 组件。三个入口共用采集核心、C8 结算和宿主确认协议，清单声明 `pc_settlement_version: 8` 和 `mumu_native_events.settlement_version: 8`。禁止混入 `atomic_*` 开发声明、历史同步写端或旧辅助脚本。历史记录按原协议读回。
+
+Android 构建使用 NDK r25c（`25.2.9519653`），目标为 `aarch64-linux-android24`。[Windows CI](../.github/workflows/windows.yml)准备该版本并设置 `ANDROID_NDK_HOME`。本机可指向已有同版 NDK。已有经校验的依赖缓存时，从仓库根目录离线执行以下命令。第二条命令要求 PC 原生组件也已按同一份源码构建。
+
+```powershell
+python -B -X utf8 mumu/native/build.py --offline --cache runtime/native-pc/native-event-runtime/dependencies
+python -B -X utf8 tests/mumu_async/verify_package.py
+```
+
+默认构建优先复用经过源码、依赖和写端摘要核验的组件。可用 `--mumu-worker <libarkdps_events.so 的路径>` 指定仓库中已验证的二进制。其同目录必须有 `libarkdps_events.build.json` 和 `Android-NDK-NOTICE.txt`。显式路径失效时构建失败。共享引擎、计划或写端变更后，重新核对两端的构建清单，不能沿用摘要已过期的组件。安装目录包含 `collector/mumu/arm64.js`、同目录 SO 和清单，以及 `licenses/Android-NDK-NOTICE.txt`。组件自检只覆盖安装材料，完整包和增量更新仍须独立验收。
 
 标准构建使用 `python tools/package_windows.py --output runtime/packages`。本地以 `--version 1.0.0 --dev-label <正整数>` 验证相同装配时禁止应用内升级。切换前分别检查标准构建的更新层和开发包的实际载荷。缺失、矛盾的清单和旧 PC 实时应答均应在记账前失败。参见[平台边界回归](../tests/test_pc_ledger_platform.py)。
 
-验证新候选时，`verify_windows_release.py verify-candidate` 在确认完整包和增量包清单一致后，还检查 PC 账本声明、两平台所需的采集文件及探针清单。开发标记、旧 PC 写端和研究脚本均不能进入更新包。旧版安装只作为升级来源时仍按原来的清单核验。PC 版在创建监听器之前检查安装目录，缺少发行清单的残缺安装不能按源码目录启动。
+验证新候选时，`verify_windows_release.py verify-candidate` 在确认完整包和增量包清单一致后，还检查两平台的账本声明、采集文件及写端清单。开发标记、旧写端和研究脚本均不能进入更新包。旧版安装仅作为升级来源时仍按其原清单核验。加载监听器前核对安装目录，缺少发行清单的残缺安装不能按源码目录启动。
 
 `--with-native-hooks` 仅用于有开发编号、显式提供已核验 DLL 的无 Frida 候选。`--with-native-study` 仅可配合该变体，普通包不加载结算研究。旧文档里的 `--atomic-*` 命令只用于追溯当时版本。额外观察不能由调试日志或环境变量带入标准包。
 

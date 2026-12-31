@@ -133,6 +133,8 @@ pytest 筛选器夹具显式指定自身 `--rootdir`，保持 CI 仓库与临时
 
 遇到静态产物无法确认的运行期行为、新增采集机制，或收到与离线证据冲突的用户报告时，针对缺口安排实机核对。台前手打和 MAA 固定关卡均为按需诊断。PC 的现有入口见 [官服 PC 实机手册](native-pc-player-test-guide.md)。
 
+启动 MuMu 后还需单独启动明日方舟。先在离线环境完成构建、校验和清理准备。只在专用实例空闲时开展本轮测试，取回原始记录后立即释放本次资源，确认退出后再离线复核。
+
 一次性准备独立 MuMu 实例、测试账号和固定编队。保存一份能完成指定普通关的本地 MAA Copilot 作业及其 SHA-256。无人值守优先选择能从大厅自动导航的免理智关卡。演习需要预先选择相应入口，MAA 的自动导航使用普通作战入口。测试实例预先登录并准备好 Frida 17.26.1 端点。可先用 [MAA 连接预检](../acceptance/maa_preflight.py) 核对 ADB Lite 和 ADB 服务保留选项。
 
 候选分支通过专项回归后，用完整提交 SHA、预期版本、关卡和作业哈希启动 [实战验收入口](../acceptance/run_mumu_update_acceptance.py)。采集器先从产品 CLI 建立连接。只有候选身份、预期游戏版本和观察者就绪均匹配时才提交一个 MAA 作业。保存 MAA 回调、`READY.json`、`capture.jsonl`、`summary.json`、战绩和对账回执。
@@ -147,7 +149,9 @@ python acceptance/run_mumu_update_acceptance.py --isolated-test-instance `
 
 `$CapturePython` 使用装有 Frida 17.26.1 的 Windows Python，`$NativeStageId` 使用游戏采集记录中的原始关卡 ID。MAA 按固定作业内的 `stage_name` 从大厅导航。测试实例已经停在关卡详情页时，可使用 `--stage-detail-ready`。
 
-[MuMu 对账工具](../acceptance/verify_mumu_update.py) 要求时钟推进、事件序列连续、队伍有正伤害、同一局胜利并保存战绩。它按事件顺序重放原生的 Float32 分类累计，核对逐干员、逐类型快照。验收只覆盖实测战局和已观测的事件窗口。护盾、召唤、卫戍及其他机制仍按受影响的功能增加专项作业。
+[MuMu 更新验收](../acceptance/verify_mumu_update.py)先核对候选身份、就绪的观察者、稳定大厅和同一局的连续发布。对当前 ARM64 写端，[C8 验收](../acceptance/verify_mumu_c8.py)读取原始命令行日志，核对受保护的战局对象、原击及根提交、按来源归约的战绩、原生累计增长、终局回执和已保存的胜利记录。最后一份可见样本可能仍在等待 Destroy。终局以已确认的完整事件前缀和历史记录为准。对账单局时只指定该局的战绩文件。
+
+旧 v7 实战证据仍按原始事件顺序核对 Float32 分类累计。C8 检查独立原生累计增长和账本付款，报告明确标记 `native_f32_replayed=false`，不能把原生计数差额分摊到逐击结算。旧档、离线夹具和实战的证据分别登记。护盾、召唤、卫戍及其他机制按受影响的功能增加专项作业。参见[MuMu 异步采集与复核](mumu-arm64-worker.md)。
 
 出现维护、登录失效、界面识别失败、关卡变化或对账失败时，保留证据并报出停在哪一步。固定作业可自动执行对局、取证和对账。
 

@@ -204,7 +204,9 @@ Android 2.7.91 的实机跟踪确认，维什戴尔、机械师及其召唤物�
 
 `app.py` 的窗口、`start.cmd` 和 `--capture-seconds` 共用 `CollectionSession`。默认事件端点为 `127.0.0.1:27043`，`--frida-remote host:port` 可覆盖端点，`--no-events` 或 API 的 `frida_remote=None` 可以关闭事件。源码和命令行采集沿用开发者准备的端点。采集结束时卸载此次会话的脚本。
 
-Android 15（API 35）的 MuMu 游戏进程内有每 4 秒检查线程名的既有线程，看到 Frida 自建线程名后会直接让进程以退出码零结束（见下文 2026-12-29 记录）。当前候选在 MuMu `FridaEventObserver.start()` 建立 emulated 会话前，仅在 Android 主版本 ≥ 15 时尽力启动一个 native realm 的线程名保护会话：先等扫描线程完成一次周期，再把进程中匹配 Frida 名称的线程通过 `/proc/self/task/<tid>/comm` 改成本地普通名称，并在用户脚本加载前后及之后每 50ms 复查。保护会话与事件观察者同寿命，停止时随观察者一起卸载；设备信息不可用、Android 较低版本或辅助会话失败时保持原有接入路径。实现见 [mumu_thread_guard.py](../mumu_thread_guard.py)，单元测试见 [tests/test_mumu_thread_guard.py](../tests/test_mumu_thread_guard.py)。
+当前 MuMu 源码只建立一个 ARM64 emulated 观察会话。它与两种 PC 入口共用有界采集队列、后台重放、C8 写端和宿主确认逻辑。旧同步写端只用于历史回放。进入结算画面后仍可能显示“记录中”。有完整终局证据、独立时钟和确认回执时，宿主才封存最后的事件前缀。缺失的事件保留覆盖缺口。接入与复验见 [MuMu ARM64 异步采集](mumu-arm64-worker.md)。
+
+Android 15 的早期候选曾观察到首次连接后游戏退出。当前实现未沿用旧辅助会话。自有应用回执不能证明真实客户端首次连接或连续作战的稳定性。
 
 MuMu 连接先校验进程身份与游戏版本，通过只读通道确认已登录大厅或战局已就绪。即使快速检查成功，也要先定位持续采样所需的生命周期读取器，核实运行中的构建，才能启动事件观察者。定位暂不可用时沿用初始化阶段的重试间隔。端点准备完成后，再通过已绑定的读取器核对场景与进程身份。若已进入转场，继续等待，已定位的战局仍可发布有效的伤害和治疗快照。快速检查未通过时也可用这个读取器证明场景已就绪。进程替换或版本失效会中止本次连接，关闭已创建的观察者。日志中的 `observer_game_init_probe` 记录快速检查和备用检查的结果。
 
@@ -228,7 +230,7 @@ MuMu 连接先校验进程身份与游戏版本，通过只读通道确认已登
 
 本机验收目录 `mumu-android15-20261229/` 中的 `exit-replay.json` 保存了逐轮核验结果，`first-i/steps.jsonl` 和 `first-j/steps.jsonl` 保存了两次内核归类。内核跟踪只用于专项实验。本次诊断补丁按进程身份和时间窗核对 Android 退出记录，缺证时在原有超时预算内补查一次。反馈中的 `mumu_attach_step` 表示宿主最后到达的步骤。仅有明确的自行退出码时才区分零和非零。诊断不改变统计模式、首次接入条件或重连策略。
 
-### 2026-12-29 根因定位与线程名兼容保护
+### 2026-12-29 旧候选连接调查（历史记录）
 
 同一环境（MuMu 6.8.8.0、Android 15 API 35、官服 2.8.01、Frida 17.26.1）的后续只读实验取得根因证据：Android 15 的游戏进程内存在一个每约 4 秒运行一次的既有线程 `pool-3-thread-1`，它逐个打开 `/proc/self/task/<tid>/status`，每字节读取一次直到读到 `Name:` 行。关键时刻的独立内核跟踪显示，它读到 Frida 线程 `gmain` 的 `status` 后没有继续读完该文件，紧接着调用 `sys_exit_group(error_code: 0)`（绕过 libc 退出函数），随后全部线程 `sched_process_exit`。同名等待线程有 2 秒与 4 秒两种周期，只有 4 秒的在 `/proc/self/task` 上触发退出。Android 12 实例没有这个 `pool-3-thread-1` 扫描线程，因此原有挂载在 Android 12 上存活。游戏安全库 `libtersafe2.so` 静态字符串包含 `/proc/%d/task/%d/status`、`TracerPid` 和 `safe_ptrace` 等路径；没有取得动态调用栈，不能确认该线程属于哪一个保护组件。
 

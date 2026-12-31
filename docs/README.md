@@ -19,7 +19,7 @@
 - [H7-4 开局与嵌套结算根因修复](h7-4-root-fixes.md) — rc.46 实机失败证据、普通 PC 冷绑定发布与零帧前缀、敌情血池下限和干员时长。
 - [手动对局性能计时](performance-timings.md) — 低开销开关、原生/宿主/WPF 阶段、日志解释与 rc.43 私有计时包验收。
 - [PC 原生现场采集与单消费者](native-capture-worker.md) — Frida 与 ArkPie 的原生入口、共享 DLL、现场复制、队列、C8 重放、发布与恢复。
-- [MuMu ARM64 异步采集验证](mumu-arm64-worker.md) — 自有应用在 Android 12、15 的原生回调、设备端 C8 核账与离线回归。
+- [MuMu ARM64 异步采集与 C8 验证](mumu-arm64-worker.md) — 三入口共享核心、Android 12 和 15 自有应用回执、连局审计与游戏实测边界。
 - [敌方 HP 轻量采集合同](native-hp-lightweight-contract.md) — 按产品需求取消精确敌方回血指标，保留结算、关键事件与快照刷新；计划边界及严格水位。
 - [原子结算账本](atomic-settlement-ledger.md) — 原击与真实扣款分账、跨目标守恒、逐击盾总量证据、旧版兼容及去旧复核。
 - [dev.30 验收记录](atomic-ledger-dev30-acceptance.md) — 两场 TW-8 严重掉帧并队列耗尽，实机失败，停止重复试打及发布。

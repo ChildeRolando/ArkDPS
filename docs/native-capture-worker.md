@@ -25,7 +25,7 @@ PC 的 Frida 和 ArkPie 各自安装监听器，共用 `ArkDPS.NativeEvents.dll`
 - 暂停和恢复共用控制协议，等待已准入调用完成并核对相应边界。暂停期间不采的部分保留覆盖缺口，恢复不补写历史。
 - 管道损坏后弃用旧句柄。同一入口仍持有同一存活进程、目标构建和端点时，按协商能力重新认证，核对队列世代和 ACK 上下界后才能续读。Frida 还要核对原脚本和原会话的对象身份及存活状态。原监听器丢失会使该来源失效，即使管道可写也不能续接。队列失效另按明确的恢复边界处理。
 - 停止时关闭采集准入，核对在途调用和停用回执，再释放入口资源。清理未确认时保留所有权并报告失败，禁止并行替换。DLL 映射保留到进程退出，避免在途返回落到已释放的代码。
-- MuMu 保留自己的 Frida 协议和写入器，旧档按原协议读取。显式合作文件沿用独立输入路径。这两种情况均不分配上述 PC 原始队列。
+- [MuMu](mumu-arm64-worker.md) 使用 Android ARM64 入口和独立的控制通道。它从同一份源码构建原生引擎，共用队列、重放、C8、发布与确认。旧档按原协议读取。显式合作文件沿用独立输入路径。
 
 ## 依据与验收范围
 
@@ -208,7 +208,7 @@ published token 和实际交付水位保持不同含义。journal 的 ACK 委托
 `event_probe_store.js`、`event_probe_autochess.js`、`event_probe_native_pc.js` 和 `event_probe_runtime.js`，
 `settlement_writer` 固定为 `ledger`。审计分别记录原文件、规范化源码、组合脚本和提交脚本的摘要，缺少模块即拒绝启动。
 PC 运行时只能在 DLL 的后台引擎内注册采集计划和发布处理。直读对照仅在[离线夹具](../tests/native_pc_frida_probe_fixture.js)中。
-MuMu 仍按 v3 装配独立的 store 与 runtime。
+MuMu 使用装配协议 v6 和同一组四个模块。两端共享规范化的写端源码，分别验证各自的入口与 ABI。MuMu 的 v3 脚本组合仅供源码树中的历史夹具复验。
 
 terminal 调度保留 Destroy 的真实完成边界及可靠端点快速路径。普通 fresh 点不能冒充
 终局；confirm 仍绑定原请求及 token，模式控制不能隐式触发发布。

@@ -17,11 +17,11 @@
 
 | 配置 | 能力与准入 |
 |---|---|
-| v7 | MuMu 及旧档沿用。PC 在线不允许回退 |
+| v7 | 旧档和历史夹具只读兼容。三个实时入口均不允许回退 |
 | v8 能力 5 | 历史 HP、普通名义与已验证盾层，隔离回归 |
 | v8 能力 6 | 完整盾和最高负载研究。仅限离线和获准的专项验证 |
 | v8 能力 7 | dev.49 的冻结证据，只读兼容 |
-| v8 能力 8 | 本分支标准包的 PC 唯一写端，必须带逐目标资源流水 |
+| v8 能力 8 | 当前源码中 PC Frida、ArkPie、MuMu 共用的写端，必须带逐目标资源流水 |
 
 源码默认路径和已发布软件分别登记。正式发布仍须通过 [Windows 发布流程](windows-release.md) 的 CI、完整包和增量包检查及维护者放行。
 
@@ -38,7 +38,7 @@
 | M3　独立 PC 候选 | 自 `9272b92` 分出，`codex/ledger-pc-rc68` 保留 dev.71。该阶段只构建显式标号的开发包。 |
 | M4　集中实测 | dev.70 普通关自然结算，终局、逐人归档、刷新和受测布局通过。严格 UTC 对时有一处缺口，平台子进程异常退出，高压场景未覆盖。见下方 12 月 30 日记录。异常停测，封存后关闭客户端并核实资源回收。 |
 | M5　生产 PC | `codex/pc-ledger-production` 已将标准构建的两条 PC 入口切到 C8，移除旧 PC 写端和过渡开关。发布审查核对同条件帧时间、采集开销、刷新、最长确认、积压、终局、历史和升级路径。dev.70 的实机不能代替新包验收。 |
-| M6　其他平台 | MuMu 需独立证明采集、绑定和性能，再迁移共用构建。旧档解码继续保留。 |
+| M6　其他平台 | [MuMu 已接入同源引擎](mumu-arm64-worker.md)，自有应用和离线复验已覆盖。实际客户端连接、对局与性能仍需独立证据。 |
 
 ### 2026-12-19 的并行研究边界
 
@@ -94,7 +94,7 @@ dev.66 有可复核的[同一效果内增幅变化](native-settlement-study.md#�
 
 ### PC 旧依赖清单与删除结果
 
-PC 本机实时采集的 Frida 和 ArkPie 只在监听器安装及生命周期上区分。两者共用[原生队列和后台消费者](native-capture-worker.md)、C8 写端、发布和确认。Frida 的安装脚本只建立监听，采集线程不执行逐击结算。任一入口无法建立共享采集时报告失败，不自动切换后端。MuMu 和合作文件仍有各自的传输边界。
+PC Frida、ArkPie 和 MuMu 共享[原生队列和后台消费者](native-capture-worker.md)、C8 写端、发布和确认。两个 PC 入口使用相同 DLL。Android 使用同源构建的 ARM64 组件和独立进程凭据。Frida 的安装脚本处理监听和控制，采集线程不执行逐击结算。任一入口无法建立共享采集时报告失败，不自动切换后端。显式合作文件保留独立的传输边界。
 
 下表按标准构建的入口核对。内部无 Frida 包和原生结算研究包也使用同一项 `pc_settlement_version: 8`。开发编号只标识版本。旧版能力组合不能启动当前 PC 实时链路。旧候选和其他平台保留各自的版本记录，读回历史时按记录中的版本解码。
 
@@ -106,7 +106,7 @@ PC 本机实时采集的 Frida 和 ArkPie 只在监听器安装及生命周期�
 | `atomicFrameExit`、`atomicEmitHpCommit` → `atomic_resources.py`、`atomic_hp.preflight_settlements`、`atomic_components.resolve_components` | 目标窗口逐笔核对。去掉角色与伤害类型仍可从 `resource_journal` 复算。名义、护盾、减伤和过量按本击独立取证，未知不能推出零。 | 复算目标收支和未分配余额，拒绝缺提交、重复、冲突或跨窗转移。 |
 | `event_stream.py`、`stats_core.py`、`snapshot_adapter.py`、`multiplayer_battle.py`、`boss_catalog.py` | C8 只用 `_ledger_components` 与已证 HP。角色、技能、元素条、多人和首领为同一原击的投影，身份不足不能抹掉流水。旧金额字段及终局计数均无补账权。 | 核对归属、世界量、逐人战绩及技能时刻。冻结旧金额或污染旧字段，C8 决策须不变。 |
 | `event_capture.py`、`battle_lifecycle.py`、`terminal_counters.py`、`battle_history.py`、`capture_battles.ProductReplay` | 保留顺序确认、终局尾批、独立原生计数和历史读者。`event_probe._replace_legacy_hp` 与 `stats_core._legacy_components` 仅供非 C8 资料。 | 连续两局核对确认水位、终局、存取和重播。原始分片按摘要回放到逐人结果。 |
-| `mumu/`、`event_probe_android2791.js`、`tests/legacy_probe_inputs.js` | 删除 `event_probe_legacy.js`。MuMu 从独立目录装配 v7，装配版本 3。实验用的旧 PC 代码按提交读取，不随产品分发。 | 干净 ZIP 检查平台脚本，旧档核对原付款与归属。 |
+| `mumu/`、`event_probe_android2791.js`、`tests/legacy_probe_inputs.js` | MuMu 在线使用装配版本 6 和共享 C8。装配版本 3 仅由 `mumu_v7_archive` 复验旧档。旧实时脚本和实验代码不随产品分发。 | 核对干净安装目录和源码摘要，旧档按原付款与归属重放。 |
 
 ### dev.61 PC 独立候选的验收与下一步
 
