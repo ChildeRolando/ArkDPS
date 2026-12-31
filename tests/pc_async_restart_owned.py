@@ -108,21 +108,20 @@ def owned_runtime(host, measurements):
 
     def credentials(lease):
         assert alive(lease)
-        return host.secret
+        return int(port), host.secret
 
     runtime._alive = runtime._module_present = alive
     runtime._credentials = credentials
     runtime._state(RuntimeState.STARTING)
     runtime._state(RuntimeState.AUTHENTICATING, lease=record, loaded=True)
-    with patch.object(frida_runtime, 'PORT', int(port)):
-        try:
-            runtime._verify_endpoint(record)
-            assert runtime._endpoint_owner.address == host.endpoint
-            runtime._authenticated_birth = birth
-            runtime._state(RuntimeState.READY)
-            yield runtime
-        finally:
-            runtime.close()
+    try:
+        runtime._verify_endpoint(record)
+        assert runtime._endpoint_owner.address == host.endpoint
+        runtime._authenticated_birth = birth
+        runtime._state(RuntimeState.READY)
+        yield runtime
+    finally:
+        runtime.close()
     assert runtime.status == RuntimeState.CLOSED and runtime._endpoint_owner is None
 
 
@@ -248,7 +247,10 @@ def exercise(host, helper, report):
         assert not runtime._observers and not observer._reserved
         assert pipe.handle is None and script.is_destroyed and session.is_detached
         assert observer.script is None and observer.session is None and observer._pipe is None
-        run.update(owners_released=True, hook_disable_confirmed=observer.hook_disable_confirmed)
+        run.update(owners_released=True, hook_disable_confirmed=observer.hook_disable_confirmed,
+                   retirement_confirmed=observer.frida_retirement_confirmed)
+        # A vanished script cannot authorize automatic producer replacement.
+        assert observer.frida_retirement_confirmed is (not lose_script)
         if lose_script:
             assert not any(row.get('native_quiet') or row['operation'] == 'ack' for row in run['calls'])
             assert not observer.hook_disable_confirmed
