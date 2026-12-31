@@ -44,7 +44,7 @@ const dllAddresses=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(offset=>dllHelper.
                   "owned_controller:f.controller.toString(),fixture:'owned-android-c8'")
     script = once(script, 'globalThis.__arkdpsSamplingCapturePlan=f.context.__arkdpsSamplingCapturePlan;',
                   'globalThis.__arkdpsSamplingCapturePlan=f.context.__arkdpsSamplingCapturePlan;\n'
-                  'globalThis.__arkdpsAndroidPresence=point=>f.context.__arkdpsAndroidPresence(point);')
+                  "globalThis.__arkdpsAndroidPresence=f.vm.runInContext('__arkdpsAndroidPresence',f.context);")
     # No source templating of any of the six production inputs.
     assert files == json.JSONDecoder().raw_decode(script.split('const __files=', 1)[1])[0]
     return script, writer
