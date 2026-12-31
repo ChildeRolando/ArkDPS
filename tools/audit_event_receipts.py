@@ -44,8 +44,12 @@ class EventReceipts:
         if len(self.examples) < 12:
             self.examples.append(dict(reason=reason, where=where))
 
-    def start_part(self, name):
+    def start_part(self, name, *, foreground=False):
         self.parts += 1
+        if foreground:
+            if self.parts != 1 or name != 'capture.jsonl':
+                self._issue('unverified_part_order', name)
+            return
         match = search(r'-part-(\d+)\.jsonl$', name)
         if not match or int(match[1]) != self.parts:
             self._issue('unverified_part_order', name)

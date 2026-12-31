@@ -927,27 +927,89 @@ class BattleSeries:
         return dict(battles=results, through=results[-1]['through'], delivery=delivery)
 
 
-def audit_capture(files, history=None, *, expected_head=None, history_dir=None):
+class MuMuForeground:
+    """A single unmodified capture_cli journal. No desktop headers or invented part IDs."""
+
+    def __init__(self, head):
+        self.head, self.target, self.writer = head, None, None
+        self.closed = False
+
+    def ingest(self, kind, data, line):
+        if line == 1:
+            header = data.get('log_header') or {}
+            require(kind == 'metadata' and header.get('source') == 'foreground_capture'
+                    and header.get('debug_mode') is True and header['settings']['platform'] == 'mumu'
+                    and data.get('require_events') is True and data.get('head') == self.head == header['build']['head']
+                    and type(self.head) is str and re.fullmatch('[0-9a-f]{40}', self.head),
+                    'missing or mismatched foreground MuMu header')
+            return
+        require(not self.closed and kind not in ('metadata', 'log_header', 'failure', 'cleanup_error',
+                'cleanup_deferred', 'event_capture_segment'), 'interrupted or mixed foreground journal')
+        if kind == 'connected':
+            diagnostics = data['diagnostics']
+            pid, instance, version = data['pid'], data['process_instance'], diagnostics.get('version_actual')
+            require(self.target is None and diagnostics.get('connection_ok') is True
+                    and diagnostics.get('platform') == 'mumu' and diagnostics.get('version_status') == 'compatible'
+                    and type(version) is str and version and type(pid) is int and pid > 0
+                    and type(instance) is list and len(instance) == 2 and type(instance[0]) is str and instance[0]
+                    and ':' not in instance[0] and type(instance[1]) is int and instance[1] > 0,
+                    'unverified foreground MuMu process')
+            self.target = (instance[0], str(instance[1]), str(pid)), 'android:' + version
+        elif kind == 'observer_ready':
+            probe = data.get('probe_source') or {}
+            require(self.target and self.writer is None and type(data.get('native_android_worker_version')) is int
+                    and data['native_android_worker_version'] == 1 and type(probe.get('assembly_version')) is int
+                    and probe['assembly_version'] == 6 and probe.get('settlement_writer') == 'ledger'
+                    and all(type(probe.get(key)) is str and re.fullmatch('[0-9a-f]{64}', probe[key])
+                            for key in ('assembled_sha256', 'native_sha256', 'bridge_sha256')),
+                    'expected one Android native C8 observer')
+            self.writer = probe['assembled_sha256']
+        elif kind == 'lifecycle_observation' and 'sequence' in (data.get('events') or {}):
+            drain = data['events'].get('drain') or {}
+            session = drain.get('native_session')
+            require(self.writer and type(session) is str and _android_ordinary(data)
+                    and (tuple(session.rsplit(':', 5)[:3]), drain.get('source_build')) == self.target,
+                    'foreground observation changed Android process or build')
+        elif kind == 'stopped':
+            require(self.writer and not data.get('cleanup_errors'),
+                    'unconfirmed foreground stop')
+            self.closed = True
+
+
+def audit_capture(files, history=None, *, expected_head=None, history_dir=None, mumu_cli=False):
+    from event_probe import unique_message_fields
+
+    files = sorted(files)
+    foreground = MuMuForeground(expected_head) if mumu_cli else None
+    if foreground:
+        require(len(files) == 1 and files[0].name == 'capture.jsonl'
+                and (history is not None or history_dir is not None),
+                'MuMu CLI requires one capture.jsonl and matching history')
     require(history is None or history_dir is None, 'select a single record or a directory')
     series = BattleSeries() if history_dir is not None else None
     replay = HistoryReplay() if history is not None or history_dir is not None else None
     delivery_tools = run_path(str(Path(__file__).with_name('audit_event_receipts.py')))
     audit, receipts, sources = LedgerAudit(), delivery_tools['EventReceipts'](), {}
     run = None
-    for path in sorted(files):
+    for path in files:
         require(path.name not in sources, 'duplicate part')
-        receipts.start_part(path.name)
+        receipts.start_part(path.name, foreground=bool(foreground))
         digest = sha256()
         with path.open('rb') as stream:
             for line, raw in enumerate(stream, 1):
                 digest.update(raw)
-                row = json.loads(raw)
+                row = json.loads(raw, object_pairs_hook=unique_message_fields)
                 kind, data = row['kind'], row['data']
+                if foreground:
+                    foreground.ingest(kind, data, line)
                 if replay is not None:
                     # Feed the original observation, before a retained opening
                     # is projected into an ordinary batch for the resource audit.
                     replay.ingest(row, path.name, line)
                 if line == 1:
+                    if foreground:
+                        run = None, foreground.head
+                        continue
                     require(kind == 'log_header' and data.get('source') == 'desktop_capture', 'missing log header')
                     head = data['build']['head']
                     identity = data['desktop_run_id'], head
@@ -994,15 +1056,19 @@ def audit_capture(files, history=None, *, expected_head=None, history_dir=None):
                     require(audit.cursor == window['sequence'], 'missing drain')
         require(path.stat().st_size > 0, 'empty part')
         sources[path.name] = digest.hexdigest()
+    if foreground:
+        require(foreground.closed, 'missing foreground stop')
+    origin = (dict(source='foreground_capture', writer_sha256=foreground.writer)
+              if foreground else dict(desktop_run_id=run[0]))
     if replay is not None:
         replay.finish(len(series.scopes) if history_dir is not None else 1)
     if history_dir is not None:
         result = series.report(receipts, history_dir, replay=replay)
-        return dict(result, desktop_run_id=run[0], head=run[1], sources=sources)
+        return dict(result, **origin, head=run[1], sources=sources)
     result = audit.report(include_observations=True)
     delivery = receipts.report()
     require(all(value is not None for value in audit.identity.values()), 'missing capture identity')
-    result.update(desktop_run_id=run[0], head=run[1], sources=sources, delivery=delivery, history=None)
+    result.update(**origin, head=run[1], sources=sources, delivery=delivery, history=None)
     if history is not None:
         raw = history.read_bytes()
         result['history'] = compare_history(audit, json.loads(raw), replay=replay)
@@ -1034,12 +1100,14 @@ def main():
     records = parser.add_mutually_exclusive_group()
     records.add_argument('--history', type=Path, help='Matching single-player battle record')
     records.add_argument('--history-dir', type=Path,
-                         help='Audit consecutive ordinary PC battles with one matching JSON record per battle')
+                         help='Audit consecutive ordinary PC or Android battles with one matching JSON record per battle')
     parser.add_argument('--head', help='Require this full candidate commit')
+    parser.add_argument('--mumu-cli', action='store_true',
+                        help='Read one MuMu capture.jsonl with --head and matching history, without desktop parts')
     args = parser.parse_args()
     try:
         result = audit_capture(args.captures.glob('*.jsonl'), args.history, expected_head=args.head,
-                               history_dir=args.history_dir)
+                               history_dir=args.history_dir, mumu_cli=args.mumu_cli)
     except (KeyError, TypeError, ValueError, OSError, OverflowError, AttributeError) as error:
         parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2))

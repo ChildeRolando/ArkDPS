@@ -216,3 +216,73 @@ def test_android_second_opening_requires_its_own_zero(reports, case, reason):
     mark = reports[case]['second']['zero']
     assert mark['initial_boundary'] is None
     assert mark['initial_boundary_diagnostics']['last_rejection'] == reason
+
+
+def foreground_journal(captured):
+    records, directory = captured
+    probe = dict(assembly_version=6, settlement_writer='ledger', assembled_sha256='c' * 64,
+                 native_sha256='d' * 64, bridge_sha256='e' * 64)
+    header = dict(source='foreground_capture', debug_mode=True, settings=dict(platform='mumu'),
+                  build=dict(head='b' * 40), desktop_run_id=None)
+    rows = [
+        dict(kind='metadata', data=dict(head='b' * 40, require_events=True, log_header=header)),
+        dict(kind='connected', data=dict(pid=1234, process_instance=['owned-boot', 55], diagnostics=dict(
+            platform='mumu', connection_ok=True, version_actual='2.8.01', version_status='compatible'))),
+        dict(kind='observer_ready', data=dict(native_android_worker_version=1, probe_source=probe)),
+        *deepcopy(records[1:]),
+        dict(kind='stopped', data={}),
+    ]
+    return rows, directory
+
+
+def test_foreground_uses_one_original_cli_file_without_a_desktop_run_id(captured, tmp_path):
+    rows, directory = foreground_journal(captured)
+    path = tmp_path / 'capture.jsonl'
+    payload = b''.join((json.dumps(row, default=sorted) + '\n').encode() for row in rows)
+    path.write_bytes(payload)
+    result = tool['audit_capture']([path], history_dir=directory, expected_head='b' * 40, mumu_cli=True)
+    assert result['source'] == 'foreground_capture' and 'desktop_run_id' not in result
+    assert result['delivery']['status'] == 'observed_prefix_confirmed'
+    assert result['writer_sha256'] == 'c' * 64 and result['through'] == 4
+    assert [row['totals']['hp'] for row in result['battles']] == [10, 20]
+    assert all(tool['reconciled'](row) for row in result['battles'])
+    assert path.read_bytes() == payload
+    with pytest.raises(ValueError, match='missing log header'):
+        tool['audit_capture']([path], history_dir=directory, expected_head='b' * 40)
+
+
+@pytest.mark.parametrize('fault', [
+    'head', 'target', 'process', 'version', 'missing_ready', 'old_writer', 'capability', 'sha',
+    'stop', 'error', 'late', 'mixed', 'no_history',
+])
+def test_foreground_does_not_relax_the_desktop_gate(captured, tmp_path, fault):
+    rows, directory = foreground_journal(captured)
+    if fault == 'head':
+        rows[0]['data']['head'] = 'a' * 40
+    elif fault == 'target':
+        rows[0]['data']['log_header']['settings']['platform'] = 'native_pc'
+    elif fault == 'process':
+        rows[1]['data']['process_instance'][1] = 56
+    elif fault == 'version':
+        rows[1]['data']['diagnostics']['version_actual'] = '2.7.91'
+    elif fault == 'missing_ready':
+        del rows[2]
+    elif fault == 'old_writer':
+        rows[2]['data']['probe_source']['assembly_version'] = 3
+    elif fault == 'capability':
+        rows[2]['data']['native_android_worker_version'] = True
+    elif fault == 'sha':
+        del rows[2]['data']['probe_source']['bridge_sha256']
+    elif fault == 'stop':
+        rows.pop()
+    elif fault == 'error':
+        rows[-1]['data']['cleanup_errors'] = {'observer': ['no stop receipt']}
+    elif fault == 'late':
+        rows.append(dict(kind='failure', data={}))
+    elif fault == 'no_history':
+        directory = None
+    path = tmp_path / 'capture.jsonl'
+    path.write_text(''.join(json.dumps(row, default=sorted) + '\n' for row in rows), encoding='utf-8')
+    with pytest.raises(ValueError):
+        tool['audit_capture']([path, path] if fault == 'mixed' else [path], history_dir=directory,
+                              expected_head='b' * 40, mumu_cli=True)
