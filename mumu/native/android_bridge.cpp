@@ -3,8 +3,8 @@
 #include "engine.h"
 #include "engine_platform.h"
 #include "publication_cursor.h"
+#include "android_module.h"
 #include "android_writer.h"
-#include "android_startup.h"
 #include <dlfcn.h>
 #include <cstring>
 #include <mutex>
@@ -103,9 +103,15 @@ Json dispatch(const Json& request) {
 }
 } // namespace
 
-// No source or target addresses cross this ABI. The program was embedded by
-// the offline builder. A new listener generation always loads its own image.
-extern "C" ARKDPS_EXPORT int ArkDpsAndroidStart(const char* configuration) noexcept {
+// The wire format has no source text, import addresses or hook targets.
+// Only the local adapter can supply the compiled list of public functions.
+constexpr auto import_count=sizeof(android_imports)/sizeof(android_imports[0])-1;
+extern "C" ARKDPS_EXPORT const char* ArkDpsAndroidImportName(unsigned index) noexcept {
+    return index<import_count ? android_imports[index].name : nullptr;
+}
+extern "C" ARKDPS_EXPORT int ArkDpsAndroidStartBound(const char* configuration,
+    void* const* addresses,unsigned count) noexcept {
+    if(count!=import_count)return 0;
     try {
         if(!configuration || std::strlen(configuration)>4096)return 0;
         const auto cfg=Json::parse(configuration);
@@ -123,9 +129,17 @@ extern "C" ARKDPS_EXPORT int ArkDpsAndroidStart(const char* configuration) noexc
         source+=android_writer;
         // Retain code for delayed returns even if the Frida script is gone.
         Dl_info info{};
-        if(!dladdr(reinterpret_cast<void*>(&ArkDpsAndroidStart),&info) || !info.dli_fname ||
+        if(!dladdr(reinterpret_cast<void*>(&ArkDpsAndroidStartBound),&info) || !info.dli_fname ||
             !dlopen(info.dli_fname,RTLD_LOCAL|RTLD_NOW|RTLD_NOLOAD|RTLD_NODELETE))return 0;
         if(channel.started.exchange(true))return 0;
+        try {
+            arkdps::android::bind(android_imports,addresses,count);
+        } catch (const std::exception& err) {
+            std::lock_guard<std::mutex> guard(channel.serial);
+            channel.failure.record(arkdps::android::StartupPhase::imports,err.what());
+            channel.retired=true;
+            return 1;
+        }
         try {
             if(!ArkDpsFridaBind())throw std::runtime_error("capture owner refused");
             std::thread(initialize,std::move(source),budget).detach();

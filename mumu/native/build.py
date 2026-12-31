@@ -3,6 +3,7 @@ from argparse import ArgumentParser
 from hashlib import sha256
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -37,7 +38,13 @@ def embed_writer(stage, writer):
     # Ship a sealed, build-time program. Runtime requests are data only.
     if writer.assembly_version != 6 or ')ARKDPS_C8"' in writer.source or '\0' in writer.source:
         raise ValueError('invalid Android C8 source')
+    # Generate the import surface from the exact program sealed below.
+    imports = sorted(set(re.findall(r"['\"](il2cpp_[A-Za-z0-9_]+)['\"]", writer.source)))
+    if not imports:
+        raise ValueError("missing Android metadata imports")
     (stage / 'android_writer.h').write_bytes((
+        'static arkdps::android::Import android_imports[]={' +
+        ''.join('{"' + name + '"},' for name in imports) + '{nullptr}};\n' +
         'static constexpr char android_writer_hash[]="' + writer.assembled_sha256 + '";\n'
         'static constexpr char android_writer[]=R"ARKDPS_C8(' + writer.source + ')ARKDPS_C8";\n'
     ).encode('utf8'))

@@ -96,7 +96,7 @@ def material(root=None, *, output=None):
             or struct.unpack_from('<HHI', image, 16) != (3, 183, 1)
             or writer['assembled_sha256'].encode('ascii') + b'\0' not in image
             or any(b'ArkDps' + symbol + b'\0' not in image for symbol in (
-                b'AndroidStart', b'AndroidReady', b'AndroidRequest', b'AndroidComplete', b'AndroidClose',
+                b'AndroidImportName', b'AndroidStartBound', b'AndroidReady', b'AndroidRequest', b'AndroidComplete', b'AndroidClose',
                 b'FridaEnter', b'FridaLeave', b'FridaTarget', b'FridaInstalled', b'FridaPending', b'FridaRetired'))):
         raise ValueError('MuMu ARM64 采集组件与 C8 写入器版本不匹配')
     if release is None:

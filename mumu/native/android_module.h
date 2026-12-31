@@ -1,7 +1,6 @@
 #pragma once
 #include "android_startup.h"
 #include <dlfcn.h>
-#include <limits.h>
 #include <link.h>
 #include <cstring>
 #include <stdexcept>
@@ -16,7 +15,6 @@ struct Image {
     std::uintptr_t base=0;
     std::uint32_t size=0;
     unsigned matches=0;
-    char path[PATH_MAX]{};
     bool contains(std::uintptr_t p) const noexcept {return p>=base && p-base<size;}
 };
 inline const Image& image() {
@@ -27,12 +25,7 @@ inline const Image& image() {
             const auto* slash=std::strrchr(info->dlpi_name,'/');
             if (std::strcmp(slash?slash+1:info->dlpi_name,library)!=0) return 0;
             auto& image=*static_cast<Image*>(arg);
-            if (++image.matches!=1) return 1;
-            // The loader owns dlpi_name. Preserve the full identity while
-            // iterating, without throwing or retaining its borrowed storage.
-            const auto bytes=std::strlen(info->dlpi_name)+1;
-            if (bytes>sizeof(image.path))return 1;
-            std::memcpy(image.path,info->dlpi_name,bytes);
+            ++image.matches;
             image.base=info->dlpi_addr;
             for (unsigned i=0;i<info->dlpi_phnum;++i) {
                 const auto& h=info->dlpi_phdr[i];
@@ -53,19 +46,37 @@ inline bool owns(std::uintptr_t p) {
     Dl_info info{};
     return dladdr(reinterpret_cast<void*>(p),&info) && reinterpret_cast<std::uintptr_t>(info.dli_fbase)==image().base;
 }
+// The build owns the names. Only the in-process platform adapter resolves
+// them, once, before the worker is created. Never retain the adapter's buffer.
+struct Import {const char* name; void* address=nullptr;};
+inline const Import* imports=nullptr;
+
+inline void bind(Import* entries,void* const* addresses,std::size_t count) {
+    if(imports || !entries || (count && !addresses))throw std::runtime_error(binding::identity);
+    for(std::size_t i=0;i<count;++i) {
+        auto& item=entries[i];
+        if(!item.name)throw std::runtime_error(binding::identity);
+        auto* address=addresses[i];
+        // Optional capabilities probe for missing exports. Preserve absence.
+        if(!address)continue;
+        Dl_info info{};
+        const auto& selected=image();
+        if(!selected.contains(reinterpret_cast<std::uintptr_t>(address)) ||
+           !dladdr(address,&info) || reinterpret_cast<std::uintptr_t>(info.dli_fbase)!=selected.base ||
+           info.dli_saddr!=address || !info.dli_sname || std::strcmp(info.dli_sname,item.name))
+            throw std::runtime_error(binding::owner);
+    }
+    if(entries[count].name)throw std::runtime_error(binding::identity);
+    for(std::size_t i=0;i<count;++i)entries[i].address=addresses[i];
+    imports=entries;
+}
+
 inline void* exported(const std::string& name,const std::string& symbol) {
     if (name!=library || symbol.rfind("il2cpp_",0)!=0 || symbol.find('\0')!=std::string::npos)
         throw std::runtime_error("only official IL2CPP exports may be called");
-    // Name is the logical protocol key. Bind only to the loaded image
-    // selected above, never to another library found by a basename search.
-    const auto& selected=image();
-    auto* module=dlopen(selected.path,RTLD_NOW|RTLD_NOLOAD);
-    if(!module)throw std::runtime_error(binding::handle);
-    auto* address=dlsym(module,symbol.c_str());
-    const bool local=address && owns(reinterpret_cast<std::uintptr_t>(address));
-    dlclose(module);
-    if(!address)throw std::runtime_error(binding::absent);
-    if(!local)throw std::runtime_error(binding::owner);
-    return address;
+    if(imports)for(auto* item=imports;item->name;++item) {
+        if(symbol==item->name && item->address)return item->address;
+    }
+    throw std::runtime_error(binding::absent);
 }
 }

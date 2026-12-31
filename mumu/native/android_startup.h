@@ -9,16 +9,15 @@ namespace arkdps::android {
 // Fixed public error codes survive QuickJS exception translation.
 namespace binding {
 inline constexpr char identity[]="image-identity";
-inline constexpr char handle[]="image-handle";
 inline constexpr char absent[]="export-absent";
 inline constexpr char owner[]="export-owner";
 }
-enum class StartupPhase { worker, readiness, cursor, publish };
+enum class StartupPhase { imports, worker, readiness, cursor, publish };
 struct StartupFailure {
     char reply[192]{};
 
     void record(StartupPhase phase, const char* what=nullptr) noexcept {
-        constexpr const char* phases[]={"worker","readiness","cursor","publish"};
+        constexpr const char* phases[]={"imports","worker","readiness","cursor","publish"};
         // Do not transport exception messages, process data, or dynamic paths.
         // Only a bounded line in an embedded script is useful for diagnosis.
         const std::string_view error=what?what:"";
@@ -38,7 +37,7 @@ struct StartupFailure {
             if(line){script=file;break;}
         }
         const char* operation="";
-        for (auto code:{binding::identity,binding::handle,binding::absent,binding::owner}) {
+        for (auto code:{binding::identity,binding::absent,binding::owner}) {
             if(error.find(code)!=error.npos){operation=code;break;}
         }
         std::snprintf(reply,sizeof(reply),

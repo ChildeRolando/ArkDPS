@@ -1,4 +1,5 @@
 """Exercise the owned probe RPC lifetime with no Frida runtime or device."""
+import json
 from pathlib import Path
 import subprocess
 
@@ -98,3 +99,47 @@ assert.equal(pins,0);
 assert.equal(disposals,3);
 """
     subprocess.run(['node', '-e', script, str(probe)], check=True, timeout=10)
+
+
+def test_sealed_imports_match_worker_and_are_resolved_once_before_start(tmp_path):
+    import re
+    from event_probe import assemble_probe_source
+    from mumu.native.build import embed_writer
+
+    writer = assemble_probe_source('mumu')
+    embed_writer(tmp_path, writer)
+    header = (tmp_path / 'android_writer.h').read_text('utf8').splitlines()[0]
+    names = re.findall(r'\{"(\w+)"\}', header)
+    assert names and names == sorted(set(re.findall(r'\bil2cpp_\w+', writer.source)))
+    bridge = (Path(__file__).resolve().parents[1] / 'mumu/arm64.js').read_text('utf8')
+    resolver = bridge[bridge.index('function metadataImports()'):bridge.index('const metadata = metadataImports();')]
+    script = r"""
+const assert = require('node:assert/strict'), vm = require('node:vm');
+const {names, resolver} = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+let moduleCalls = 0;
+const slots = [], calls = [];
+const context = {
+  ptr: v => v,
+  importName: i => ({isNull: () => i === names.length, readUtf8String: () => names[i]}),
+  Process: {pointerSize:8, getModuleByName(key) {
+    ++moduleCalls;
+    assert.equal(key, 'libil2cpp.so');
+    return {findExportByName(name) {calls.push(name);return calls.length === 1 ? null : calls.length;}};
+  }},
+  Memory: {alloc(bytes) {
+    assert.equal(bytes, names.length * 8);
+    return {add: offset => ({writePointer: p => {slots[offset / 8] = p;}})};
+  }}
+};
+const resolve = vm.runInNewContext(resolver + '\nmetadataImports', context);
+assert.equal(resolve().count, names.length);
+assert.deepEqual(calls, names);
+assert.deepEqual(slots, names.map((_,i) => i === 0 ? 0 : i+1));
+names[0] = 'unrelated';
+assert.throws(resolve, /Invalid metadata import/);
+names.length = 0;
+assert.equal(resolve().count, 0);
+assert.equal(moduleCalls, 1);
+"""
+    subprocess.run(['node', '-e', script], check=True, input=json.dumps(dict(names=names, resolver=resolver)),
+                   text=True)

@@ -184,7 +184,7 @@ def test_android_15_observer_owns_only_the_emulated_session_and_releases_it(monk
 
         def create_script(self, source):
             assert 'arkdps-thread-guard' not in source
-            assert 'new CModule(' in source and 'AndroidStart' in source
+            assert 'new CModule(' in source and 'AndroidStartBound' in source and 'AndroidImportName' in source
             assert len(active.core.mc.staged) == 1
             return ProbeScript()
 

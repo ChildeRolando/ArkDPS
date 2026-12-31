@@ -23,7 +23,8 @@ const symbol = name => {
     return fn;
 };
 const native = (name, result, args) => new NativeFunction(symbol(name), result, args);
-const startWorker = native('AndroidStart', 'int', ['pointer']);
+const importName = native('AndroidImportName', 'pointer', ['uint']);
+const startWorker = native('AndroidStartBound', 'int', ['pointer','pointer','uint']);
 const readyWorker = native('AndroidReady', 'pointer', []);
 const requestWorker = native('AndroidRequest', 'pointer', ['pointer']);
 const completeReply = native('AndroidComplete', 'void', ['int']);
@@ -134,7 +135,26 @@ function poll() {
     } catch (error) { dispose(); throw error; }
 }
 
-if (startWorker(Memory.allocUtf8String(JSON.stringify(captureConfig))) !== 1)
+// Resolve public imports with the same module API that owns this session.
+// The table stays local. Nothing is supplied by desktop requests or callbacks.
+function metadataImports() {
+    const names = [];
+    for (let index = 0; ; ++index) {
+        const p = importName(index);
+        if (p.isNull()) break;
+        const name = p.readUtf8String();
+        if (!/^il2cpp_[a-zA-Z0-9_]+$/.test(name)) throw Error('Invalid metadata import');
+        names.push(name);
+    }
+    if (!names.length) return {table:ptr(0), count:0};
+    const image = Process.getModuleByName('libil2cpp.so');
+    const table = Memory.alloc(names.length * Process.pointerSize);
+    for (let i = 0; i < names.length; ++i)
+        table.add(i * Process.pointerSize).writePointer(image.findExportByName(names[i]) || ptr(0));
+    return {table, count:names.length};
+}
+const metadata = metadataImports();
+if (startWorker(Memory.allocUtf8String(JSON.stringify(captureConfig)), metadata.table, metadata.count) !== 1)
     throw Error('Android capture owner unavailable');
 // Script loss invalidates any outstanding read. Explicit stop retains the
 // quiet receipt only in its owning session until the script is unloaded.

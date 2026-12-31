@@ -44,78 +44,81 @@ def test_module_resolution_requires_one_loaded_image_and_matching_owner(tmp_path
     if not cxx:
         pytest.skip('C++17 compiler not installed')
     root = Path(__file__).resolve().parents[1]
-    # Loader contract test. Use the real product header on hosts without Bionic.
+    # Simulate the two public loader queries used to authenticate static imports.
     (tmp_path / 'link.h').write_text(r'''
+#include <cstddef>
+#include <string_view>
 #define PT_LOAD 1
-#ifndef PATH_MAX
-#define PATH_MAX 4096
-#endif
 struct Segment {unsigned p_type, p_vaddr, p_memsz;};
 struct dl_phdr_info {
     const char* dlpi_name;
     unsigned dlpi_addr, dlpi_phnum;
     Segment* dlpi_phdr;
 };
-extern int scenario;
+extern std::string_view scenario;
 inline int dl_iterate_phdr(int (*visit)(dl_phdr_info*,std::size_t,void*),void* ctx) {
     Segment s{PT_LOAD,0,256};
     dl_phdr_info image{"/test/app/libil2cpp.so",4096,1,&s};
-    if(scenario==1)return 0;
+    if(scenario=="missing")return 0;
     if(visit(&image,sizeof(image),ctx))return 1;
-    if(scenario==2) return visit(&image,sizeof(image),ctx);
-    return 0;
+    return scenario=="duplicate" ? visit(&image,sizeof(image),ctx) : 0;
 }
 ''', encoding='utf8')
     (tmp_path / 'dlfcn.h').write_text(r'''
-#include <cstddef>
-#include <cstring>
-#include <cassert>
-constexpr int RTLD_NOLOAD=4, RTLD_NOW=2;
-struct Dl_info { void* dli_fbase; };
-int scenario=0, refs=0;
-inline void* dlopen(const char* name,int flags) {
-    assert(flags==(RTLD_NOW|RTLD_NOLOAD));
-    if(strcmp(name,"/test/app/libil2cpp.so")!=0 || scenario==3) return nullptr;
-    ++refs;
-    return &refs;
+#include <string_view>
+std::string_view scenario;
+struct Dl_info { void* dli_fbase; const char* dli_sname; void* dli_saddr; };
+inline int dladdr(void* p,Dl_info* info) {
+    info->dli_fbase=reinterpret_cast<void*>(scenario=="base"?8192:4096);
+    info->dli_sname=scenario=="unnamed"?nullptr:scenario=="alias"?"il2cpp_other":"il2cpp_test";
+    info->dli_saddr=scenario=="interior"?reinterpret_cast<void*>(4128):p;
+    return scenario!="unknown";
 }
-inline void* dlsym(void* h,const char* name) {
-    assert(h==&refs && refs==1 && !strcmp(name,"il2cpp_test"));
-    return scenario==4?nullptr:reinterpret_cast<void*>(scenario==5?8192:4132);
-}
-inline int dladdr(void*,Dl_info* info) {
-    assert(refs==1);
-    info->dli_fbase=reinterpret_cast<void*>(scenario==6?8192:4096);
-    return 1;
-}
-inline int dlclose(void* h) {assert(h==&refs && refs==1); --refs;return 0;}
 ''', encoding='utf8')
     program = tmp_path / 'identity.cpp'
     program.write_text(r'''
+#include <cassert>
 #include "mumu/native/android_module.h"
 using namespace arkdps::android;
+template<class F> void rejects(F f) {
+    try { f(); } catch(const std::runtime_error&) { return; }
+    assert(false);
+}
 int main(int argc,char** argv) {
-    scenario=argv[1][0]-'0';
+    scenario=argv[1];
+    Import table[]={{"il2cpp_test"},{"il2cpp_optional"},{nullptr}};
+    auto* entry=reinterpret_cast<void*>(scenario=="outside"?8192:4132);
+    void* addresses[]={entry,nullptr};
+    if(scenario=="ok") {
+        rejects([&] { bind(table,addresses,1); }); // Count ends before the sentinel.
+        rejects([] { exported(library,"il2cpp_test"); });
+    }
     try {
-        auto address=exported(library,"il2cpp_test");
-        assert(!scenario && address==reinterpret_cast<void*>(4132));
+        bind(table,addresses,2);
+        addresses[0]=nullptr; // The adapter may immediately release its array.
+        assert(exported(library,"il2cpp_test")==entry);
+        if(scenario=="absent")exported(library,"il2cpp_optional");
+        assert(scenario=="ok");
+        rejects([] { exported(library,"il2cpp_other"); });
+        rejects([] { exported("other.so","il2cpp_test"); });
+        rejects([&] { bind(table,addresses,2); });
+        assert(exported(library,"il2cpp_test")==entry);
         puts("ok");
-    } catch (const std::exception& err) {
+    } catch (const std::runtime_error& err) {
         StartupFailure report;
         report.record(StartupPhase::worker,err.what());
         puts(report.reply);
     }
-    assert(!refs);
 }
 ''', encoding='utf8')
     binary = tmp_path / 'identity.exe'
     subprocess.run([cxx, '-std=c++17', '-I', str(tmp_path), '-I', str(root), str(program),
                     '-o', str(binary)], check=True)
-    for scenario, code in enumerate(('ok', 'image-identity', 'image-identity', 'image-handle',
-                                     'export-absent', 'export-owner', 'export-owner')):
-        output = subprocess.check_output([str(binary), str(scenario)], text=True).strip()
-        if scenario:
-            assert json.loads(output) == dict(
-                ready=False, error=f'Android native worker initialization failed [worker none:0 {code}]')
-        else:
-            assert output == 'ok'
+    # One process per case. A successful bind is immutable for the image lifetime.
+    assert subprocess.check_output([str(binary), 'ok'], text=True).strip() == 'ok'
+    failures = {'missing': 'image-identity', 'duplicate': 'image-identity', 'absent': 'export-absent'}
+    failures.update(dict.fromkeys(('outside', 'unknown', 'base', 'alias', 'unnamed', 'interior'), 'export-owner'))
+    for scenario, code in failures.items():
+        output = subprocess.check_output([str(binary), scenario], text=True)
+        assert json.loads(output) == dict(
+            ready=False, error=f'Android native worker initialization failed [worker none:0 {code}]'), scenario

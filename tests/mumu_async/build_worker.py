@@ -56,7 +56,8 @@ def stage_fixture(stage, *, missing=False):
     if ')OWNED"' in script:
         raise ValueError('invalid test source delimiter')
     key = sha256(script.encode()).hexdigest()
-    contents = ('#include "owned_worker.h"\nstatic constexpr char android_writer_hash[]="' + key
+    contents = ('static arkdps::android::Import android_imports[]={{nullptr}};\n'
+                '#include "owned_worker.h"\nstatic constexpr char android_writer_hash[]="' + key
                 + '";\nstatic constexpr char android_writer[]=R"OWNED(' + script + ')OWNED";\n')
     (stage / 'android_writer.h').write_bytes(contents.encode('utf-8'))
     (stage / 'owned_worker.h').write_bytes((HERE / 'owned_worker.h').read_bytes())
