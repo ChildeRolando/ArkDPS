@@ -562,7 +562,7 @@ const probeAdapter={
  },
  captureRead(role,read){return typeof __arkdpsReplayWitness==='function'?__arkdpsReplayWitness(role,read):read();},
  moduleName:androidCapture?'libil2cpp.so':'GameAssembly.dll',imageSizeType:'size_t',
- requiredClasses:['LevelData'],allowNullClassRows:!androidCapture,androidCapture,
+ requiredClasses:['LevelData'],androidCapture,
  autoChessStateOffset:0x228,autoChessStageOffset:0x18,
  characterDataOffset:nativePcEventLayout.characterData,enemyTileOffset:nativePcEventLayout.enemyTile,
  autoChessFieldCounts:{BattleController:nativePcEventLayout.battleControllerFieldCount,

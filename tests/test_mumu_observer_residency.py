@@ -4,6 +4,7 @@ import pytest
 from collector import Collector, ProcessChanged, SampleUnavailable
 from collection_session import WAITING_OBSERVER
 from event_capture import CaptureRetry
+from event_probe import ObserverPending
 from mumu_observer import exclusive_observer
 from test_collection_session import session, event
 
@@ -68,11 +69,31 @@ def test_same_service_in_fresh_host_rebuilds_cursor_and_counts_only_post_seed_da
 
 def test_clean_first_connection_does_not_check_maps_each_poll():
     current, collector, calls = guarded(CLEAR)
+    def audit(kind, data):
+        if kind == 'observer_starting':
+            assert data == {'agent': 'first'}
+            collector.core.mc.maps = OWNED
+    current.audit = audit
     try:
         current.connect()
         assert current.event_status == 'ready' and calls.count('attach') == 1
         assert current.read()['event_status'] == 'recording'
-        assert calls.count('maps') == 1 and calls.count('identity') == 2
+        assert calls.count('maps') == 2 and calls.count('identity') == 4
+        collector.core.mc.server = SERVER.replace('1234', '1235')
+        with pytest.raises(ObserverPending):
+            current._observer_lease.recheck()
+    finally:
+        current.close()
+
+
+def test_first_connection_without_confirmed_owner_never_gets_ready():
+    current, collector, calls = guarded(CLEAR)
+    current.audit = lambda kind, data: calls.append(kind)
+    try:
+        current.connect()
+        assert current.event_status == WAITING_OBSERVER and 'observer_ready' not in calls
+        assert calls.count('attach') == calls.count('detach') == 1
+        assert current.observer is None
     finally:
         current.close()
 

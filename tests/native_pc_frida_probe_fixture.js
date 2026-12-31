@@ -132,7 +132,7 @@ Object.assign(rpc.exports,{
 function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSourceCallbacks = false, released = false,
   researchHpReference = true, settlement = false, outputObserver = true, enemyHpState = false, traceHpContext = false, traceNestedParent = false, skillCastState = false, characterLifecycle = false, failLifecycleBornHook = false,
   loggerOffset = platform === 'native_pc' ? 0xe0 : 0xd8, stateMethod = true, roundResetMethod = false, nullClassIndex = null,
-  unreadableClassIndex = null, extraNullRow = false, lazySkillFields = false,
+  unreadableClassIndex = null, extraNullRow = false, duplicateEntity = false, lazySkillFields = false,
   fieldOwnerMismatch = false, fieldCountMismatch = false, fieldIteratorMismatch = false,
   fieldApiLeavesTableNull = false, fieldApiStalls = false, lazySkillMethods = false,
   methodCountMismatch = false, methodIteratorMismatch = false, methodOwnerMismatch = false,
@@ -390,6 +390,7 @@ function fixture({platform = 'native_pc', sourcePath = process.argv[2], nativeSo
   write(level.add(physicalLayout?.levelId??0x18), managedString('Obt/Weekly/level_weekly_melee_5'));
   function clock(frame, rawTime) { write(clockStatics.add(0x14), frame); write(clockStatics.add(0x18), rawTime); }
   clock(0, 0n);
+  if (duplicateEntity) klass('Entity', 'Torappu.Battle', {});
   const domain = alloc(), assemblyArray = alloc(), assembly = alloc(), image = alloc();
   write(assemblyArray, assembly);
   const exports = {
@@ -682,6 +683,19 @@ assert.throws(() => fixture({stateMethod: false}), /missing or ambiguous method 
 assert.throws(() => fixture({nullClassIndex: 0}), /class not found Entity/);
 assert.throws(() => fixture({unreadableClassIndex: 0}), /Unreadable fixture address 0x20/);
 assert.equal(fixture({extraNullRow: true}).messages.at(-1).ready, true);
+// Exercise the current shared writer on both architectures, independent of
+// the historical callbacks above. An unnamed row cannot stand for Entity.
+const android2801 = {native: 0x10, nativeOwner: 0x28, logger: 0xe0, loggerOwner: 0x18, stats: 0x30,
+  level: 0x160, state: 0x228, levelId: 0x18, characterData: 0x558, enemyTile: 0x398};
+for (const platform of ['native_pc', 'mumu']) {
+  const globals = {arkdpsAtomicHitEvidence: true, ...(platform === 'mumu'
+    ? {__androidArm64Worker: true, arkdpsAndroidBattleLayout: android2801} : {})};
+  const start = options => fixture({platform, globals, researchHpReference: false, enemyHpState: true, ...options});
+  assert.equal(start({extraNullRow: true}).messages.at(-1).ready, true);
+  assert.throws(() => start({nullClassIndex: 0}), /class not found Entity/);
+  assert.throws(() => start({duplicateEntity: true}), /ambiguous class Entity/);
+  assert.throws(() => start({unreadableClassIndex: 0}), /Unreadable fixture address 0x20/);
+}
 const lazy=fixture({lazySkillFields:true,lazySkillMethods:true});
 assert.equal(lazy.messages.at(-1).ready,true);
 assert(!lazy.basicSkill.add(0x80).readPointer().isNull());

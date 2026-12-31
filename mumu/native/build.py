@@ -19,7 +19,7 @@ OUTPUT = ROOT / 'runtime/mumu/native' / NAME
 TARGET = 'aarch64-linux-android24'
 NDK_VERSION = '25.2.9519653'
 NOTICE = 'Android-NDK-NOTICE.txt'
-ANDROID_FILES = ('android_bridge.cpp', 'android_module.h', 'android_presence.h', 'build.py')
+ANDROID_FILES = ('android_bridge.cpp', 'android_module.h', 'android_startup.h', 'android_presence.h', 'build.py')
 
 
 def toolchain(ndk):

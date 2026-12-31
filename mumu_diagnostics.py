@@ -11,7 +11,7 @@ import re
 import subprocess
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from collections import deque
 from threading import Event
 
@@ -41,6 +41,8 @@ _FIELDS = {
 }
 _REQUIRED = frozenset(('mumu_exit', 'mumu_stage', 'mumu_observer', 'mumu_android', 'mumu_evidence'))
 _SHELL_TIMEOUT = 1.2
+_COLLECTION_BUDGET = 4 * _SHELL_TIMEOUT
+_EXIT_SETTLE = .6
 
 
 def _agent_state(kind, data):
@@ -353,7 +355,7 @@ def collect(target, lost_at, last_alive, confirmed, *, shell=None, closing=None)
     """No device access until a real loss. Only examine a bound primary process."""
     read = shell or target.shell
     # A second look must fit within the original four-command timeout budget.
-    deadline = time.monotonic() + 4 * _SHELL_TIMEOUT
+    deadline = time.monotonic() + _COLLECTION_BUDGET
     unknown = dict(mumu_android='unknown', mumu_exit='unknown' if confirmed else 'unverified',
                    mumu_evidence='unavailable')
     # Use the guest's own wall clock and time zone. Its boot ID and process
@@ -401,8 +403,9 @@ def collect(target, lost_at, last_alive, confirmed, *, shell=None, closing=None)
 
 class IncidentMonitor:
     """Bounded independent post-loss collection and single-owner journal handoff."""
-    def __init__(self, directory):
-        self.directory = Path(directory)
+    def __init__(self, directory=None):
+        # Only the desktop owns a replaceable last-incident receipt.
+        self.directory = Path(directory) if directory is not None else None
         self.jobs = deque()
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='mumu-exit')
         self._closing = Event()
@@ -451,7 +454,7 @@ class IncidentMonitor:
             # An observer disconnect and the very next PID check often describe
             # one failure. Keep the original stage, even if the observer is now retired.
             since, confirmation = self.detached
-            if lost_at - since < .6:
+            if lost_at - since < _EXIT_SETTLE:
                 if isinstance(error, ProcessChanged):
                     confirmation.set()
                 self.reported = True
@@ -503,19 +506,30 @@ class IncidentMonitor:
         # Allow Android to finish writing the crash record off the sampling thread.
         if self._last_terminal == target:
             return None
-        time.sleep(max(0., lost_at + .6 - time.monotonic()))
+        time.sleep(max(0., lost_at + _EXIT_SETTLE - time.monotonic()))
         details = dict(facts, **collect(target, lost_at, live, confirmed.is_set(), closing=self._closing))
         # One executor owns this state. Once Android has identified an exit for
         # this birth, a later teardown cannot replace it with weaker evidence.
         if (details['mumu_exit'] != 'unknown' and
                 details['mumu_evidence'] in ('exit_info', 'crash_log', 'both')):
             self._last_terminal = target
-        run_id = os.environ.get('ARKDPS_DESKTOP_RUN_ID')
-        try:
-            save_incident(self.directory, run_id, stamp, details)
-        except OSError:
-            pass
+        if self.directory is not None:
+            run_id = os.environ.get('ARKDPS_DESKTOP_RUN_ID')
+            try:
+                save_incident(self.directory, run_id, stamp, details)
+            except OSError:
+                pass
         return dict(utc=stamp, details=details)
+
+    def finish_capture(self, write):
+        """Give a one-shot journal one loss budget after session cleanup, even before READY."""
+        try:
+            if self.jobs:
+                _, pending = wait(tuple(self.jobs), timeout=_EXIT_SETTLE + _COLLECTION_BUDGET)
+                for job in pending:
+                    job.cancel()
+        finally:
+            self.drain(write, closing=True)
 
     def drain(self, write, *, closing=False):
         if closing:

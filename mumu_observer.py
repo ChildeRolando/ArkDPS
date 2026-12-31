@@ -147,12 +147,14 @@ class ObserverLease(ExitStack):
 
     def recheck(self):
         """A detached session is never permission to start a second provider."""
-        current = self._inspect()
-        if current is None or (self.owner is not None and self.owner != current):
+        if self.owner is None or self._inspect() != self.owner:
             raise ObserverPending('ownership_changed', '正在等待原事件服务恢复连接。')
-        self.owner = current
         return 'reuse'
 
     def confirm(self):
-        if self.owner and self._inspect() != self.owner:
-            raise ObserverPending('ownership_changed', '重连期间事件服务的归属发生了变化。')
+        # First connections have no pre-start mappings. Pin the identity
+        # before granting readiness, also checking continuity on reuse.
+        current = self._inspect()
+        if current is None or (self.owner is not None and self.owner != current):
+            raise ObserverPending('ownership_changed', '无法确认连接前后的事件服务归属。')
+        self.owner = current

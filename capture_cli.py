@@ -1,4 +1,5 @@
 """Foreground capture through the same collection session used by the GUI."""
+from contextlib import suppress
 from dataclasses import fields, is_dataclass
 from enum import Enum
 import hashlib
@@ -119,6 +120,26 @@ def write_json(path, value):
         json.dump(value, out, ensure_ascii=False, indent=2, default=json_value, allow_nan=False)
 
 
+def _android_loss(incidents, session, *, connecting=False, error=None):
+    """Hand off the still-bound target before the session can retire its observer."""
+    with suppress(Exception):
+        from collector import ProcessChanged
+        observer = getattr(session, 'observer', None)
+        if not isinstance(error, ProcessChanged):
+            # A failed acceptance check alone (no progression, stop file, ...)
+            # carries no evidence of losing a process after readiness.
+            if error is not None and not connecting and not getattr(observer, 'target_detached', False):
+                return
+            if incidents.detached or getattr(session, 'android_recovering', False) is True:
+                return
+            pending = getattr(observer, 'should_reconnect_android', None)
+            if callable(pending) and pending() is True:
+                return
+        runtime = getattr(session, 'runtime', None)
+        state = getattr(getattr(runtime, 'sessions', None), 'state', None)
+        incidents.lost(session, state, error, connecting=connecting, detached=error is None)
+
+
 def run_capture(args, *, session_factory=CollectionSession, native_pc_observer_factory=None, state_dir=None,
                 before_session_close=None, after_session_close=None, native_pc_bootstrap=None,
                 baseline_poll_seconds=.1):
@@ -192,6 +213,13 @@ def run_capture(args, *, session_factory=CollectionSession, native_pc_observer_f
     first_frame = None
     progressed = False
     failure = None
+    session = incidents = None
+    connecting = True
+    if platform == 'mumu':
+        with suppress(Exception):
+            from mumu_diagnostics import IncidentMonitor
+            incidents = IncidentMonitor()
+            incidents.reset(events_enabled)
     with (dest / 'capture.jsonl').open('x', encoding='utf-8') as journal:
         def audit(kind, data):
             if kind == 'connected':
@@ -203,6 +231,13 @@ def run_capture(args, *, session_factory=CollectionSession, native_pc_observer_f
             record = {'kind': kind, 'wall': time.time(), 'data': data}
             journal.write(json.dumps(record, ensure_ascii=False, default=json_value, allow_nan=False) + '\n')
             journal.flush()
+            if incidents is not None and kind.startswith('observer_'):
+                # observer_error precedes retirement. The CLI may never emit READY,
+                # or may continue in snapshot mode without raising an exception.
+                with suppress(Exception):
+                    incidents.observe(kind, session, data)
+                    if kind == 'observer_error' and incidents.attach:
+                        _android_loss(incidents, session, connecting=True)
 
         audit('metadata', metadata)
         queue_memory_mib = getattr(args, 'event_queue_memory_mib', None)
@@ -222,7 +257,6 @@ def run_capture(args, *, session_factory=CollectionSession, native_pc_observer_f
                 from native_pc.arkframework_replay import RegenerationRecorder
                 regeneration = RegenerationRecorder(Path(framework_root) / 'battle_timeline.json',
                                                      dest / 'arkframework')
-        session = None
 
         def poll_replay(*, final=False):
             if regeneration is not None:
@@ -269,6 +303,7 @@ def run_capture(args, *, session_factory=CollectionSession, native_pc_observer_f
             if isinstance(session, CollectionSession):
                 session.wait_for_game_init(wait_seconds=args.wait_battle_seconds,
                     cancelled=(lambda: args.stop_file.exists()) if args.stop_file else None)
+            connecting = False
             if args.require_events and session.event_status != 'ready':
                 raise RuntimeError(session.event_error or 'event coverage is unavailable')
             # Connection may have fallen back after an optional observer failure.
@@ -301,6 +336,12 @@ def run_capture(args, *, session_factory=CollectionSession, native_pc_observer_f
                     audit('retry', {'reason': str(exc)})
                     if end is None and time.monotonic() >= baseline_deadline:
                         raise RuntimeError('no reliable baseline before timeout') from exc
+                if incidents is not None:
+                    with suppress(Exception):
+                        if getattr(getattr(session, 'observer', None), 'target_detached', False):
+                            _android_loss(incidents, session)
+                        if incidents.jobs:
+                            incidents.drain(audit)
                 time.sleep(baseline_poll_seconds if end is None else .1)
             if not counts['samples']:
                 raise RuntimeError('capture stopped without a reliable baseline')
@@ -309,6 +350,9 @@ def run_capture(args, *, session_factory=CollectionSession, native_pc_observer_f
         except BaseException as exc:
             failure = f'{type(exc).__name__}: {exc}'
             failure_data = {'reason': failure}
+            if (incidents is not None and session is not None and isinstance(exc, Exception)
+                    and not isinstance(exc, InterruptedError)):
+                _android_loss(incidents, session, connecting=connecting, error=exc)
             if platform == 'native_pc' and session is not None:
                 failure_data['diagnostics'] = session.collector.diagnostics.as_dict()
             audit('failure', failure_data)
@@ -346,6 +390,11 @@ def run_capture(args, *, session_factory=CollectionSession, native_pc_observer_f
                 except BaseException as exc:
                     failure = failure or f'cleanup outcome callback failed: {exc}'
                     audit('cleanup_error', {'resource': 'cleanup outcome callback', 'reason': str(exc)})
+            if incidents is not None:
+                # No diagnostics job owns the sampler. Complete cleanup first, then
+                # drain on this journal's sole writer without changing the outcome.
+                with suppress(Exception):
+                    incidents.finish_capture(audit)
             poll_replay(final=True)
             final = session.capture.adapter.result() if session is not None and session.capture is not None else None
             summary = {**metadata, **counts, 'ended_at': time.time(), 'error': failure,

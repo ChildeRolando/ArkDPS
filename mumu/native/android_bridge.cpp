@@ -4,6 +4,7 @@
 #include "engine_platform.h"
 #include "publication_cursor.h"
 #include "android_writer.h"
+#include "android_startup.h"
 #include <dlfcn.h>
 #include <cstring>
 #include <mutex>
@@ -21,6 +22,7 @@ struct Channel {
     bool initialized=false,retired=false;
     arkdps::delivery::Cursor cursor;
     std::string hello,reply,receipt;
+    arkdps::android::StartupFailure failure;
     std::uint64_t offered=0;
 };
 Channel channel;
@@ -43,11 +45,16 @@ void adopt_locked() {
 void initialize(std::string source,unsigned budget) noexcept {
     auto& c=channel;
     std::lock_guard<std::mutex> guard(c.serial);
+    using Phase=arkdps::android::StartupPhase;
+    auto phase=Phase::worker;
     try {
         if(c.closed.load())return;
         arkdps::initialize(source,budget,true);
+        phase=Phase::readiness;
         auto ready=Json::parse(arkdps::readiness());
+        phase=Phase::cursor;
         adopt_locked();
+        phase=Phase::publish;
         ready["native_capture_pause_version"]=1;
         ready["native_android_worker_version"]=1;
         ready["native_writer_sha256"]=android_writer_hash;
@@ -55,10 +62,13 @@ void initialize(std::string source,unsigned budget) noexcept {
         ready["queue_epoch"]=c.cursor.queue_epoch;
         c.hello=ready.dump();
         c.initialized=true;
+        return;
+    } catch (const std::exception& err) {
+        c.failure.record(phase,err.what());
     } catch (...) {
-        try { retire_locked(); } catch (...) {}
-        c.hello=R"({"ready":false,"error":"Android native worker initialization failed"})";
+        c.failure.record(phase);
     }
+    try { retire_locked(); } catch (...) {}
 }
 
 Json dispatch(const Json& request) {
@@ -130,8 +140,9 @@ extern "C" ARKDPS_EXPORT int ArkDpsAndroidStart(const char* configuration) noexc
 
 extern "C" ARKDPS_EXPORT const char* ArkDpsAndroidReady() noexcept {
     std::unique_lock<std::mutex> lock(channel.serial,std::try_to_lock);
-    if(!lock || channel.hello.empty())return nullptr;
-    return channel.hello.c_str();
+    if(!lock)return nullptr;
+    if(channel.failure.reply[0])return channel.failure.reply;
+    return channel.initialized ? channel.hello.c_str() : nullptr;
 }
 extern "C" ARKDPS_EXPORT const char* ArkDpsAndroidRequest(const char* raw) noexcept {
     auto& c=channel;

@@ -604,6 +604,148 @@ def test_cli_start_failure_reports_readiness_and_optionally_continues_snapshots(
     assert calls[-1] == 'collector_close'
 
 
+@pytest.mark.parametrize('required', [True, False])
+def test_cli_reports_bound_observer_loss_before_ready_after_cleanup(tmp_path, monkeypatch, required):
+    from threading import Event
+    import mumu_diagnostics as diag
+
+    stub_git_and_clock(monkeypatch)
+    args = options(tmp_path)
+    args.require_events = required
+    closed = Event()
+    calls, probes, sidecars = [], [], []
+    owner = Collector(calls)
+    owner.adb_path, owner.serial = 'mock-adb', 'bound-device'
+    mc = owner.core.mc
+    mc.package, mc.process_instance = 'com.hypergryph.arknights', ('b' * 36, 55)
+    bound = diag.Target('mock-adb', 'bound-device', mc.package, mc.pid, *mc.process_instance)
+
+    class StartupLoss(LiveObserver):
+        def start(self):
+            self.mumu_attach_step = 'wait_ready'
+            self.target_detached = True
+            raise RuntimeError('observer disconnected')
+
+    def factory(adb, serial, **kwargs):
+        return CollectionSession(adb, serial, collector=owner, observer_factory=StartupLoss, **kwargs)
+
+    def inspect(target, when, live, confirmed, *, closing):
+        # A one-shot CLI may already be exiting when Android publishes the reason.
+        if not closed.wait(2) or closing.is_set():
+            raise AssertionError('diagnostics must not block session cleanup or cancel evidence early')
+        probes.append((target, confirmed))
+        return dict(mumu_android='15', mumu_evidence='exit_info', mumu_exit='self_exit', mumu_exit_code='zero')
+
+    def released(session, ok):
+        assert ok and calls[-1] == 'collector_close'
+        owner.core.mc = None
+        closed.set()
+
+    monkeypatch.setattr(diag, 'collect', inspect)
+    monkeypatch.setattr(diag, 'save_incident', lambda *args: sidecars.append(args))
+    monkeypatch.setenv('ARKDPS_DESKTOP_RUN_ID', 'c' * 32)
+    if required:
+        with pytest.raises(RuntimeError, match='observer disconnected'):
+            capture_cli.run_capture(args, session_factory=factory, after_session_close=released)
+    else:
+        assert capture_cli.run_capture(args, session_factory=factory, after_session_close=released)['samples'] == 1
+    assert (args.output_dir / 'READY.json').exists() is not required
+    assert probes == [(bound, False)] and not sidecars
+    raw = (args.output_dir / 'capture.jsonl').read_text(encoding='utf-8')
+    rows = [json.loads(line) for line in raw.splitlines()]
+    receipts = [row['data'] for row in rows if row['kind'] == 'mumu_incident']
+    assert len(receipts) == 1 and set(receipts[0]) == {'utc', 'details'}
+    assert receipts[0]['details'] == dict(mumu_stage='attaching', mumu_observer='detached',
+        mumu_attach='first_in_worker', mumu_attach_step='wait_ready', mumu_android='15',
+        mumu_evidence='exit_info', mumu_exit='self_exit', mumu_exit_code='zero')
+    assert 'bound-device' not in raw
+
+
+@pytest.mark.parametrize('case', [
+    'process_changed', 'startup_failure', 'unbound', 'read_failure', 'recovering', 'probe_unavailable',
+])
+def test_cli_loss_evidence_requires_bound_identity_and_preserves_outcome(tmp_path, monkeypatch, case):
+    from collector import ProcessChanged
+    import mumu_diagnostics as diag
+
+    stub_git_and_clock(monkeypatch)
+    args = options(tmp_path)
+    probes = []
+
+    class Loss(Session):
+        def connect(self):
+            mc = SimpleNamespace(pid=333, package='com.hypergryph.arknights',
+                                 process_instance=None if case == 'unbound' else ('b' * 36, 44))
+            self.collector = SimpleNamespace(core=SimpleNamespace(mc=mc), adb_path='mock-adb', serial='test')
+            self.observer = SimpleNamespace(target_detached=False)
+            self.audit('observer_starting', {'agent': 'first'})
+            if case == 'startup_failure':
+                self.audit('observer_error', {'mumu_attach_step': 'load_script'})
+                raise RuntimeError('startup failed')
+            self.event_status, self.event_error = 'ready', None
+            self.audit('observer_ready', {'mumu_attach_step': 'ready'})
+
+        def read(self):
+            self.observer.target_detached = True
+            self.android_recovering = case == 'recovering'
+            if case == 'process_changed':
+                raise ProcessChanged('bound process gone')
+            raise RuntimeError('read failed')
+
+    def inspect(target, when, live, confirmed, *, closing):
+        probes.append(confirmed)
+        if case == 'read_failure':
+            raise OSError('private diagnostic failure')
+        return dict(mumu_android='12', mumu_evidence='exit_info' if confirmed else 'process_check',
+                    mumu_exit='system' if confirmed else 'still_running')
+
+    monkeypatch.setattr(diag, 'collect', inspect)
+    if case == 'probe_unavailable':
+        def unavailable():
+            raise OSError('private diagnostic failure')
+        monkeypatch.setattr(diag, 'IncidentMonitor', unavailable)
+    message = dict(process_changed='bound process gone', startup_failure='startup failed').get(case, 'read failed')
+    with pytest.raises(RuntimeError, match=message):
+        capture_cli.run_capture(args, session_factory=Loss)
+    assert Loss.instances[-1].closed
+    assert probes == ([] if case in ('unbound', 'recovering', 'probe_unavailable') else [case == 'process_changed'])
+    summary = json.loads((args.output_dir / 'summary.json').read_text(encoding='utf-8'))
+    assert summary['error'].endswith(message)
+    raw = (args.output_dir / 'capture.jsonl').read_text(encoding='utf-8')
+    assert 'private diagnostic failure' not in raw
+    rows = [json.loads(line) for line in raw.splitlines()]
+    details = [row['data']['details'] for row in rows if row['kind'] == 'mumu_incident']
+    if case in ('startup_failure', 'process_changed'):
+        assert len(details) == 1
+        assert details[0]['mumu_exit'] == ('still_running' if case == 'startup_failure' else 'system')
+        assert details[0]['mumu_attach_step'] == ('load_script' if case == 'startup_failure' else 'ready')
+        assert details[0]['mumu_observer'] == ('failed' if case == 'startup_failure' else 'detached')
+    else:
+        assert not details
+
+
+def test_cli_pending_incidents_share_one_budget_and_never_write_late(monkeypatch):
+    from concurrent.futures import Future
+    import mumu_diagnostics as diag
+
+    tracker = diag.IncidentMonitor()
+    running, queued = Future(), Future()
+    assert running.set_running_or_notify_cancel()
+    tracker.jobs.extend((running, queued))
+    budgets, writes = [], []
+
+    def timeout(jobs, *, timeout):
+        budgets.append(timeout)
+        return set(), set(jobs)
+
+    monkeypatch.setattr(diag, 'wait', timeout)
+    tracker.finish_capture(lambda *args: writes.append(args))
+    assert len(budgets) == 1 and 0 < budgets[0] <= 6
+    assert tracker._closing.is_set() and queued.cancelled()
+    running.set_result({'late': True})
+    assert not writes
+
+
 def test_normal_cli_continues_after_event_gap(tmp_path, monkeypatch):
     stub_git_and_clock(monkeypatch)
     Session.failed = True

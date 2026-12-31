@@ -424,7 +424,7 @@ try{
  for(let i=0,n=classCount(im);i<n;i++){
   // A null row cannot be named. Required classes are still checked below;
   // null is neither a readiness signal nor permission to ignore bad metadata.
-  const k=classAt(im,i);if(probeAdapter.allowNullClassRows&&k.isNull())continue;
+  const k=classAt(im,i);if(k.isNull())continue;
 
   const name=className(k);
   if(settlementStudy)settlementStudy.consider(k,name);

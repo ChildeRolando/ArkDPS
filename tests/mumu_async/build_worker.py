@@ -72,10 +72,6 @@ def stage_fixture(stage, *, missing=False):
                      'arkdps::initialize(own_addresses()+source,budget,true);')
     transport = once(transport, '        adopt_locked();', '        own_world(ready);\n        adopt_locked();')
     transport = once(transport, '        c.retired=true;', '        unmap_fixture();\n        c.retired=true;')
-    transport = once(transport, '    } catch (...) {\n        try { retire_locked();',
-                     '    } catch (const std::exception& detail) {\n        try { retire_locked();')
-    transport = once(transport, 'c.hello=R"({"ready":false,"error":"Android native worker initialization failed"})";',
-                     'c.hello=Json{{"ready",false},{"error",std::string(detail.what()).substr(0,1000)}}.dump();')
     (stage / 'android_bridge.cpp').write_bytes(transport.encode('utf-8'))
     return key, writer
 
