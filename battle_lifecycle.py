@@ -2581,8 +2581,9 @@ class BattleSessions:
             if final_events:
                 self.event_status = 'recording' if defer else 'finished'
                 evidence = observation.events
-                self._consume_multiplayer(replace(observation, kind='sample') if defer else observation,
-                                          evidence['sequence'],
+                # Waiting for Destroy defers finish, not the terminal identity.
+                # A settlement screen must not replace the last combat roster.
+                self._consume_multiplayer(observation, evidence['sequence'],
                                           evidence['drain'], evidence['after'])
                 if not defer:
                     self._multiplayer_call('finish', self.adapter.last_game_time, complete=True)
