@@ -14,9 +14,18 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
+def _terminal_content(sample, publication):
+    """Keep all game facts, excluding only polling time and display revision."""
+    timing = {'read_ms', 'observed_at', 'captured_monotonic'}
+    raw = {k: v for k, v in sample.items() if k not in timing}
+    visible = {k: v for k, v in publication.items() if k not in timing and k != 'snapshot_revision'}
+    visible['statistics'] = {k: v for k, v in publication['statistics'].items() if k != 'snapshot_revision'}
+    return raw, visible
+
+
 def _verified_publications(records, battle, stage):
     """Match each visible sample to the independent read, before the later end record."""
-    current = None
+    current = terminal = None
     native = {}
     for record in records:
         kind, data = record['kind'], record['data']
@@ -27,12 +36,21 @@ def _verified_publications(records, battle, stage):
             continue
         require(current and current.get('kind') in ('sample', 'terminal'), 'unpaired Android publication')
         sample, clock = current['sample'], data['event_watermark']
-        require(sample['session'] == battle and sample['rows'] == data['native_rows']
+        require(type(sample) is dict and type(clock) is dict and type(data.get('statistics')) is dict
+                and sample['session'] == battle and sample['rows'] == data['native_rows']
                 and all(data.get(k) == sample.get(k) for k in ('native_session', 'frame', 'game_time'))
                 and data['battle_metadata'].get('stage_id') == sample['battle_metadata'].get('stage_id') == stage
                 and data['statistics']['hp_settlement_basis'] == 'atomic_hp_v8_ledger_only'
-                and type(clock['sequence']) is int and clock['sequence'] == current['events']['sequence'],
+                and type(clock.get('sequence')) is int,
                 'publication differs from the guarded Android sample')
+        # A finalizing display may refresh while waiting for Destroy. A poll
+        # without a new drain cannot certify any change, including attribution.
+        frozen = _terminal_content(sample, data) if current['kind'] == 'terminal' else None
+        if current.get('events') is None:
+            require(terminal is not None and frozen == terminal, 'unbound Android publication without events')
+        else:
+            require(clock['sequence'] == current['events']['sequence'], 'wrong Android publication sequence')
+            terminal = frozen
         current = None
         seen = set()
         for row in sample['rows']:

@@ -135,3 +135,38 @@ def test_smoke_rejects_incomplete_or_mismatching_evidence(tmp_path, smoke, fault
     write()
     with pytest.raises(ValueError, match=message):
         verify_smoke(tmp_path)
+
+
+@pytest.mark.parametrize('change', [None, 'amount', 'sequence', 'source', 'session', 'playing', 'first'])
+def test_terminal_poll_can_only_repeat_unchanged_fact_without_a_new_read(change):
+    from acceptance.verify_mumu_c8 import _verified_publications
+    from copy import deepcopy
+
+    sample = dict(rows=[dict(id='a', damage=4)], session='b', frame=17, game_time=.5,
+                  native_session='n', battle_metadata=dict(stage_id='s'))
+    visible = dict(sample, native_rows=sample['rows'], event_watermark=dict(sequence=5),
+                   statistics=dict(hp_settlement_basis='atomic_hp_v8_ledger_only', damage=4))
+    records = [dict(kind='lifecycle_observation', data=dict(kind='terminal', sample=sample, events=dict(sequence=5))),
+               dict(kind='published', data=visible)]
+    repeated = deepcopy(records)
+    observation, refresh = (item['data'] for item in repeated)
+    observation.update(events=None)
+    refresh['statistics']['snapshot_revision'] = 2
+    refresh['read_ms'] = observation['sample']['read_ms'] = 1
+    if change == 'amount':
+        refresh['statistics']['damage'] = 6
+    elif change == 'sequence':
+        refresh['event_watermark']['sequence'] = 6
+    elif change == 'source':
+        refresh['native_rows'][0]['id'] = 'b'
+    elif change == 'session':
+        observation['sample']['native_session'] = refresh['native_session'] = 'm'
+    elif change == 'playing':
+        observation['kind'] = 'sample'
+    elif change == 'first':
+        records = []
+    if change:
+        with pytest.raises(ValueError):
+            _verified_publications(records + repeated, 'b', 's')
+    else:
+        assert _verified_publications(records + repeated, 'b', 's') == set()

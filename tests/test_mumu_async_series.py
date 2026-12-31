@@ -454,3 +454,61 @@ def test_ordinary_opening_cannot_borrow_an_unproved_prefix(captured, fault):
         row.sample['guard']['end'] += 1
     with pytest.raises((StreamGap, BarrierBusy)):
         verified_native_battle_start(row.sample, window['drain'], window['after'], window=window)
+
+
+def split_publication(captured):
+    row = bracketed_opening(captured, overlap=True, deferred=True)
+    window = row.events
+    drain = window['drain']
+    # The publisher has seen the next callback. The bounded range stops at
+    # the two events covered by the earlier, independently guarded frame.
+    drain.update(sequence=3, native_publication=window['after']['native_publication'])
+    window['after']['ledger_coverage'] = deepcopy(drain['ledger_coverage'])
+    data = asdict(row)
+    audit, restored = tool['BattleSeries']().select(data, run_path(
+        str(ROOT / 'tools/audit_event_receipts.py'))['EventReceipts']())
+    batch = restored['events']['drain']
+    follow = dict(batch, after=2, through=4, sequence=4, hp_context=[], events=[
+        dict(kind='enemy_finish', sequence=3, frame=33, game_time=1.375),
+        dict(kind='enemy_finish', sequence=4, frame=34, game_time=1.5)])
+    return audit, restored, follow
+
+
+def test_audit_verifies_delivery_past_a_pending_publication(captured):
+    audit, row, follow = split_publication(captured)
+    window = row['events']
+    saved = deepcopy(window)
+    audit.add(window['drain'], window=window, sample=row['sample'])
+    assert audit.cursor == 2 and audit.coverage is None
+    with pytest.raises(ValueError, match='unreleased'):
+        audit.report()
+    audit.add(follow)
+    assert audit.report()['through'] == 4
+    assert audit.total['hits'] == 1 and window == saved
+
+
+@pytest.mark.parametrize('fault', ['proof', 'tip', 'publication', 'clock', 'skip', 'coverage', 'missing'])
+def test_audit_cannot_skip_clock_or_coverage_at_an_intermediate_publication(captured, fault):
+    audit, row, follow = split_publication(captured)
+    window = row['events']
+    batch = window['drain']
+    if fault == 'proof':
+        del window['ordinary_event_window']
+    elif fault == 'tip':
+        batch['sequence'] += 1
+    elif fault == 'publication':
+        batch['native_publication'] = {}
+    elif fault == 'clock':
+        follow['events'][0]['game_time'] += .01
+    elif fault == 'skip':
+        follow['after'] += 1
+        follow['events'].pop(0)
+    elif fault == 'coverage':
+        batch['ledger_coverage'] = deepcopy(batch['ledger_coverage'])
+        batch['ledger_coverage']['hits'] += 1
+        window['after']['ledger_coverage'] = deepcopy(batch['ledger_coverage'])
+    else:
+        follow.update(events=[], sequence=2, through=2)
+    with pytest.raises(ValueError):
+        audit.add(batch, window=window, sample=row['sample'])
+        audit.add(follow)

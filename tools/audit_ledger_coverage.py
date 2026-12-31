@@ -132,6 +132,7 @@ class LedgerAudit:
 
     def __init__(self):
         self.cursor = self.batches = self.notes = 0
+        self.pending_publication = None
         self.identity = self.coverage = None
         self.android_anchor = None
         self.counter_publication = None
@@ -189,19 +190,85 @@ class LedgerAudit:
         require(not self.rank_bound or self.rank_catalog == rank, 'rank catalog changed within a battle')
         self.rank_bound, self.rank_catalog = True, rank
 
-    def add(self, batch):
+    def _check_release(self, batch, window, sample):
+        """A read carries the publication tip but delivers only (after, through]."""
+        events = batch['events']
+        end = self.cursor + len(events)
+        require(type(batch['after']) is int and batch['after'] == self.cursor
+                and type(batch['through']) is int and batch['through'] == end
+                and type(batch['sequence']) is int and all(
+                    type(e['sequence']) is int and e['sequence'] == i
+                    for i, e in enumerate(events, self.cursor + 1)), 'noncontiguous release')
+        # The next guarded read starts after the previous closing mark.
+        # Its delivered range must contain all previously deferred callbacks.
+        clocks = {}
+        previous_tip = self.cursor
+        if self.pending_publication is not None:
+            prior, clocks, _ = self.pending_publication
+            previous_tip = prior['sequence']
+            require(previous_tip <= end, 'unreleased events from snapshot window')
+            clocks = clocks.copy()
+        tip = end
+        if window is not None and 'ordinary_event_window' in window:
+            from event_probe import contract_for
+            from event_stream import snapshot_cut
+            contract = contract_for(sample=sample, descriptor=window.get('probe_contract'))
+            mark = window['after']
+            require(snapshot_cut(sample, mark, contract, window) == end, 'wrong snapshot release bound')
+            tip = mark['sequence']
+            require(window['before']['sequence'] >= previous_tip
+                    and batch.get('native_publication') == mark.get('native_publication')
+                    and batch.get('ledger_coverage') == mark.get('ledger_coverage'),
+                    'release differs from verified publication')
+            for seq, frame, when in window['ordinary_event_window']['events']:
+                clocks[seq] = frame, when
+        require(batch['sequence'] == tip, 'noncontiguous release')
+        for event in events:
+            clock = clocks.pop(event['sequence'], None)
+            require(clock is None or clock == (event.get('frame'), event.get('game_time')),
+                    'delivery clock differs from event window')
+        return end, clocks
+
+    def add(self, batch, *, window=None, sample=None):
         require(batch.get('partial_damage_version') == 8 and batch.get('atomic_hp_settlement_version') == 8,
                 'expected v8 capability 8')
         identity = {key: batch.get(key) for key in IDENTITY}
         require(self.identity is None or identity == self.identity, 'scope changed')
         self.identity = identity
         events = batch['events']
-        end = self.cursor + len(events)
-        require(batch['after'] == self.cursor and batch['through'] == end == batch['sequence']
-                and all(type(e['sequence']) is int and e['sequence'] == i
-                        for i, e in enumerate(events, self.cursor + 1)), 'noncontiguous release')
+        end, pending = self._check_release(batch, window, sample)
         require(not batch.get('error') and batch.get('atomic_hp_pending_frames') == 0
                 and batch.get('transactions_open') == 0, 'unclosed release')
+        # Coverage is cumulative at the publisher's mark. Validate each mark
+        # exactly once, even when the next read advances past more than one hit.
+        notes = batch.get('hp_context', ())
+        if self.pending_publication is not None:
+            prior, _, sampled = self.pending_publication
+            tip = prior['sequence']
+            count = tip - self.cursor
+            early, later = [], []
+            for note in notes:
+                if note.get('kind') == 'atomic_hit_observation':
+                    require(type(note.get('commit_sequence')) is int, 'invalid observation position')
+                    (early if note['commit_sequence'] <= tip else later).append(note)
+                elif note.get('kind') == 'ledger_non_enemy_unit':
+                    calls = prior['ledger_coverage'].get('non_enemy_calls', 0)
+                    require(type(note.get('ordinal')) is int and type(calls) is int, 'invalid non-enemy ordinal')
+                    (early if note['ordinal'] <= calls else later).append(note)
+            sampled.update(self._consume(events[:count], early, tip))
+            self._verify_coverage(prior, sampled)
+            events, notes = events[count:], later
+            self.pending_publication = None
+        sampled = self._consume(events, notes, end)
+        self.batches += int(bool(batch['events']))
+        if pending:
+            require(type(batch.get('ledger_coverage')) is dict, 'missing coverage')
+            envelope = {k: batch.get(k) for k in ('sequence', 'ledger_coverage', *self.ISSUE_FIELDS)}
+            self.pending_publication = envelope, pending, sampled
+        else:
+            self._verify_coverage(batch, sampled)
+
+    def _consume(self, events, notes, end):
         decisions = preflight_settlements(events, 8, 8, baseline_sequence=self.cursor)
         hp, parts = decisions.hp, decisions.components
         originals = {e['sequence']: e for e in events if e['kind'] == 'damage_settlement'}
@@ -342,7 +409,7 @@ class LedgerAudit:
                     self.examples.append(dict(sequence=seq, commit=event['sequence'], target=hit['target_uid'],
                                               source=hit.get('source'), missing=sorted(gaps)))
         sampled = Counter()
-        for note in batch.get('hp_context', ()):
+        for note in notes:
             if note.get('kind') == 'ledger_non_enemy_unit':
                 self._non_enemy_sample(note, end)
                 continue
@@ -365,9 +432,8 @@ class LedgerAudit:
             sampled.update(k + '.' + v for k, v in sample.items())
             self.notes += 1
         self.cursor = end
-        self.batches += int(bool(events))
-        self._verify_coverage(batch, sampled)
         self.boundaries.add(events, bindings)
+        return sampled
 
     def _retired_write(self, note, body, hp, first_writes):
         """Tie the diagnostic to a denied finish. Never credit either endpoint."""
@@ -505,6 +571,9 @@ class LedgerAudit:
             self.unassigned_shields['targets'] += len(targets)
             self.issues['unassigned_shield_targets'] += len(targets)
 
+    ISSUE_FIELDS = ('unbound_hp_frames', 'overflowed_transactions', 'hp_context_dropped',
+                    'enemy_damage_unknown', 'damage_settlement_unlocalized_unknown')
+
     def _verify_coverage(self, batch, sampled):
         coverage = batch.get('ledger_coverage') or {}
         unapplied = coverage.get('unapplied', 0)
@@ -552,12 +621,12 @@ class LedgerAudit:
         self.nominal_bounds.close({key.partition('.')[2]: value for key, value in fresh.items()
                                    if key.startswith('nominal.')})
         self.coverage = coverage
-        for key in ('unbound_hp_frames', 'overflowed_transactions', 'hp_context_dropped',
-                    'enemy_damage_unknown', 'damage_settlement_unlocalized_unknown'):
+        for key in self.ISSUE_FIELDS:
             if batch.get(key):
                 self.issues[key] = max(self.issues[key], int(batch[key]))
 
     def report(self, *, include_observations=False):
+        require(self.pending_publication is None, 'unreleased events from snapshot window')
         require(self.coverage is not None, 'missing ledger coverage')
         if not self.total['hits'] and not self.total['unapplied']:
             self.issues['no_original_hits'] = 1
@@ -1051,7 +1120,7 @@ def audit_capture(files, history=None, *, expected_head=None, history_dir=None, 
                     require(drain['through'] == window['sequence'], 'window bound mismatch')
                     if data.get('kind') == 'sample':
                         audit.observe_catalog(window)
-                    audit.add(drain)
+                    audit.add(drain, window=window, sample=data.get('sample'))
                 else:
                     require(audit.cursor == window['sequence'], 'missing drain')
         require(path.stat().st_size > 0, 'empty part')
