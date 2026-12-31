@@ -23,8 +23,14 @@ static std::uint64_t thread_ns() {
     return std::uint64_t(t.tv_sec)*1000000000 + t.tv_nsec;
 }
 static std::string own_addresses() {
+    if(mapping!=MAP_FAILED || !owns_fixture())throw std::runtime_error("fixture reservation");
+    mapped_size=64*1024*1024;
+    mapping=mmap(nullptr,mapped_size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    const auto base=reinterpret_cast<std::uintptr_t>(mapping);
+    if(mapping==MAP_FAILED || base<65536 || base>0x7fffffffffffULL-mapped_size)
+        throw std::runtime_error("self-owned mapping unavailable");
     std::ostringstream out;
-    out << "const dllAddresses=[";
+    out << "globalThis.__ownedHeapBase=" << base << ";\nconst dllAddresses=[";
     for (auto fn : methods)
         out << "ptr('0x" << std::hex << reinterpret_cast<std::uintptr_t>(fn) << "'),";
     out << "];\n";
@@ -90,17 +96,9 @@ static void own_world(J& ready) {
         if (at<65536 || at>UINTPTR_MAX-length-65535) throw std::runtime_error("fixture overflow");
         first=std::min(first,at); last=std::max(last,at+length);
     }
-    first&=~std::uintptr_t(65535);
-    last=(last+65535)&~std::uintptr_t(65535);
-    if (first>=last || last-first>64*1024*1024 || mapping!=MAP_FAILED)
+    const auto base=reinterpret_cast<std::uintptr_t>(mapping);
+    if (mapping==MAP_FAILED || first>=last || first!=base || last>base+mapped_size)
         throw std::runtime_error("fixture bounds");
-    mapped_size=last-first;
-    auto* asked=reinterpret_cast<void*>(first);
-    mapping=mmap(asked,mapped_size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
-    if (mapping!=asked) {
-        unmap_fixture();
-        throw std::runtime_error("self-owned mapping unavailable");
-    }
     for (const auto& span : ranges) {
         const auto at=number(span.at("address"));
         const auto bytes=span.at("bytes").get<std::vector<std::uint8_t>>();
@@ -108,6 +106,8 @@ static void own_world(J& ready) {
     }
     if (DemandInstall(world,first,last))throw std::runtime_error("fixture recipe");
     ready["owned_mapped_bytes"]=mapped_size;
+    ready["owned_heap_bytes"]=last-first;
+    ready["owned_heap_base"]=base;
     ready["owned_plans"]=ready.at("contracts").size();
     ready["owned_edges"]=J::array();
     for(const auto& steps:routes)ready["owned_edges"].push_back(steps.size());

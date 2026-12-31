@@ -45,6 +45,7 @@ const dllAddresses=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(offset=>dllHelper.
     script = once(script, 'globalThis.__arkdpsSamplingCapturePlan=f.context.__arkdpsSamplingCapturePlan;',
                   'globalThis.__arkdpsSamplingCapturePlan=f.context.__arkdpsSamplingCapturePlan;\n'
                   "globalThis.__arkdpsAndroidPresence=f.vm.runInContext('__arkdpsAndroidPresence',f.context);")
+    script = once(script, 'let next = 0x10000;', 'let next = globalThis.__ownedHeapBase;')
     # No source templating of any of the six production inputs.
     assert files == json.JSONDecoder().raw_decode(script.split('const __files=', 1)[1])[0]
     return script, writer
@@ -56,7 +57,7 @@ def stage_fixture(stage, *, missing=False):
         raise ValueError('invalid test source delimiter')
     key = sha256(script.encode()).hexdigest()
     contents = ('#include "owned_worker.h"\nstatic constexpr char android_writer_hash[]="' + key
-                + '";\nstatic std::string android_writer = own_addresses()+R"OWNED(' + script + ')OWNED";\n')
+                + '";\nstatic constexpr char android_writer[]=R"OWNED(' + script + ')OWNED";\n')
     (stage / 'android_writer.h').write_bytes(contents.encode('utf-8'))
     (stage / 'owned_worker.h').write_bytes((HERE / 'owned_worker.h').read_bytes())
     methods = (HERE.parent / 'capture_demand_dll_helper.cpp').read_text('utf-8')
@@ -67,6 +68,8 @@ def stage_fixture(stage, *, missing=False):
     (stage / 'fixture_methods.h').write_bytes(methods.encode('utf-8'))
     transport = (android.HERE / 'android_bridge.cpp').read_text('utf-8')
     transport = once(transport, 'if(!configuration ||', 'if(!owns_fixture() || !configuration ||')
+    transport = once(transport, 'arkdps::initialize(source,budget,true);',
+                     'arkdps::initialize(own_addresses()+source,budget,true);')
     transport = once(transport, '        adopt_locked();', '        own_world(ready);\n        adopt_locked();')
     transport = once(transport, '        c.retired=true;', '        unmap_fixture();\n        c.retired=true;')
     transport = once(transport, '    } catch (...) {\n        try { retire_locked();',
