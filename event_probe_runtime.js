@@ -541,7 +541,7 @@ try{
  }catch(e){cfg.skillFinishError=String(e);}
  if(typeof probeAdapter.prepareCaptureMetadata==='function')probeAdapter.prepareCaptureMetadata({found,clock,skillF,mitigationMethods,skillCastStateMethods,characterLifecycleMethods,enemyEntryConfig,enemyStateMethods,terminalMethods,
   atomic_shield_copy:(atomicShieldCopyMethod!==null),
-  track_retirement_scope:true,
+  track_retirement_scope:true,track_execution_scope:true,
   ...(atomicSourceReferenceClasses?{source_reference:atomicSourceReferenceClasses}:{}),
   atomic_nominal_result:true});
 } finally {api('il2cpp_thread_detach','void',['pointer'])(thread);}
@@ -1764,6 +1764,10 @@ function recordHpTransfer(tx,ledger,write,hp,lifecycle){
  const owned=frame&&frame.uid===write.uid&&frame.targetId===write.key&&
   frame.scope.settlementDomainEntry?.id===write.evidence.target;
  if(ledger.lastHpAfter!==before)ledger.hpDiscontinuity??='transfer_opening_changed';
+ // Track the local resource path independently of the enclosing target audit.
+ // A frame can vouch only for its own consecutive, non-increasing writes.
+ if(owned&&(ledger.hpDiscontinuity||before!==(frame.lastDebitAfter??frame.hpEndpoints[0])||
+            delta>0||kind==='rebase'&&delta!==0))frame.flowConflict=true;
  ledger.lastHpAfter=hp;
  if(kind==='rebase')ledger.totalMaxHpRebase+=delta;
  else if(delta>0)ledger.totalHpHeal+=delta;
@@ -1957,7 +1961,8 @@ function atomicFrameEnter(scope,hpBefore,threadId,damageType){
   {
    frame.hpSpan=[tx.transfers.length,null];
    frame.hpEndpoints=[Number.isFinite(hpBefore)?hpBefore:null,null];
-   if(hpBefore!==ledger.lastHpAfter)ledger.hpDiscontinuity??='entry_balance_changed';
+   if(frame.parentFrameId)frame.openingBound=Number.isFinite(hpBefore)&&hpBefore===ledger.lastHpAfter;
+  if(hpBefore!==ledger.lastHpAfter)ledger.hpDiscontinuity??='entry_balance_changed';
   }
   {
    frame.componentActivityEpoch=ledger.componentActivityEpoch??0;
@@ -1974,14 +1979,19 @@ function atomicFrameEnter(scope,hpBefore,threadId,damageType){
   {
    const subject=ledger.subject??=domain;
    if(!uid||domain?.kind!=='potential'||!domain.klass||!domain.id||domain.uid!==frame.uid||
-      subject.id!==domain.id||!subject.klass?.equals(domain.klass))ledger.hpDiscontinuity??='target_identity_changed';
+      subject.id!==domain.id||!subject.klass?.equals(domain.klass)){
+    frame.executionConflict=true;
+    ledger.hpDiscontinuity??='target_identity_changed';
+   }
    const closed=ledger.retirement;
    if(writer&&(!closed||!writer.atomicCompleted||!writer.superseded||writer.atomicTx!==tx||
       writer.thread!==threadId||writer.atomicFinishSequence!==closed.sequence))
     ledger.hpDiscontinuity??='pending_writer_overlap';
    if(closed&&(hpBefore!==0||closed.cid!==domain?.id||closed.uid!==frame.uid||
-      !sameMitigationTime(scope.when,closed.when)||!matchesOpeningAutoChessScope(scope,closed.when)))
+      !sameMitigationTime(scope.when,closed.when)||!matchesOpeningAutoChessScope(scope,closed.when))){
+    frame.executionConflict=true;
     ledger.hpDiscontinuity??='retired_target_changed';
+   }
    if(root&&root.targetId!==frame.targetId)atomicOpenTargetWindow(frame,ledger,domain,hpBefore,enclosing,writer);
   }
 
@@ -1989,6 +1999,11 @@ function atomicFrameEnter(scope,hpBefore,threadId,damageType){
   // The parent's zero movement cannot be certified by an untracked call.
   if(frame.parentFrameId){
    const parent=tx.stack.at(-1),ref=parent.scope.hitReference;
+   // Match direct calls to the raw stack before interpreting their effect.
+   // A filtered or unreadable Apply must not be assumed to be harmless.
+   if(ref&&enclosing?.at(-2)===parent.scope&&frame.uid&&frame.targetId&&
+      ((frame.uid===parent.uid)===(frame.targetId===parent.targetId)))
+    ref.boundChildren=(ref.boundChildren??0)+1;
    if(ref&&frame.uid&&frame.uid!==parent.uid&&frame.targetId!==parent.targetId)
     ref.otherChildren=(ref.otherChildren??0)+1;
    // child_calls counts immediate children only. A deeper A -> B -> A
@@ -2077,11 +2092,12 @@ function hitReferenceOpen(frame){
  const ref=scope.hitReference={applyOpen:hitReferenceBits(scope.mod,scope.atomicSourceReference?.hitAccumulator),
   unitAttempts:0,units:0,executions:0,assignments:0};
  if(studyApplyResults)ref.studyEntry=studySignedResult(scope);
- // The modifier snapshot already contains the signed delta. Its endpoints
- // can contradict a non-settlement, never substitute for a resource write.
- if(scope.atomicNominalEntryBits!==undefined)try{
+ // Both values are in the held modifier. The signed result can corroborate
+ // a sequence of real owned writes, but can never create a movement.
+ try{
   ref.deltaOpen=fixedBits(scope.mod.add(0x48).readS64());
- }catch(_){/* Missing endpoints cannot establish non-settlement. */}
+  ref.offer=scope.offerBits??fixedBits(scope.mod.add(0x30).readS64());
+ }catch(_){/* No independent execution receipt. */}
 }
 function hitReferenceBlock(ref,call,args){
  if(ref.units!==1||ref.unitClose!==undefined)ref.unscoped=true;
@@ -2308,9 +2324,11 @@ function ledgerGapReasons(frame,ledger,target){
 }
 function ledgerCoverage(){
  const {hits,unapplied,gaps,orphanTargets,orphanHp,nonEnemyCalls,nonEnemySamples}=hitReferenceSamples;
- return {version:1,hits,...(unapplied?{unapplied}:{}),gaps:{...gaps},orphan_targets:orphanTargets,orphan_hp:orphanHp,
+ return {version:1,hits,...(hits?{history_version:1}:{}),...(unapplied?{unapplied}:{}),
+  gaps:{...gaps},orphan_targets:orphanTargets,orphan_hp:orphanHp,
   ...(nonEnemyCalls?{non_enemy_calls:nonEnemyCalls,non_enemy_samples:nonEnemySamples}:{}),
   ...(hitReferenceSamples.retries?{retired_writes:{...hitReferenceSamples.retries}}:{}),
+  ...(hitReferenceSamples.execution?{execution:{...hitReferenceSamples.execution}}:{}),
   output_observer:outputObserverAvailable};
 }
 // Only the discretionary opening samples compete for room. Keep the same
@@ -2337,6 +2355,13 @@ function publishHitReference(frame,ledger,bodySequence,target){
  report.hits++;
  const fact=frame.publishedFact;
  if(fact?.unapplied){report.unapplied++;return;}
+ // Keep transaction gaps distinct from the independent original receipts.
+ // These diagnostic counters are never used to decide a payment.
+ if(fact?.execution){
+  const count=report.execution??={hp:0,amount:0};
+  if(!target.verified)count.hp++;
+  if(!fact.nominal&&fact.execution.offer!==null)count.amount++;
+ }
  const closed=target.verified&&fact?.hit_accumulator&&fact.nominal&&fact.terminal&&fact.mitigation;
  const lane=closed?(ref.unitClose>0n?'positive':'zero'):'unverified';
  let gaps=null,novel=false;
@@ -2575,6 +2600,47 @@ function atomicRootNeedsReceipt(tx){
   if(frame.atomicHpEvent||atomicUnassignedWrite(frame)||atomicResourceObservation(tx,frame))return true;
  return false;
 }
+// The same equation applies to every original, regardless of survival,
+// target count, sibling order, damage school and the availability of a
+// formula. The caller may omit the extra receipt when both axes already
+// have independent authority. Committed HP always comes from leaf writes.
+function executionReceipt(frame,ledger,fact){
+ const s=frame.scope,ref=s.hitReference,u=fact.hit_accumulator,c=frame.componentCapture;
+ const hp=frame.atomicHpDebit,first=frame.firstDebit,last=frame.lastDebit;
+ if(!(hp>0)||!c?.identity_verified||c.cancel!==0||!ref?.returned||!u||!fact.source_instance_uid||
+    !Number.isSafeInteger(first)||!Number.isSafeInteger(last)||frame.flowConflict||
+    s.mitigationModifierReused||s.nestedModifierConflict||s.resourceIdentityUncertain||
+    s.settlementDomainUncertain||s.nestedCrossThreadActivity||frame.executionConflict||
+    (ref.nested??0)!==(ref.boundChildren??0)||!ledger.consistentUid||!ledger.uid||ledger.crossThreadDirty||
+    ledger.audit.unattributed_hp_debit!==0||ledger.audit.unbound_hp_debit!==0||
+    ledger.audit.total_hp_debit!==ledger.audit.attributed_hp_debit||
+    ledger.audit.event_bound_hp_debit!==ledger.audit.attributed_hp_debit||
+    ledger.writerPending||!Number.isSafeInteger(ref.unitAt)||ref.unitAt<frame.hpSpan[0]||ref.unitAt>first||
+    frame.hpEndpoints[1]!==frame.lastDebitAfter||frame.hpEndpoints[0]-frame.hpEndpoints[1]!==hp||
+    !Number.isSafeInteger(hp*4294967296)||ref.deltaOpen!==0n||ref.signed!==-BigInt(hp*4294967296))
+  return null;
+ // A callback is not a second movement. Require every observed boundary of
+ // the writer to agree with its own closing balance, including the return.
+ const life=ledger.retirement,check=ledger.retirementCheck;
+ if(life?.owner===frame.frameId){
+  if(life.writer||life.invalidated||!fact.terminal||life.index!==last)return null;
+  if(check&&(check.issue||check.cut||check.pending||check.depth||check.writerHp!==frame.lastDebitAfter||
+     check.edges.at(-1)?.[0]!==0||check.edges.at(-1)[2]!==frame.frameId||
+     check.edges.some(e=>e[2]===null||e[3]!==frame.lastDebitAfter||
+      e[0]<0&&check.edges[-e[0]-1][2]!==e[2])))
+   return null;
+  if(ledger.interruption&&!check)return null;
+ }
+ // Each side must agree with its own witness. Unit may legitimately
+ // transform the offer. With absorption only the first layer owns incoming.
+ const raw=c.amount*4294967296,input=u.unit_input*4294967296;
+ const priced=!fact.nominal&&c.details_status==='eligible'&&ref.unitClose===0n&&!fact.shield_layers?.length&&
+  c.amount>0&&Number.isSafeInteger(raw)&&Number.isSafeInteger(input)&&
+  ref.offer>0n&&ref.offer===BigInt(input)&&c.amount===u.unit_output;
+ return {version:1,completed:true,cancel:0,unit_return_at:ref.unitAt,
+         signed_open:String(ref.deltaOpen),signed_close:String(ref.signed),
+         offer:priced?String(ref.offer):null,remainder:priced?String(raw):null};
+}
 function atomicEmitHpCommit(tx,scope,end,rootId,unboundDebits){
 
  const pending=Array.from(tx.frames.values()).filter(frame=>frame.atomicHpEvent);
@@ -2628,7 +2694,7 @@ function atomicEmitHpCommit(tx,scope,end,rootId,unboundDebits){
   const check=ledger.retirementCheck;
   if(check?.edges.length){
    const {finish,edges}=check;
-   (writeWindows??=[]).push({version:1,target:ledger.index,origin:finish.index,
+   (writeWindows??=[]).push({version:check.childScope?2:1,target:ledger.index,origin:finish.index,
     sequence:finish.sequence,owner:finish.owner,cut:!!check.cut,edges});
   }
  }
@@ -2657,7 +2723,7 @@ function atomicEmitHpCommit(tx,scope,end,rootId,unboundDebits){
   if(interval&&targets[frame.targetIndex].verified)intervals.push(interval);
  }
  const components=[];
- let componentBytes=2,componentOmitted=0,omittedFrames;
+ let componentBytes=2,componentOmitted=0,omittedFrames,executions;
 
  if(complete)for(const frame of tx.frames.values()){
   if(!frame.componentFact||!frame.atomicEventBound){
@@ -2669,26 +2735,32 @@ function atomicEmitHpCommit(tx,scope,end,rootId,unboundDebits){
   }
   const fact=frame.componentFact.unapplied?frame.componentFact:
    {...frame.componentFact,shield_layers:atomicShieldComponentFacts(frame)};
+  let supplement;
   if(fact.unapplied){
    if(!targets[frame.targetIndex].verified||frame.shieldComponentIssue||frame.shieldCopyPending||
       frame.shieldLayers?.length)continue;
   }else{
    if(fact.nominal?.method==='shield_incoming'&&!fact.shield_layers?.length){fact.nominal=null;fact.mitigation=null;}
-   {
-    if(!targets[frame.targetIndex].verified)fact.terminal=null;
-   }
    // A later frame can invalidate a shared layer. It cannot validate a
    // formerly absent receipt, nor turn a positive amount into explicit zero.
    if(fact.hit_accumulator&&(frame.shieldComponentIssue||frame.shieldCopyPending||
       (fact.shield_layers?.length??0)!==frame.scope.hitReference.assignments)){
     fact.hit_accumulator=null;frame.scope.hitReference.stage='layer_invalidated';
    }
-   // An accumulator alone cannot turn an offer into a payment, even
-   // when the HP ledger only lost continuity after this frame closed.
+   const verified=targets[frame.targetIndex].verified;
+   if(!verified||!fact.nominal){
+    const receipt=executionReceipt(frame,ledger,fact);
+    if(receipt&&(!verified||receipt.offer!==null))supplement={...fact,execution:receipt};
+   }
+   if(!verified)fact.terminal=null;
+   // First reserve all existing facts. Supplementary evidence may not
+   // displace the original proof, a sibling or any unassigned observation.
    if(fact.nominal?.match&&
-      (fact.nominal.method==='formula_matched_result'&&!(frame.atomicHpDebit>0&&targets[frame.targetIndex].verified)||
-       fact.nominal.match.unit_return_at!==undefined&&(!fact.hit_accumulator||!targets[frame.targetIndex].verified))){
-    if(fact.nominal.method==='shield_incoming')delete fact.nominal.match;
+      (fact.nominal.method==='formula_matched_result'&&!(frame.atomicHpDebit>0&&verified)||
+       fact.nominal.match.unit_return_at!==undefined&&(!fact.hit_accumulator||!verified))){
+    if(fact.nominal.method==='shield_incoming'){
+     fact.nominal={...fact.nominal};delete fact.nominal.match;
+    }
     else{
      if(!targets[frame.targetIndex].verified)frame.withheldNominal=true;
      fact.nominal=null;
@@ -2705,6 +2777,7 @@ function atomicEmitHpCommit(tx,scope,end,rootId,unboundDebits){
 
    continue;
   }
+  if(supplement)(executions??=[]).push([components.length,frame,supplement,next-componentBytes-(components.length?1:0)]);
   components.push(fact);componentBytes=next;
   frame.publishedFact=fact;
  }
@@ -2733,6 +2806,12 @@ function atomicEmitHpCommit(tx,scope,end,rootId,unboundDebits){
   // Capacity can drop optional detail, never the root and its HP journal.
   // The frame references are negative evidence only, including when no
   // original was present. One reference per omitted payload at most.
+ }
+ if(executions)for(const [index,frame,extended,reserved] of executions){
+  const next=atomicComponentBudgetAfter(extended,componentBytes-reserved,false);
+  if(next>atomicComponentLimit)continue;
+  components[index]=frame.publishedFact=extended;
+  componentBytes=next;
  }
  const receipt=record(null,'atomic_hp_commit',0,end,{method:'atomic_hp_commit',atomic_hp_commit:{
   version:8,root_frame_id:rootId,complete,targets,frames,intervals,components,
@@ -2856,6 +2935,27 @@ function atomicTargetWindowsConserve(ledger){
 // Hook A exit: pop frame. When the root frame closes, run the single
 // conservation check per touched target and attach the certificate to each
 // frame's pending hit resolution.
+// A child can share its parent's subject without sharing its payment.
+// Resolve on scope exit, when the actual interval (including descendants)
+// is known. A debit followed by a refund is not an empty interval.
+function closeExecutionInterval(tx,frame,ledger,end){
+ const s=frame.scope,ref=s.hitReference;
+ const opaque=!ref||(ref.nested??0)!==(ref.boundChildren??0);
+ const neutral=!opaque&&!frame.executionConflict&&frame.openingBound&&ledger?.consistentUid&&String(frame.uid)===ledger.uid&&
+  !s.nestedModifierConflict&&!s.mitigationModifierReused&&!s.nestedCrossThreadActivity&&
+  !s.resourceIdentityUncertain&&!s.settlementDomainUncertain&&!frame.flowConflict&&
+  !frame.atomicHpDebit&&!frame.atomicShieldDebit&&(ledger.lastTransfer??-1)<frame.hpSpan[0]&&
+  frame.hpEndpoints[0]===frame.hpEndpoints[1]&&frame.hpEndpoints[1]===ledger.lastHpAfter&&
+  sameMitigationTime(s.when,end)&&matchesOpeningAutoChessScope(s,end);
+ // Also cover A -> B -> A. A foreign subject may have its own transfers.
+ for(const parent of tx.stack){
+  if(opaque)parent.executionConflict=true;
+  if(parent.targetIndex!==frame.targetIndex)continue;
+  if(!neutral||!sameMitigationTime(parent.scope.when,s.when)||
+     parent.uid!==frame.uid||parent.targetId!==frame.targetId)
+   parent.executionConflict=true;
+ }
+}
 function atomicFrameExit(scope,end){
  if(stopped||fatal||!sameAtomicScope(scope.when))return;
  const closingId=scope.atomicFrameId??scope.atomicBoundaryId;
@@ -2895,6 +2995,7 @@ function atomicFrameExit(scope,end){
    frame.hpEndpoints[1]=closing;
    if(!Number.isFinite(closing)||closing!==ledger.lastHpAfter)ledger.hpDiscontinuity??='child_exit_balance_changed';
   }
+  closeExecutionInterval(tx,frame,ledger,end);
   // Nothing is reread here. An unfinished wrapper can still transfer this
   // debit to another scope. In that case a later close cannot seal it.
   if(frame.atomicHpDebit>0&&frame.atomicHpEvent&&ledger&&frame.hpEndpoints[1]>0&&
@@ -3712,6 +3813,7 @@ function captureMitigation(scope,source){
  const type=scope.mod.add(0x68).readS32();
  if(!mitigationDamageType(type)||(source.isNull()&&type!==5))return;
  const raw=fixedBits(scope.mod.add(0x30).readS64());
+ scope.offerBits=raw;
  scope.mitigation=takeFormulaDamage(scope,source,type,raw);
  {
   const matched=scope.mitigation?.nominalMatch;
@@ -3738,7 +3840,19 @@ function atomicFormulaNominalMatch(scope,frame,hit,end,amount,accumulator,throug
  // With no debit only a fully absorbed, zero remainder can close this path.
  if(!accumulator||(accumulator.unit_return_bits!=='0')!==throughShield||
     raw>BigInt(Number.MAX_SAFE_INTEGER)||final>BigInt(Number.MAX_SAFE_INTEGER)||
-    accumulator.unit_input!==Number(raw)/4294967296||accumulator.unit_output!==amount)return null;
+    accumulator.unit_output!==amount)return null;
+ if(accumulator.unit_input!==Number(raw)/4294967296){
+  // Apply may transform its uniquely matched offer before its sole Unit.
+  // Require a second unchanged pair (Unit in/out and Apply out), a real
+  // debit, and no intervening layer. Never infer this edge from HP loss.
+  const ref=scope.hitReference;
+  if(throughShield||matched.factory||raw===final||!(frame.atomicHpDebit>0)||
+     scope.settlementAnchor?.explicitNull||scope.resourceIdentityUncertain||
+     ref.offer!==raw||frame.executionConflict||scope.nestedModifierConflict||
+     (ref.nested??0)!==(ref.boundChildren??0)||accumulator.blocks.length||
+     accumulator.unit_input!==amount)return null;
+  match.unit_value_bits=String(final);
+ }
  const at=scope.hitReference.unitAt,limit=frame.firstDebit??(final===0n?frame.hpSpan[1]:-1);
  if(!Number.isSafeInteger(at)||at<frame.hpSpan[0]||at>limit)return null;
  return {...match,unit_return_at:at};
@@ -4275,17 +4389,25 @@ function hpObservationIo(edge,enemy){
 // boundaries separate from the transfer stream. Never assume that equal
 // endpoints describe the unobserved interior of the notification.
 function retirementMismatch(check,reason,hp=null,scopeState=null){
- // Diagnostic only. Retain the first conflicting field, with no live object.
- if(!check.ledger.hpDiscontinuity)check.issue??={reason,hp:Number.isFinite(hp)?hp:null,
+ // Keep a boundary mismatch even when the first interruption was only
+ // the presence of a callback. Inner wrappers have no edge of their own.
+ check.issue??={reason,hp:Number.isFinite(hp)?hp:null,
   ...(scopeState?{scope_state:scopeState}:{})};
  return null;
 }
-function retirementEndpoint(check,receiver,io,entry){
+function retirementEndpoint(check,receiver,io,entry,writer){
  const {ledger,finish}=check,write=finish.writer,{enemy,key,atomicTx:tx}=write;
  if(receiver.threadId!==tx.thread||atomicTransactions.get(atomicTxKey(null,tx.thread))!==tx||
     enemyHpWrites.get(key)!==write||ledger.retirement!==finish||ledger.crossThreadDirty||
     finish.invalidated||!ledger.consistentUid||ledger.lastHpAfter!==0||
-    atomicTopFrameForTarget(tx,key)?.frameId!==finish.owner)return retirementMismatch(check,'owner');
+    !tx.stack.includes(tx.frames.get(finish.owner)))return retirementMismatch(check,'owner');
+ const active=atomicTopFrameForTarget(tx,key);
+ if(!active||active.uid!==finish.uid)return retirementMismatch(check,'owner');
+ // Preserve the actual nested frame. Only the original may close the writer.
+ if(active.frameId!==finish.owner){
+  if(writer)return retirementMismatch(check,'owner');
+  check.childScope=true;
+ }
  io??=hpObservationIo(entry?'entry':'leave',enemy);
  const values=io.clock();
  const when=validatedClockValues(values[0],values[1],values[2],false,true,values[3]);
@@ -4318,7 +4440,7 @@ function retirementEndpoint(check,receiver,io,entry){
 function retirementBoundary(check,receiver,io,tag){
  const {ledger,finish}=check,write=finish.writer,tx=write.atomicTx;
  let hp=null;
- try{hp=retirementEndpoint(check,receiver,io,tag>0);}
+ try{hp=retirementEndpoint(check,receiver,io,tag>0,tag===0);}
  catch(_){retirementMismatch(check,'unavailable');}
  if(hp!==0)retirementMismatch(check,'hp',hp);
  // Positive tags open calls, negative tags close that 1-based row. Zero
@@ -4357,6 +4479,7 @@ function closeRetirementCheck(check,receiver,io,writer){
  const outer=writer&&check.finish.writer.outerWriter;
  // Each wrapper must close, even though only the outermost one ends the window.
  const hp=outer?retirementWrapperHp(check,receiver,io):retirementBoundary(check,receiver,io,writer?0:-pending.row);
+ if(outer&&hp!==0)retirementMismatch(check,'hp',hp);
  if(hp!==0)ledger.hpDiscontinuity??=writer?'retirement_return':'retirement_close';
  if(writer){if(!outer)check.writerHp=hp;return;}
  if(receiver.retry)receiver.retry.sample.after=hp;
@@ -4366,7 +4489,7 @@ function closeRetirementCheck(check,receiver,io,writer){
  check.pending=pending.parent;check.depth--;
 }
 function retirementWrapperHp(check,receiver,io){
- try{return retirementEndpoint(check,receiver,io,false);}
+ try{return retirementEndpoint(check,receiver,io,false,true);}
  catch(_){return retirementMismatch(check,'unavailable');}
 }
 function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null){
@@ -4382,7 +4505,8 @@ function applyHpEntry(receiver,args,io,label,attributeChange,enemyOverride=null)
   const existing=enemyHpWrites.get(key);
   const checked=existing?.atomicFinishWhen&&existing.thread===receiver.threadId&&
    openRetirementCheck(receiver,io,existing,attributeChange?1:label==='Entity.SetHpInternalDirectly'?3:2);
-  const retry=atomicObserveTargetActivity(key,cause,receiver.threadId,checked&&attributeChange?existing.atomicTx:null);
+  const simpleNotification=checked&&attributeChange&&!receiver.retirementEdge?.check.childScope;
+  const retry=atomicObserveTargetActivity(key,cause,receiver.threadId,simpleNotification?existing.atomicTx:null);
   if(retry){
    receiver.retry=retry;
    if(receiver.retirementEdge)retry.sample.before=receiver.retirementEdge.hp;
@@ -5125,6 +5249,13 @@ for(const m of cfg.methods.filter(shouldObserveCallback)){
     }
     if(this.name==='Entity.ApplyModifier'){
      if(studyApplyResults)studyApplyExit(this,result);
+     const ref=this.hitReference;
+     if(ref?.deltaOpen===0n&&ref.units===1&&ref.unitAt!==undefined)try{
+      if((result.toInt32()&255)===1){
+       ref.signed=fixedBits(this.mod.add(0x48).readS64());
+       ref.returned=true;
+      }
+     }catch(_){/* Absent result leaves existing independent axes intact. */}
      if(this.settlementDomainEntry?.type===null)return;
      const targetType=this.mod.add(0x60).readS32(),type=this.mod.add(0x68).readS32();
      if(closedSource&&ledgerResourceTarget(this))

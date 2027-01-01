@@ -57,6 +57,7 @@ class _MovementEvidence:
     hp_gap: bool
     hp_reconciled: bool
     closed: dict | None = None
+    nested_conflicts: set = field(default_factory=set)
 
     def observed_amount(self, owner):
         """Sum of observed deductions only. Zero observations do not certify zero damage."""
@@ -137,6 +138,15 @@ def _require_writer_order(steps, edges):
     _require(edge is None, 'impossible writer order')
 
 
+def _descendant(nodes, frame, ancestor):
+    # The caller has replayed and bounded the tree (depth <= 32).
+    while frame:
+        frame = nodes[frame]['parent_frame_id']
+        if frame == ancestor:
+            return True
+    return False
+
+
 def _replay_write_windows(body, nodes, trace, owner_steps):
     """Bind post-finish calls to their writer without creating balance entries.
 
@@ -150,7 +160,7 @@ def _replay_write_windows(body, nodes, trace, owner_steps):
     for window in windows:
         _require(type(window) is dict and window.keys() == {
             'version', 'target', 'origin', 'sequence', 'owner', 'cut', 'edges'}
-            and type(window['version']) is int and window['version'] == 1
+            and type(window['version']) is int and window['version'] in (1, 2)
             and type(window['cut']) is bool, 'invalid writer window')
         target, origin, owner = window['target'], window['origin'], window['owner']
         _require(_integer(target, zero=True) and _integer(origin, zero=True)
@@ -171,7 +181,9 @@ def _replay_write_windows(body, nodes, trace, owner_steps):
                      and (frame is None or _integer(frame) and frame in nodes
                           and nodes[frame]['target_index'] == target
                           and nodes[frame]['hp_span'][0] <= position <= nodes[frame]['hp_span'][1])
-                     and (hp is None or frame == owner and _number(hp, positive=True) and hp < 1e9),
+                     and (hp is None or (frame == owner or window['version'] == 2
+                          and tag != 0 and frame is not None and _descendant(nodes, frame, owner))
+                          and _number(hp, positive=True) and hp < 1e9),
                      'invalid writer boundary')
             cursor = position
             if tag > 0:
@@ -438,6 +450,9 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
     # Sequence bounds follow the actual traversal, including nested returns
     # and linked observations, even when a component was omitted for space.
     order, entry_positions, bounds = [fresh_floor], {}, {}
+    # Validate nested intervals independently even on an interrupted target.
+    # Do not promote them to ordinary stationary or verified frames.
+    nested_conflicts = set()
     last_change = [-1] * len(targets)
     cursor, remaining = 0, MAX_FRAMES
     hp_gap = False
@@ -559,6 +574,11 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             return
         outer = active[index][0]
         active[index].pop()
+        if active[index] and (last_change[index] >= node['hp_span'][0]
+                              or node['hp_endpoints'][0] != node['hp_endpoints'][1]
+                              or node['hp_endpoints'][1] != balances[index][0]
+                              or node.get('hp_loss', 0) != 0):
+            nested_conflicts.update(active[index])
         if owner_steps is not None:
             owner_steps[index].append((cursor, active[index][-1] if active[index] else None))
         if node['hp_endpoints'][1] is None or node['hp_endpoints'][1] != balances[index][0]:
@@ -649,6 +669,8 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             if endpoints[0] is None or endpoints[0] != balances[index][0]:
                 trace.interrupt(index, cursor, 'opening')
         chain = active.setdefault(index, [])
+        if chain and (not same_instance or endpoints[0] is None or endpoints[0] != balances[index][0]):
+            nested_conflicts.update(chain)
         if index != primary and targets[index]['verified']:
             # One outer owner for this instance. Intervening frames on other
             # targets neither open a new window nor release this one.
@@ -687,7 +709,81 @@ def replay_transfers(body, nodes, fresh_floor, stop_sequence, bind=None, retire=
             _require(not target['verified'], 'target differs from its transfer journal')
     if 'write_windows' in body:
         _replay_write_windows(body, nodes, trace, owner_steps)
-    return _MovementEvidence(debits, linked, stationary, bounds, hp_gap, reconciled, closed)
+    return _MovementEvidence(debits, linked, stationary, bounds, hp_gap, reconciled, closed, nested_conflicts)
+
+
+def execution_owners(body, nodes, movements):
+    """Verify each original's resource path separately from target continuity.
+
+    Transfers have already been replayed on the owner stack. A signed return
+    can corroborate those debits, never replace them. Interleaved writes for
+    other subjects do not affect this path. Work is linear in the commit.
+    """
+    facts = body.get('components')
+    _require(type(facts) is list and len(facts) <= MAX_FRAMES, 'invalid component count')
+    balances = {}
+    for fact in facts:
+        if type(fact) is not dict or 'execution' not in fact:
+            continue
+        owner = fact.get('frame_id')
+        _require(_integer(owner) and owner in nodes and owner not in balances, 'invalid execution owner')
+        frame, proof = nodes[owner], fact['execution']
+        _require(owner not in movements.nested_conflicts, 'conflicting nested execution')
+        _require(frame['target_index'] is not None, 'execution has no target')
+        target = body['targets'][frame['target_index']]
+        _require(target['unattributed_hp_debit'] == target['unbound_hp_debit'] == 0
+                 and target['total_hp_debit'] == target['attributed_hp_debit'] == target['event_bound_hp_debit'],
+                 'execution has an unallocated debit')
+        debit = movements.observed_debits.get(owner)
+        _require(body['complete'] and fact.get('version') == 9 and debit and debit.total > 0
+                 and frame['hp_loss'] == debit.total and frame['event_sequence'] is not None
+                 and _integer(fact.get('source_instance_uid')) and frame['source']
+                 and type(fact.get('hit_accumulator')) is dict, 'unbound execution')
+        _require(type(proof) is dict and proof.keys() == {'version', 'completed', 'cancel',
+                 'unit_return_at', 'signed_open', 'signed_close', 'offer', 'remainder'}
+                 and _integer(proof['version']) and proof['version'] == 1 and proof['completed'] is True
+                 and type(proof['cancel']) is int and proof['cancel'] == 0
+                 and _integer(proof['unit_return_at'], zero=True)
+                 and frame['hp_span'][0] <= proof['unit_return_at'] <= debit.first,
+                 'invalid execution order')
+        raw = debit.total * (1 << 32)
+        _require(raw <= MAX_SAFE and int(raw) == raw and proof['signed_open'] == '0'
+                 and proof['signed_close'] == str(-int(raw)), 'execution contradicts HP writes')
+        balances[owner] = frame['hp_endpoints'][0]
+    if not balances:
+        return ()
+    for owner, kind, before, after, ref in body['transfers']:
+        if owner not in balances:
+            continue
+        _require(before == balances[owner] and 0 <= after <= before
+                 and (kind != 'rebase' or before == after), 'disconnected execution')
+        if kind == 'finish':
+            seq = ref['sequence'] if type(ref) is dict else ref
+            _require(movements.linked.get(seq) == owner, 'unbound execution observation')
+        balances[owner] = after
+    for owner, closing in balances.items():
+        node = nodes[owner]
+        _require(node['hp_endpoints'][1] == closing and node['hp_endpoints'][0] - closing == node['hp_loss'],
+                 'unbalanced execution')
+    # Writer calls are observations only. Any conflict or open edge vetoes
+    # the owner concerned without imposing a decision on unrelated frames.
+    interrupted = {body['transfers'][origin][0]: reason
+                   for _, origin, _, reason in body.get('interruptions', ())}
+    for window in body.get('write_windows', ()):
+        owner = window['owner']
+        if owner in balances:
+            edges = window['edges']
+            _require(interrupted.get(owner) in ('post_finish_hp_setter', 'post_finish_max_hp_setter'),
+                     'execution crossed a lifecycle boundary')
+            _require(not window['cut'] and edges[-1][0] == 0
+                     and edges[-1][2] == owner
+                     and all(edge[2] is not None and edge[3] == balances[owner]
+                             and (edge[0] >= 0 or edges[-edge[0]-1][2] == edge[2])
+                             for edge in edges),
+                     'conflicting execution boundary')
+            del interrupted[owner]
+    _require(interrupted.keys().isdisjoint(balances), 'missing execution boundary')
+    return balances.keys()
 
 
 def _nonnegative_fixed_bits(value):

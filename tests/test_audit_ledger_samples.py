@@ -4,6 +4,7 @@ from itertools import combinations
 import json
 from pathlib import Path
 from runpy import run_path
+import subprocess
 
 import pytest
 
@@ -13,9 +14,29 @@ from test_atomic_accumulator import node
 tool = run_path(str(Path(__file__).resolve().parents[1] / 'tools/audit_ledger_coverage.py'))
 
 
+@pytest.fixture(scope='module', params=['977888fb358386a3eedc99511faed96ad277ffaa', 'current'],
+                ids=['before-unit-proof', 'with-unit-proof'])
+def writer(request, tmp_path_factory):
+    """Test the same callback inputs on both sides of the v9 proof extension.
+
+    Keep the original source and gaps reproducible without modifying archived
+    money or generating a conflict by stripping fields from a new receipt.
+    """
+    if request.param == 'current':
+        return node
+    archive = tmp_path_factory.mktemp('ledger-before-unit-proof')
+    for part in ('native_pc', 'runtime', 'store', 'autochess'):
+        name = f'event_probe_{part}.js'
+        data = subprocess.check_output(['git', 'show', f'{request.param}:{name}'],
+                                       cwd=Path(__file__).resolve().parents[1], timeout=10)
+        (archive / name).write_bytes(data)
+    prefix = 'process.env.ARKDPS_PROBE_FIXTURE_ROOT=' + json.dumps(str(archive)) + ';\n'
+    return lambda script: node(prefix + script)
+
+
 @pytest.fixture(scope='module')
-def batches():
-    return node("""
+def batches(writer):
+    return writer("""
 const {run}=require('./tests/ledger_resource_flow_fixture');
 const out={};
 for(const [key,options] of Object.entries({
@@ -32,8 +53,8 @@ console.log(JSON.stringify(out));
 
 
 @pytest.fixture(scope='module')
-def changing_amounts():
-    return node("""
+def changing_amounts(writer):
+    return writer("""
 const {harness} = require('./tests/event_probe_atomic_ledger_fixture');
 const {installOwnedShield} = require('./tests/event_probe_atomic_shield_layers_fixture');
 const fixed = n => BigInt(n) << 32n;
@@ -90,7 +111,7 @@ console.log(JSON.stringify({
 """)
 
 
-def test_opening_budget_distinguishes_amount_changes_and_preserves_new_reasons(changing_amounts):
+def test_opening_budget_distinguishes_amount_changes_and_preserves_new_reasons(changing_amounts, writer):
     retained = changing_amounts['held']
     direct = changing_amounts['direct']
     assert retained['replay']['late_live_reads'] == 0
@@ -98,14 +119,21 @@ def test_opening_budget_distinguishes_amount_changes_and_preserves_new_reasons(c
     for run in (direct, retained):
         batch = run['batch']
         assert run['ack'] == dict(acknowledged=20, error=None)
-        assert [note['event_sequence'] for note in batch['hp_context']] == [1, 9, 11, 15, 17, 19]
+        expected = [1, 3, 5, 9, 11, 15, 17] if writer is node else [1, 9, 11, 15, 17, 19]
+        assert [note['event_sequence'] for note in batch['hp_context']] == expected
         report = review(batch)
         causes = report['observation_checks']['nominal']
-        assert causes['formula_conflict'] == dict(total=8, sampled=4, unsampled=4, compared=4,
-                                                  before_unit=2, inside_unit=2, after_unit=2)
+        if writer is node:
+            assert causes['formula_conflict'] == dict(total=3, sampled=3, unsampled=0, compared=3,
+                                                       before_unit=1, inside_unit=2, after_unit=2)
+            assert report['totals']['nominal_hits'] == report['totals']['mitigation_hits'] == 6
+            assert report['totals']['nominal'] == 10 + 11 + 10 + 32 + 10 + 17
+        else:
+            assert causes['formula_conflict'] == dict(total=8, sampled=4, unsampled=4, compared=4,
+                                                       before_unit=2, inside_unit=2, after_unit=2)
+            assert report['totals']['nominal_hits'] == 1
         assert causes['formula_missing']['sampled'] == 1
         assert report['totals']['effective_hits'] == 10
-        assert report['totals']['nominal_hits'] == 1
     muted = changing_amounts['muted']
     assert muted['ack'] == retained['ack'] and not muted['batch']['hp_context']
     assert muted['batch']['events'] == retained['batch']['events']
@@ -115,10 +143,12 @@ def test_opening_budget_distinguishes_amount_changes_and_preserves_new_reasons(c
         assert without[key] == report[key]
 
 
-def test_suppress_only_comparable_repeats_in_the_discretionary_budget(changing_amounts):
+def test_suppress_only_comparable_repeats_in_the_discretionary_budget(changing_amounts, writer):
     complete = changing_amounts['one']['batch']
     partial = changing_amounts['incomplete']['batch']
-    assert len(complete['hp_context']) == 1
+    # Complete receipts still retain the three ordinary opening samples.
+    assert len(complete['hp_context']) == (3 if writer is node else 1)
+    assert review(complete)['totals']['nominal_hits'] == (10 if writer is node else 0)
     assert len(partial['hp_context']) == 4
     assert review(complete)['totals']['effective_hits'] == review(partial)['totals']['effective_hits'] == 10
 
@@ -163,11 +193,17 @@ def review(batch):
     ('before', 'unit_equal'), ('during', 'unit_changed'), ('after', 'unit_changed'),
     ('incomplete', 'unit_missing'), ('missing', 'unit_equal'),
 ])
-def test_all_nominal_gaps_keep_their_own_unit_evidence_without_samples(batches, case, observed):
+def test_all_nominal_gaps_keep_their_own_unit_evidence_without_samples(batches, case, observed, writer):
     batch = batches[case]
     plain = review(dict(batch, hp_context=[]))
     bounds = plain['nominal_bounds']
     assert bounds == review(batch)['nominal_bounds']
+    if writer is node and case == 'before':
+        assert not bounds['observed']['hits'] and not bounds['by_cause']
+        assert plain['totals']['nominal'] == plain['totals']['hp'] == 41
+        assert plain['totals']['nominal_hits'] == plain['totals']['mitigation_hits'] == 1
+        assert not plain['samples']
+        return
     assert bounds['observed'][observed] == bounds['observed']['hits'] == 1
     assert bounds['observed']['effective_known'] == int(case != 'incomplete')
     assert bounds['batches'] == 1 and not bounds['mixed_batches']
@@ -222,10 +258,22 @@ def test_separate_releases_preserve_stronger_bounds_and_do_not_conflate_absorpti
     ('before', {'before_unit'}), ('during', {'before_unit', 'inside_unit'}),
     ('after', {'inside_unit', 'after_unit'}),
 ])
-def test_disagreement_is_located_per_edge_without_assigning_nominal(batches, case, changed):
+def test_disagreement_is_located_per_edge_without_assigning_nominal(batches, case, changed, writer):
     result = review(batches[case])
     report = result['observation_checks']
     assert report['conflicts'] == 0 and report['matched_accumulators'] == 1
+    if writer is node and case == 'before':
+        commit, = [e['proof']['atomic_hp_commit'] for e in batches[case]['events']
+                   if e['kind'] == 'atomic_hp_commit']
+        fact, = commit['components']
+        match = fact['nominal']['match']
+        assert match['formula_bits'] == match['entry_bits'] == str(40 << 32)
+        assert match['unit_value_bits'] == match['return_bits'] == str(41 << 32)
+        assert report['nominal'] == {}
+        assert result['totals']['nominal'] == result['totals']['hp'] == 41
+        assert result['totals']['effective_hits'] == result['totals']['nominal_hits'] == 1
+        assert tool['reconciled'](result)
+        return
     assert report['nominal']['formula_conflict'] == dict(
         total=1, sampled=1, unsampled=0, compared=1, **{k: 1 for k in changed})
     assert result['totals']['effective_hits'] == 1
@@ -278,7 +326,7 @@ def test_a_missing_phase_is_not_a_disagreement(batches, case, reason):
     ('partial', dict(total=1, sampled=1, unsampled=0, insufficient=1)),
     ('conflict', dict(total=1, sampled=1, unsampled=0, conflicts=1)),
 ])
-def test_without_both_receipts_no_inference_about_where_the_change_occurred(batches, fault, expected):
+def test_without_both_receipts_no_inference_about_where_the_change_occurred(batches, fault, expected, writer):
     batch = deepcopy(batches['before'])
     if fault == 'absent':
         batch['hp_context'] = []
@@ -288,7 +336,15 @@ def test_without_both_receipts_no_inference_about_where_the_change_occurred(batc
         batch['hp_context'][0]['unit_after'] += 1
     result = review(batch)
     proof = result['observation_checks']
-    assert proof['nominal']['formula_conflict'] == expected
+    if writer is node:
+        # The mandatory receipt, independent of the observations under test,
+        # certifies the amount. Tampering with the optional note fails audit.
+        assert proof['nominal'] == {}
+        assert result['totals']['nominal'] == result['totals']['hp'] == 41
+        assert proof['conflicts'] == int(fault == 'conflict')
+        assert tool['reconciled'](result) is (fault != 'conflict')
+    else:
+        assert proof['nominal']['formula_conflict'] == expected
     assert proof['matched_accumulators'] == 0
     assert proof['incomplete'] == int(fault == 'partial')
     assert result['totals'] == review(batches['before'])['totals']

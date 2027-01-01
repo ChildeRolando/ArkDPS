@@ -1900,6 +1900,75 @@ class BattleFeed:
                           autochess_successor=autochess_successor)
 
 
+# Keep the quality of the enclosing transaction separate from the individual
+# amounts accepted by the reducer. Only constant names may enter a history.
+_PC_GAP_KEYS = frozenset("""
+hp.identity hp.target_unknown hp.target_identity_changed hp.cross_thread
+hp.invalid_target_open hp.invalid_transfer hp.unobserved_wrapper_change
+hp.writer_context_changed hp.transfer_opening_changed hp.unmatched_window_write
+hp.outside_target_window hp.target_window_residual hp.unbound_target_window
+hp.post_finish_hp_setter hp.post_finish_max_hp_setter hp.exit_balance_changed
+hp.child_exit_balance_changed hp.unclosed_writer hp.retirement_order
+hp.finish_missing_owner hp.finish_missing_event hp.closing_hp_unavailable
+hp.hp_discontinuous hp.hp_residual hp.transaction_incomplete hp.transfer_capacity
+hp.unowned_transfer hp.unattributed_hp_debit hp.event_binding_incomplete hp.attribution_residual
+shield.domain shield.unit_absent shield.unit_binding shield.endpoint_conflict
+shield.endpoint_missing shield.assignment_owner shield.layer_identity shield.byte_budget
+nominal.formula_missing nominal.formula_identity nominal.formula_conflict nominal.no_debit
+nominal.hp_unverified nominal.unit_order nominal.transition_unproved nominal.layer_incoming
+nominal.byte_budget nominal.identity nominal.unbound terminal.finish_unbound
+terminal.no_own_close terminal.lifecycle mitigation.nominal_unproved mitigation.pair_missing
+""".split())
+
+
+def _pc_settlement_checks(sample, fence, envelope, sequence):
+    """Optional counters at a validated end fence, never inputs to settlement."""
+    if not all(type(v) is dict for v in (sample, fence, envelope)):
+        return None
+    metadata = sample.get('battle_metadata')
+    coverage = envelope.get('ledger_coverage')
+    if (type(metadata) is not dict or metadata.get('platform') != 'native_pc'
+            or type(sequence) is not int or sequence < 0 or type(fence.get('sequence')) is not int
+            or fence['sequence'] != sequence or envelope.get('through', envelope.get('sequence')) != sequence
+            or type(fence.get('native_stage_id')) is not str
+            or fence['native_stage_id'] != metadata.get('stage_id')
+            or type(fence.get('native_identity')) is not dict
+            or any(envelope.get(key) != fence[key] for key in ('native_stage_id', 'native_identity'))
+            or envelope.get('atomic_hp_settlement_version') != 8 or type(coverage) is not dict
+            or type(coverage.get('version')) is not int or coverage['version'] != 1
+            or type(coverage.get('history_version')) is not int or coverage['history_version'] != 1):
+        return None
+    hits = coverage.get('hits')
+    if type(hits) is not int or not 0 <= hits <= sequence:
+        return None
+    result = dict(version=1, sequence=sequence, hits=hits)
+    for key, allowed in (('execution', ('hp', 'amount')), ('gaps', _PC_GAP_KEYS),
+                         ('retired_writes', ('notification', 'returned'))):
+        raw = coverage.get(key, {})
+        if type(raw) is not dict or len(raw) > 128:
+            return None
+        values = {}
+        for name, count in raw.items():
+            if name in allowed:
+                if type(count) is not int or not 0 <= count <= hits:
+                    return None
+                values[name] = count
+        result[key] = values
+    return result
+
+
+def _pc_tail_checks(sample, fence, raw, drained, sequence):
+    # A terminal fence is reconstructed. Require the same opt-in counters
+    # on the original producer mark and drain. Enriching an old capture's
+    # drain during a later audit must never change its archived metadata.
+    if (type(raw) is not dict or type(drained) is not dict
+            or type(raw.get('sequence')) is not int or raw['sequence'] != sequence
+            or raw.get('atomic_hp_settlement_version') != 8
+            or raw.get('ledger_coverage') != drained.get('ledger_coverage')):
+        return None
+    return _pc_settlement_checks(sample, fence, drained, sequence)
+
+
 class BattleSessions:
     """Live statistics, independent connection state, and archive signals.
 
@@ -2392,6 +2461,11 @@ class BattleSessions:
                                    complete=self.event_status == 'finished',
                                    **({'terminal_time_known': False} if unknown_time else {}))
             self._retain_multiplayer()
+        if self.event_status == 'finished' and 'pc_settlement_checks' not in self.metadata:
+            checks = _pc_settlement_checks(self.latest_sample, self._last_event_mark, self._last_event_mark,
+                                           getattr(getattr(self.adapter, 'event_stream', None), 'sequence', None))
+            if checks is not None:
+                self.metadata['pc_settlement_checks'] = checks
         self._archives.append(deepcopy(dict(
             battle_id=self.battle_id, generation=self.generation,
             reason=reason, metadata=self.metadata,
@@ -2628,6 +2702,9 @@ class BattleSessions:
                 self.metadata['terminal_counter_error'] = counter_error
             self.metadata['event_source_prefix_complete'] = True
             self.metadata['terminal_ack_status'] = 'pending'
+            checks = _pc_tail_checks(sample, mark, evidence.get('terminal_raw_mark'), drained, sequence)
+            if checks is not None:
+                self.metadata['pc_settlement_checks'] = checks
             return True
         except Exception as error:
             self.adapter, self.capture = previous_adapter, previous_capture

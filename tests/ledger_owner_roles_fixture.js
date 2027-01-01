@@ -100,7 +100,7 @@ function run({study=false,returnCode,actor='npc',type=1,move=25,outer='none',lay
 
 // A plan element [target index, player flag, operation, ...actions] holds
 // signed HP costs and nested elements in their actual setter order.
-function tree(plan,owned=true,atReturn=null,before=null){
+function tree(plan,owned=true,atReturn=null,before=null,resultAtExit=null){
   const {f,source,enemy}=harness({main:true,hitEvidence:true,shieldExecute:true});
   const npc=enemy('enemy_attacker',803),nil=f.ptr(0);
   f.write(npc.add(0x10),f.alloc());
@@ -133,7 +133,7 @@ function tree(plan,owned=true,atReturn=null,before=null){
     f.write(m.add(0x48),fixed(-real));
     if(atReturn)atReturn({f,m,t,targets,player});
     const restoreExit=edge('exit');
-    apply.onLeave.call(a);
+    apply.onLeave.call(a,resultAtExit===null?undefined:f.ptr(resultAtExit));
     restoreExit?.();
   }
   visit(plan);

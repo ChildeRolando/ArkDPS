@@ -82,9 +82,10 @@ inline void reset_hp_entry(InvocationState& invocation,bool omitted) noexcept {
     invocation.nested_hp_finish=false;
 }
 
-// A lightweight setter normally has no closing scope. Its one consumer
-// needs that scope if a finish is followed by a MaxHP notification inside
-// this setter. A competing setter ends the demand even if it writes zero.
+// A lightweight setter normally has no closing scope. The notification
+// certificate and the original hit's execution receipt have different
+// demands. The latter must check *every* nested same-target boundary
+// between the observed finish and the original writer's return.
 // These selectors only choose reads. No addresses, clocks or scope proofs
 // are shared between records. The worker still checks the full identities.
 inline void track_hp_scope(Lane& lane,const Context& context,const CompiledPlan& plan) noexcept {
@@ -103,9 +104,16 @@ inline void track_hp_scope(Lane& lane,const Context& context,const CompiledPlan&
         if(!in_apply || parent.hp_scope==HpScopeDemand::none ||
                 parent.context.args[0]!=context.args[0])continue;
         if(plan.track_retirement_scope) {
-            if(parent.hp_scope==HpScopeDemand::snapshot)parent.hp_scope=HpScopeDemand::finished;
+            if(parent.hp_scope==HpScopeDemand::snapshot)
+                parent.hp_scope=plan.track_execution_scope?HpScopeDemand::execution_pending:HpScopeDemand::finished;
             possible=true;
-        } else if(parent.hp_scope!=HpScopeDemand::snapshot) {
+        } else if(parent.hp_scope==HpScopeDemand::execution_pending ||
+                  parent.hp_scope==HpScopeDemand::execution_return) {
+            // A new same-target call needs its own entry and leave.
+            // Dirty notifications already retain both by construction.
+            parent.hp_scope=HpScopeDemand::execution_return;
+            if(!plan.hp_dirty)current.hp_scope=HpScopeDemand::execution_nested;
+        } else if(parent.hp_scope!=HpScopeDemand::snapshot && parent.hp_scope!=HpScopeDemand::execution_nested) {
             parent.hp_scope=plan.hp_dirty?HpScopeDemand::notified:HpScopeDemand::none;
         }
     }
@@ -460,10 +468,12 @@ inline void capture_scope_point(const CompiledPlan& base, Phase phase,
         : phase==Phase::leave && base.force_cold_leave && (!base.force_cold_conditional
           || ((context.args_valid&(1u<<base.force_cold_arg)) && context.args[base.force_cold_arg]==base.force_cold_value));
     const bool terminal_leave=phase==Phase::leave && base.terminal_destroy;
-    const bool retirement_scope=phase==Phase::leave && base.snapshot_hp && invocation &&
-        invocation->hp_scope==HpScopeDemand::notified;
+    const bool retirement_scope=base.snapshot_hp && invocation &&
+        (invocation->hp_scope==HpScopeDemand::execution_nested ||
+         (phase==Phase::leave && (invocation->hp_scope==HpScopeDemand::notified ||
+                                 invocation->hp_scope==HpScopeDemand::execution_return)));
     const bool deferred_open_scope=phase==Phase::entry && base.hp_defer_scope && invocation
-        && invocation->hp_exact_enemy && !header.publication_request;
+        && invocation->hp_exact_enemy && !header.publication_request && !retirement_scope;
     const bool snapshot_only_scope=base.snapshot_hp&&!base.hp_dirty&&!header.publication_request&&!retirement_scope;
     const bool ordinary_scope=(base.ordinary_scope_edges&(phase==Phase::entry?1:2))!=0;
     // Required event evidence is independent of host publication scheduling.

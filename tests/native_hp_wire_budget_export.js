@@ -2,7 +2,9 @@
 'use strict';
 const fs=require('fs'),vm=require('vm'),assert=require('assert'),path=require('path');
 const {world}=require('./native_pc_autochess_context_fixture.js');
-const f=world({rolesPerPlayer:10,token:true,fixtureOptions:{enemyHpState:true}});
+const f=world({rolesPerPlayer:10,token:true,fixtureOptions:{
+ enemyHpState:true,researchHpReference:false,
+ globals:{arkdpsAtomicHitEvidence:true,arkdpsCollectEnemyHpChanges:false}}});
 f.clock(30,4294967296n);const marked=f.mark();assert.equal(marked.native_autochess_context.status,'available');
 const stage=vm.runInContext('nativeAutoStage',f.context),cache=vm.runInContext('nativeAutoCache',f.context),body=vm.runInContext('nativeAutoBodyCache.body',f.context);
 const clock=vm.runInContext('clock',f.context),stringClass=stage.stagePointer.readPointer();
@@ -31,8 +33,12 @@ const snapshots={normal:snapshotPlan('hp.Entity.SetHpInternal','0x9000'),
  direct:snapshotPlan('hp.Entity.SetHpInternalDirectly','0x9200'),
  dirty:snapshotPlan('hp.Entity.OnAttributeDirty','0x9100'),
  finish:snapshotPlan('Enemy.OnFinish','0x9300'),
+ execution:snapshotPlan('Enemy.OnFinish','0x9300',{...lightweight,track_execution_scope:true}),
  baseline:snapshotPlan('Enemy.OnFinish','0x9300',{...lightweight,track_retirement_scope:false})};
 assert.equal(snapshots.finish.track_retirement_scope,true);
+assert.equal(snapshots.finish.track_execution_scope,undefined);
+assert.equal(snapshots.execution.track_execution_scope,true);
+assert.equal(snapshots.execution.track_retirement_scope,true);
 assert.equal(snapshots.baseline.track_retirement_scope,undefined);
 const memory=new Map();
 function store(address,bytes){const a=BigInt(address);new Uint8Array(bytes).forEach((b,i)=>memory.set(a+BigInt(i),b));}

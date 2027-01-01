@@ -212,6 +212,7 @@ function prepareNativeCaptureMetadata(meta){
  nativeCaptureMetadata={clock:meta.clock,string_class:stringClass.toString(),coalesce_enemy_hp:coalesceEnemyHp,collect_enemy_hp_changes:collectEnemyHpChanges,skill_offsets:{...meta.skillF},
   atomic_shield_copy:meta.atomic_shield_copy===true,
   track_retirement_scope:meta.track_retirement_scope===true,
+  track_execution_scope:meta.track_execution_scope===true,
   ...(nativeSourceReferenceMetadata?{source_reference:nativeSourceReferenceMetadata}:{}),
   ...(meta.atomic_nominal_result===true?{atomic_nominal_result:true}:{}),
   character_data_offset:nativePcEventLayout.characterData,enemy_tile_offset:nativePcEventLayout.enemyTile,
@@ -878,7 +879,7 @@ function nativeCapturePlan(name,address,metadata){
   ...(profile==='hp'?{hp_filter:{snapshot_hp:metadata.collect_enemy_hp_changes===false,hp_non_enemy_classes:metadata.hp_non_enemy_classes??[],receiver_arg:0,attribute_index_arg:normalized==='Entity.OnAttributeDirty'?1:null,max_hp_attribute:0,enemy_class:metadata.classes.Enemy??null,enemy_base_class:metadata.classes.BObject??null,normal_setter:normalized==='Entity.SetHpInternal',defer_entry_scope:metadata.coalesce_enemy_hp===true&&normalized==='Entity.SetHpInternal',nochange_preserve_epoch:true,preserve_nested_max_hp_dirty:true}}:{}),
   metadata:{classes:metadata.classes,skill_offsets:metadata.skill_offsets,attack_type_offset:metadata.attack_type_offset},
   ...(metadata.track_retirement_scope===true&&['Enemy.OnFinish','Entity.OnFinish'].includes(normalized)?
-    {track_retirement_scope:true}:{}),
+    {track_retirement_scope:true,...(metadata.track_execution_scope===true?{track_execution_scope:true}:{})}:{}),
   ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy?{shield_copy_writeback:true}:{}),
   ...(normalized==='Buff.OnTakeDamage'&&metadata.atomic_shield_copy?{buff_identity_demand:2}:{}),
   // Only the Unit return reopens the parent Apply for verification.

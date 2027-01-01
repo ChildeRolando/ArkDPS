@@ -8,7 +8,8 @@ const {executeBlock} = require('./shield_native_branch_oracle');
 const fixed = x => BigInt(Math.round(x * 4294967296));
 const scalar = x => Number(BigInt(x)) / 4294967296;
 
-function run({base=40, incoming=base, layers=[], fault='', owned=true, directFrida=false, hp=200, pre=100, retirement=null, hpScope}={}) {
+function run({base=40, unitValue=base, incoming=unitValue, layers=[], fault='', owned=true, directFrida=false, hp=200, pre=100,
+              retirement=null, notifications=1, hpScope, returnCode, outcomeBits, type=1, chunks=[]}={}) {
   const {f, source, explicit, enemy} = harness({main:true, hitEvidence:true, shieldExecute:true, directFrida});
   f.installSyntheticMitigation();
   const target = enemy('enemy_flow', 501);
@@ -18,19 +19,20 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, directFri
   const call = () => ({threadId:1});
   const formula = () => {
     const plan = f.context.syntheticMitigationPlan, attack = f.alloc();
-    f.write(attack.add(plan.damageType), 1);
+    f.write(attack.add(plan.damageType), type);
     const outer = f.hookAt(plan.outer), final = f.hookAt(plan.final), a=call(), b=call();
-    outer.onEnter.call(a, [target, source, f.ptr(1), f.ptr(0), attack]);
+    outer.onEnter.call(a, [target, source, f.ptr(type), f.ptr(0), attack]);
     final.onEnter.call(b, [attack]); final.onLeave.call(b, f.ptr(fixed(pre)));
     outer.onLeave.call(a, f.ptr(fixed(base)));
   };
   if (fault !== 'no_formula') formula();
   if (fault === 'ambiguous') formula();
-  const mod = f.modifier(source,target,base,0,1), root = call(), unit = call();
+  const mod = f.modifier(source,target,base,0,type), root = call(), unit = call();
   apply.onEnter.call(root, [target,mod]);
+  if (unitValue !== base) f.write(mod.add(0x30), fixed(unitValue));
   if (fault === 'late_entry') f.write(mod.add(0x30), fixed(base+1));
   take.onEnter.call(unit, [target,mod,f.ptr(0)]);
-  const {state,observations}=applyBlocks(f,{source,explicit,target,mod,incoming,layers,fault});
+  const {state,observations}=applyBlocks(f,{source,explicit,target,mod,incoming,layers,fault,type});
   const loss=Math.min(hp,scalar(state.value)+(fault==='excess_debit'?1/4294967296:0));
   const raw=value=>f.write(target.add(0x40),value);
   function notify(){
@@ -97,6 +99,12 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, directFri
   function debit() {
     if (loss <= 0) return;
     const setter=f.callback('SetHpInternal',f.entity), w=call();
+    let partial=0;
+    for(const chunk of chunks){
+      partial+=chunk;assert(partial<loss&&chunk>0);
+      const write=call();setter.onEnter.call(write,[target]);
+      f.write(target.add(0x40),fixed(hp-partial));setter.onLeave.call(write);
+    }
     const wrapper=retirement==='wrapped'?call():null;
     if(wrapper)setter.onEnter.call(wrapper,[target]);
     setter.onEnter.call(w,[target]);
@@ -108,7 +116,9 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, directFri
       if(retirement==='inside')notify();
       finish.onLeave.call(d);
       if(retirement?.startsWith('writer_'))retry();
-      else if(retirement&&!['inside','after','bare_order','returned'].includes(retirement))notify();
+      else if(retirement&&!['inside','after','bare_order','returned'].includes(retirement)){
+        for(let n=0;n<notifications;n++)notify();
+      }
       if(retirement==='twice')notify();
       if(retirement==='repeat'){
         const second=call();finish.onEnter.call(second,[target,f.ptr(2)]);finish.onLeave.call(second);
@@ -120,14 +130,14 @@ function run({base=40, incoming=base, layers=[], fault='', owned=true, directFri
     if(retirement==='after')notify();
     if(retirement==='returned')retry();
     if(retirement==='return')raw(0n);
-    f.write(mod.add(0x48),fixed(-loss));
+    f.write(mod.add(0x48),outcomeBits??fixed(-loss));
   }
   if (fault === 'early_debit') debit();
   take.onLeave.call(unit);
   if (fault !== 'early_debit') debit();
   if (fault === 'late_change') f.write(mod.add(0x30),fixed(incoming+1));
   if (fault === 'late_extra') f.write(mod.add(0x50),BigInt(state.extra)+1n);
-  apply.onLeave.call(root);
+  apply.onLeave.call(root,returnCode===undefined?undefined:f.ptr(returnCode));
   const replay = held ? held.finish() : null, mark=f.mark();
   const batch=f.context.rpc.exports.readEvents(0,mark.sequence),events=batch.events;
   const ack=f.context.rpc.exports.ackEvents(mark.sequence);

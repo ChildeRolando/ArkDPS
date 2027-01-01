@@ -107,6 +107,33 @@ def verify_retirement_scope(binary, plan, node):
         assert old['gaps']['hp.retirement_return'] == 1 and payments(old) == [None]
         observed = scenarios['tracking'][case]
         assert observed['gaps'] == {} and payments(observed) == [25]
+    enhanced = selections['execution']
+    for case in ('ordinary', 'only_finish', 'other_finish', 'other_writer', 'ignored', 'no_apply',
+                 'returned', 'notify', 'wrapped', 'inside', 'interleaved', 'before_finish'):
+        assert enhanced[case] == current[case], case
+    cost = {}
+    for name, edges in enhanced.items():
+        assert len(edges) == len(current[name])
+        delta = {field:sum(new[field]-old[field] for new, old in zip(edges, current[name], strict=True))
+                 for field in ('compact_bytes','read_count','fields')}
+        extra = sum(x['scope_revision']-y['scope_revision'] for x,y in zip(edges,current[name],strict=True))
+        assert delta['fields'] == 64*extra and extra >= 0
+        assert all(v > 0 if extra else v == 0 for v in delta.values())
+        cost[name] = dict(delta, extra_scope_edges=extra)
+    print(json.dumps(dict(retirement_scope_delta=cost),sort_keys=True))
+    for case, count in [('tree', 7), ('rewrite', 3), ('multi_notification', 17)]:
+        edges = enhanced[case]
+        assert [e['scope_revision'] for e in edges] == [0] + [1] * count
+        row = scenarios['paid'][case]
+        assert payments(row['prior']) == [None]
+        assert len(row['missing']) == count and all(payments(q) == [None] for q in row['missing'])
+        assert payments(row['full']) == [164.49947527609766]
+        claim = row['full']['events'][-1]['proof']['atomic_hp_commit']
+        assert claim['targets'][0]['verified'] is False
+        component, = claim['components']
+        assert component['execution'] and component['nominal']['amount'] == 268
+    for row in scenarios['refused']:
+        assert payments(row) == [None]
     for group in ('baseline', 'tracking'):
         for case in ('tree', 'returned'):
             row = scenarios[group][case]

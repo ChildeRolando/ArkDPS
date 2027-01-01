@@ -82,6 +82,13 @@ def _verify_formula_identity(match, fact, node, target):
              and match['damage_type'] == node['damage_type'], 'invalid formula match component')
 
 
+def _direct_children(nodes):
+    groups = {}
+    for item in nodes.values():
+        groups.setdefault(item['parent_frame_id'], []).append(item)
+    return groups
+
+
 def _unapplied_modifier(fact, node, target, hp, motion, dependents):
     """Bind an unspent offer to the original's empty span, not its net HP."""
     from atomic_hp import MAX_SAFE, _integer, _require
@@ -140,6 +147,26 @@ def _unapplied_modifier(fact, node, target, hp, motion, dependents):
                              node['damage_type'], bits)
 
 
+def _execution_amount(proof, unit, shield, paid):
+    """An actual Apply and Unit agreeing at both ends of a transformation.
+
+    Use the actual output for a fully witnessed unshielded hit, including
+    amplification or reduction in Unit. A shielded hit retains the first
+    layer's independent incoming amount. Neither supplies a mitigation pair.
+    """
+    from atomic_resources import MAX_SAFE, _nonnegative_fixed_bits, _require
+
+    if proof['offer'] is None and proof['remainder'] is None:
+        return None
+    offer = _nonnegative_fixed_bits(proof['offer'])
+    remaining = _nonnegative_fixed_bits(proof['remainder'])
+    _require(offer is not None and remaining is not None and 0 < remaining <= MAX_SAFE and 0 < offer <= MAX_SAFE
+             and offer == unit['unit_input'] * (1 << 32) and remaining == unit['unit_output'] * (1 << 32)
+             and shield == 0 and paid is not None and 0 < paid <= unit['unit_output'],
+             'execution contradicts Unit amounts')
+    return unit['unit_output']
+
+
 def _ledger_formula_pair(pair, nominal):
     """Bind [GetFinalAtk, formula return] to this hit before computing any ratio."""
     from atomic_hp import _require
@@ -164,11 +191,21 @@ def _verify_unit_transition(match, node, debit, total, through_shield):
     at = match['unit_return_at']
     opening, closing = int(match['entry_bits']), int(match['return_bits'])
     limit = debit.first if debit is not None else node['hp_span'][1]
+    incoming = opening
+    if 'unit_value_bits' in match:
+        # The formula was consumed at Apply entry, then the adjusted value
+        # survived both Unit endpoints and Apply return. Never accept a
+        # changed Unit input as an ordinary in-Unit adjustment.
+        _require(not through_shield and debit is not None and closing > 0 and closing != opening
+                 and match['unit_value_bits'] == match['return_bits']
+                 and type(total) is dict and total.get('blocks') == [],
+                 'invalid pre-Unit adjustment')
+        incoming = closing
     _require((debit is not None or through_shield and closing == 0)
              and _integer(at, zero=True) and node['hp_span'][0] <= at <= limit
              and type(total) is dict and (total.get('unit_return_bits') != '0') == through_shield
              and opening <= MAX_SAFE and closing <= MAX_SAFE
-             and total.get('unit_input') == opening / 4294967296
+             and total.get('unit_input') == incoming / 4294967296
              and total.get('unit_output') == closing / 4294967296,
              'invalid formula transition')
 
@@ -429,6 +466,8 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
         else:
             extra = 'hit_accumulator' if ledger_only else {3: 'shield_total', 4: 'closed_target'}.get(fact_version)
             expected = fields | {extra} if extra else fields
+            if ledger_only and fact_version == 9 and 'execution' in fact:
+                expected = expected | {'execution'}
             if fact_version == 8:
                 expected = expected | {'source_mode'}
         _require(fact_version in allowed_versions
@@ -464,9 +503,7 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
         if unapplied:
             _require(body['complete'], 'unapplied modifier on incomplete transaction')
             if dependents is None:
-                dependents = {}
-                for item in nodes.values():
-                    dependents.setdefault(item['parent_frame_id'], []).append(item)
+                dependents = _direct_children(nodes)
             number = node['event_sequence']
             result[number] = _unapplied_modifier(fact, node, target, hp[number], movement_evidence, dependents)
             continue
@@ -487,13 +524,21 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
             adjusted = ledger_only and type(match) is dict and 'unit_return_at' in match
             if adjusted:
                 match_fields.add('unit_return_at')
+                if fact_version == 9 and 'unit_value_bits' in match:
+                    # A child on the same instance must leave a fully
+                    # observed empty HP interval. Other subjects own theirs.
+                    _require(not through_shield and not shield and not _explicit_null(fact)
+                             and owner not in movement_evidence.nested_conflicts,
+                             'invalid pre-Unit owner')
+                    match_fields.add('unit_value_bits')
             _require(type(match) is dict and match.keys() == match_fields
                      and _nonnegative_fixed_bits(match['entry_bits'])
                      and match['formula_bits'] == match['entry_bits']
                      and _nonnegative_fixed_bits(match['return_bits']) is not None,
                      'invalid formula match component')
             if through_shield:
-                _require(adjusted and pair is not None and target['verified']
+                _require(adjusted and pair is not None and (target['verified'] or
+                         'execution' in fact and paid_debit is not None)
                          and int(match['entry_bits']) != nominal['amount'] * 4294967296,
                          'invalid shield formula transition')
             else:
@@ -683,11 +728,19 @@ def resolve_components(record, body, nodes, hits, hp, observed_events, observati
         authority = 'modifier_extra_data' if native_total is not None else None
         if ledger_only and shield_complete:
             authority = 'hit_accumulator'
+        observed_amount = nominal['amount'] if nominal is not None else None
+        if 'execution' in fact:
+            _require(ledger_only and shield_complete and authority == 'hit_accumulator',
+                     'execution lacks absorption evidence')
+            applied = _execution_amount(fact['execution'], fact['hit_accumulator'], selected_shield, resolved_hp)
+            if applied is not None:
+                _require(observed_amount is None, 'duplicate execution amount')
+                observed_amount = applied
         if fact_version == 4:
             selected_shield = _closed_target_amount(body, fact, node, hit, target, resolved_hp, nodes)
             shield_complete, authority = True, 'unit_and_writer'
         result[node['event_sequence']] = ComponentResolution(
-            nominal['amount'] if nominal is not None else None, selected_shield,
+            observed_amount, selected_shield,
             pair, state, shield_complete, authority)
 
     _require(unchanged <= owners, 'unchanged interval lacks its component')

@@ -74,6 +74,13 @@ def components(fact, result):
     if complete:
         require(shield == int(accumulator['apply_return_bits']) / 2**32, 'shield mismatch')
     nominal = (fact.get('nominal') or {}).get('amount')
+    execution = fact.get('execution')
+    if execution and execution['offer'] is not None:
+        require(nominal is None and complete and shield == 0
+                and int(execution['offer']) == accumulator['unit_input'] * 2**32
+                and int(execution['remainder']) == accumulator['unit_output'] * 2**32,
+                'independent amount mismatch')
+        nominal = accumulator['unit_output']
     terminal = (fact.get('terminal') or {}).get('state')
     pair = fact.get('mitigation')
     if pair and fact['version'] in (6, 7, 8, 9):
@@ -143,6 +150,8 @@ class LedgerAudit:
         self.sources = defaultdict(Counter)
         self.targets = defaultdict(Counter)
         self.gaps = Counter()
+        self.observer_gaps = Counter()
+        self.executions = Counter(hp=0, amount=0)
         self.nominal_bounds = NominalBounds()
         self.observations = ObservationAudit()
         self.boundaries = BoundaryAudit()
@@ -356,6 +365,7 @@ class LedgerAudit:
                 if cause.startswith('post_finish_'):
                     self.total[cause] += 1
             raw = {c['frame_id']: c for c in body['components']}
+            closed = {c[0] for c in body.get('closed_hp', {}).get('windows', ())}
             for frame in body['frames']:
                 seq, owner = frame['event_sequence'], frame['frame_id']
                 if seq is None:
@@ -363,8 +373,23 @@ class LedgerAudit:
                     continue
                 hit, loss = originals[seq], hp[seq]
                 target = body['targets'][frame['target_index']]
-                require(loss == (debits[owner] if target['verified'] else None), 'writer mismatch')
                 fact = raw.get(owner, {})
+                execution = fact.get('execution')
+                if execution:
+                    # Check the aggregate from the independent writer journal
+                    # against both the execution result and the actual original.
+                    hp_before, hp_after = frame['hp_endpoints']
+                    require(debits[owner] > 0 and execution['completed'] and execution['cancel'] == 0
+                            and execution['signed_open'] == '0'
+                            and int(execution['signed_close']) == -debits[owner] * 2**32
+                            and hp_before - hp_after == debits[owner]
+                            and fact['source_instance_uid'] == hit['source_instance_uid']
+                            and frame['target_uid'] == target['target_uid'] == hit['target_uid'],
+                            'independent HP mismatch')
+                    self.executions['hp'] += int(not target['verified'])
+                    self.executions['amount'] += int(execution['offer'] is not None)
+                authorized = target['verified'] or owner in closed or execution is not None
+                require(loss == (debits[owner] if authorized else None), 'writer mismatch')
                 groups = (self.total, self.sources[hit.get('source') or '<unattributed>'],
                           self.targets[hit['target_uid']])
                 if 'unapplied' in fact:
@@ -402,9 +427,16 @@ class LedgerAudit:
                 known = loss is not None, complete, nominal is not None, terminal is not None, pair is not None
                 gaps = {k for k, ok in zip(AXES, known) if not ok}
                 self.gaps.update(gaps)
-                if nominal is None:
+                # An interruption or missing formula may coexist with a
+                # separately proven debit or amount. Reconcile both ledgers.
+                evidence = gaps.copy()
+                if not target['verified']:
+                    evidence.add('hp')
+                if not fact.get('nominal'):
+                    evidence.add('nominal')
                     self.nominal_bounds.observe(fact.get('hit_accumulator'), loss)
-                annotated[seq] = (event['sequence'], owner, gaps), fact, positions.get(owner, (None, None))
+                self.observer_gaps.update(evidence)
+                annotated[seq] = (event['sequence'], owner, evidence), fact, positions.get(owner, (None, None))
                 if gaps and len(self.examples) < 32:
                     self.examples.append(dict(sequence=seq, commit=event['sequence'], target=hit['target_uid'],
                                               source=hit.get('source'), missing=sorted(gaps)))
@@ -436,12 +468,15 @@ class LedgerAudit:
         return sampled
 
     def _retired_write(self, note, body, hp, first_writes):
-        """Tie the diagnostic to a denied finish. Never credit either endpoint."""
+        """Tie an observation to a target interruption. Never price either endpoint."""
         row = note['retired_write']
         owner = note['frame_id']
         frames = {f['frame_id']: f for f in body['frames']}
         require(type(row) is dict and row.keys() == {'phase', 'finish_sequence', 'frame_id', 'before', 'after'}
-                and hp is None and type(row['finish_sequence']) is int
+                and not body['targets'][frames[owner]['target_index']]['verified']
+                and (hp is None or hp > 0 and any(c['frame_id'] == owner and 'execution' in c
+                                                 for c in body['components']))
+                and type(row['finish_sequence']) is int
                 and row['phase'] in ('writer', 'notification', 'foreign', 'returned')
                 and note.get('retired_by') == owner
                 and any(w[0] == owner and w[1] == 'finish' and w[4] == row['finish_sequence']
@@ -594,7 +629,11 @@ class LedgerAudit:
                 and all(type(x) is int and x > 0 for x in retries.values())
                 and not Counter(r['phase'] for r in self.retired_writes) - Counter(retries)
                 and not Counter((self.coverage or {}).get('retired_writes', {})) - Counter(retries)
-                and sum(retries.values()) <= self.gaps['hp'], 'invalid retired write counts')
+                and sum(retries.values()) <= self.observer_gaps['hp'], 'invalid retired write counts')
+        executions = coverage.get('execution', {'hp':0, 'amount':0})
+        require(type(executions) is dict and executions.keys() == {'hp','amount'}
+                and all(type(x) is int and x >= 0 for x in executions.values())
+                and executions == dict(self.executions), 'independent receipt counts disagree')
         if not coverage['output_observer']:
             self.issues['output_observer_unavailable'] = 1
         reasons = coverage['gaps']
@@ -603,7 +642,7 @@ class LedgerAudit:
             axis, _, detail = cause.partition('.')
             require(axis in AXES and detail and type(count) is int and count > 0, 'invalid cause')
             counts[axis] += count
-        require(counts == self.gaps, 'diagnostics disagree with facts')
+        require(counts == self.observer_gaps, 'diagnostics disagree with facts')
         orphan = coverage['orphan_hp']
         require(type(coverage['orphan_targets']) is int and coverage['orphan_targets'] >= 0
                 and type(orphan) in (int, float) and isfinite(orphan) and orphan >= 0

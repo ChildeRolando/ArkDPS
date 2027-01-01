@@ -435,7 +435,7 @@ def _gap_sources(body, nodes, movements, hits, gap):
 
 
 def _resolve_transfers(record, body, nodes, hits, observed_events, observations, fresh_floor, resolutions):
-    from atomic_resources import replay_transfers
+    from atomic_resources import execution_owners, replay_transfers
 
     subjects = {}
 
@@ -480,14 +480,17 @@ def _resolve_transfers(record, body, nodes, hits, observed_events, observations,
 
     movements = replay_transfers(body, nodes, fresh_floor, record['sequence'], bind, retire,
                                  bind_window=bind_window)
-    if movements.closed:
+    executions = execution_owners(body, nodes, movements)
+    if movements.closed or executions:
         conflicts = unverified_debit_conflicts(body, movements.observed_amount, exact=True)
-        for owner, (_, cid) in movements.closed.items():
+        for owner in set(movements.closed or ()) | set(executions):
             node = nodes[owner]
             index = node['target_index']
             original = hits[node['event_sequence']]
             _require(index not in conflicts and body['targets'][index]['target_uid'] is not None
-                     and original.get('target') == cid, 'inconsistent closed HP allocation')
+                     and (not movements.closed or owner not in movements.closed
+                          or original.get('target') == movements.closed[owner][1]),
+                     'inconsistent closed HP allocation')
             _verify_hit_identity(original, node, body['targets'][index])
     # Only after all windows, endpoints and allocations have been checked
     # can a registered original receive its own replayed amount, including
@@ -496,7 +499,8 @@ def _resolve_transfers(record, body, nodes, hits, observed_events, observations,
         index, number = node['target_index'], node['event_sequence']
         if number is None:
             continue
-        if not body['targets'][index]['verified'] and not (movements.closed and owner in movements.closed):
+        if (not body['targets'][index]['verified'] and owner not in executions
+                and not (movements.closed and owner in movements.closed)):
             resolutions[number] = None
             continue
         cid = hits[number].get('target')

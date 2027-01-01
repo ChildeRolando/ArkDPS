@@ -95,12 +95,17 @@ static Json retirement_cases(const Json& input,Memory& memory) {
   configs->intern(*code);return code;
  };
  auto normal=compile("normal"),direct=compile("direct"),dirty=compile("dirty");
- auto finish=compile("finish"),baseline=compile("baseline");
+ auto finish=compile("finish"),baseline=compile("baseline"),execution=compile("execution");
  assert(normal->snapshot_hp&&direct->snapshot_hp&&dirty->snapshot_hp&&dirty->hp_dirty);
  assert(finish->track_retirement_scope&&!baseline->track_retirement_scope);
  auto bad=plans.at("normal");bad["track_retirement_scope"]=true;
  bool refused=false;
  try{(void)compile_plan(bad,0x9000);}catch(const std::runtime_error&){refused=true;}
+ assert(refused);
+ assert(execution->track_execution_scope&&!finish->track_execution_scope);
+ bad=plans.at("baseline");bad["track_execution_scope"]=true;
+ refused=false;
+ try{(void)compile_plan(bad,0x9300);}catch(const std::runtime_error&){refused=true;}
  assert(refused);
  configs->publish(input.at("scope"),false);
  auto* pinned=configs->pin(0);assert(pinned);
@@ -154,11 +159,11 @@ static Json retirement_cases(const Json& input,Memory& memory) {
  const char* set="Entity.SetHpInternal";
  const char* inner="Entity.SetHpInternalDirectly";
  const char* max="Entity.OnAttributeDirty";
- for(const bool tracing:{false,true}) {
-  const auto& closing=tracing?*finish:*baseline;
+ for(const std::string group:{"baseline","tracking","execution"}) {
+  const auto& closing=group=="execution"?*execution:group=="tracking"?*finish:*baseline;
   for(const std::string shape:{"notify","tree","wrapped","inside","rewrite","ordinary","only_finish",
                                "other_finish","other_writer","ignored","no_apply","returned",
-                               "before_finish","interleaved","wrapped_tree","retry_then_notify"}) {
+                               "before_finish","interleaved","wrapped_tree","retry_then_notify","multi_notification"}) {
    start(shape!="no_apply");
    const bool wrapper=shape=="wrapped"||shape=="wrapped_tree";
    if(wrapper)begin(set,*normal,enemy);
@@ -175,18 +180,21 @@ static Json retirement_cases(const Json& input,Memory& memory) {
    }else if(shape!="only_finish"&&shape!="before_finish"){
     if(shape=="retry_then_notify"){begin(inner,*direct,enemy);end(inner,*direct,enemy);}
     const auto actor=shape=="other_writer"?other:enemy;
-    begin(max,*dirty,actor);
-    if(shape=="interleaved"){begin(inner,*direct,other);end(inner,*direct,other);}
-    if(shape=="tree"||shape=="wrapped_tree"||shape=="ordinary"||shape=="other_writer"){
-     begin(set,*normal,actor);begin(inner,*direct,actor);end(inner,*direct,actor);end(set,*normal,actor);
+    for(int i=0;i<(shape=="multi_notification"?4:1);++i){
+     begin(max,*dirty,actor);
+     if(shape=="interleaved"){begin(inner,*direct,other);end(inner,*direct,other);}
+     if(shape=="tree"||shape=="wrapped_tree"||shape=="ordinary"||shape=="other_writer"){
+      begin(set,*normal,actor);begin(inner,*direct,actor);end(inner,*direct,actor);end(set,*normal,actor);
+     }
+     if(shape=="multi_notification"){begin(set,*normal,actor);end(set,*normal,actor);}
+     end(max,*dirty,actor);
     }
-    end(max,*dirty,actor);
    }
    if(shape=="inside")end("finish",closing,enemy);
    if(shape!="returned")end(set,*normal,enemy);
    if(wrapper)end(set,*normal,enemy);
    assert(lane->depth==1);
-   result[tracing?"tracking":"baseline"][shape]=edges;
+   result[group][shape]=edges;
   }
  }
  // An actual guard conflict on the required writer return remains a failure.
