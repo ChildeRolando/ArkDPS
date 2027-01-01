@@ -3261,6 +3261,8 @@ class NativeJournalBinding:
         self._generation_bindings = {}
         self._pending_generation_binding = None
         self._terminal_cache = None
+        self._accepted_clock = None
+        self._admitted_generation_advances = set()
         self.terminal_diagnostic = {'status': 'missing', 'reason': 'no_guarded_watermark'}
 
     def reset(self):
@@ -3269,7 +3271,14 @@ class NativeJournalBinding:
         self._generation_bindings.clear()
         self._pending_generation_binding = None
         self._terminal_cache = None
+        self._accepted_clock = None
+        self._admitted_generation_advances.clear()
         self.terminal_diagnostic = {'status': 'missing', 'reason': 'binding_reset'}
+
+    def _allow_generation_advance(self, *, generation, session, scope,
+                                  previous_generation, frame, fixed):
+        """Default: a session is permanently bound to one native generation."""
+        return False
 
     @staticmethod
     def _same(left, right):
@@ -3321,6 +3330,7 @@ class NativeJournalBinding:
             if cut < mark['sequence']:
                 mark = window['before']
                 self._terminal_mark_valid(mark)
+            accepted_clock = (mark['frame'], int(mark['native_fixed_time']))
             birth = self._verified_birth(sample, mark)
             candidate = self._pending_generation_binding
             if (candidate is not None and candidate['generation'] == mark['native_generation']
@@ -3331,18 +3341,26 @@ class NativeJournalBinding:
                 previous_generation = self.session_generations.get(candidate['native_session'])
                 if (previous_session is not None and previous_session != candidate['native_session']
                         or previous_generation is not None and previous_generation != generation):
-                    raise RuntimeError('verified generation binding conflicts with its accepted bijection')
+                    allowed = (previous_session is None and previous_generation is not None
+                               and self._allow_generation_advance(
+                                   generation=generation, session=candidate['native_session'],
+                                   scope=candidate, previous_generation=previous_generation,
+                                   frame=accepted_clock[0], fixed=accepted_clock[1]))
+                    if not allowed:
+                        raise RuntimeError('verified generation binding conflicts with its accepted bijection')
                 # Independent ingestion proof commits the generation even if
                 # optional terminal-cache copying below is unavailable.
                 self.generation_sessions[generation] = candidate['native_session']
                 self.session_generations[candidate['native_session']] = generation
                 self._generation_bindings[generation] = candidate
                 self._pending_generation_binding = None
+                self._admitted_generation_advances.discard((generation, candidate['native_session']))
             cached = {key: deepcopy(mark[key]) for key in self._terminal_fields}
             if 'native_autochess_context' in mark:
                 cached['native_autochess_context'] = deepcopy(mark['native_autochess_context'])
             cached.update(_terminal_atomic_hp_declaration(mark))
             self._terminal_cache = (tuple(birth), cached)
+            self._accepted_clock = accepted_clock
             self.terminal_diagnostic = {'status': 'cached', 'reason': 'guarded_ingested_watermark'}
             return True
         except Exception as error:
@@ -3537,7 +3555,11 @@ class NativeJournalBinding:
         if (previous_generation is not None and previous_generation != generation
                 or candidate is not None and candidate['native_session'] == session
                 and candidate['generation'] != generation):
-            raise RuntimeError(f'{self.platform} 原生战局未能区分已观察到的新事件世代，当前事件覆盖已中断')
+            allowed = (previous_generation is not None and self._allow_generation_advance(
+                generation=generation, session=session, scope=scope,
+                previous_generation=previous_generation, frame=frame, fixed=int(fixed_time)))
+            if not allowed:
+                raise RuntimeError(f'{self.platform} 原生战局未能区分已观察到的新事件世代，当前事件覆盖已中断')
         # Binding is only a proposal. Publish the bijection after an independently
         # guarded sample actually ingested this mark (remember_verified_mark).
         proposal = dict(scope, **dict(binding, generation=generation))

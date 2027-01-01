@@ -51,6 +51,43 @@ class AndroidBinding(NativeJournalBinding):
             raise StreamGap('MuMu 原生事件世代的进程、关卡或对象已变化')
         return dict(native_session=session, source_build=build), scope
 
+    def _allow_generation_advance(self, *, generation, session, scope,
+                                  previous_generation, frame, fixed):
+        """One Android BattleController can be reused across AutoChess rounds.
+
+        A clock reset advances the producer's native generation while the
+        collector's five roots and process stay identical.  Admit only a
+        monotonic generation whose scope matches the last accepted binding and
+        whose opening clock proves that regression; later marks of the same
+        admitted generation remain valid until an ingested sample commits it.
+        """
+        if (self._accepted_clock is None or previous_generation is None
+                or type(generation) is not int or type(previous_generation) is not int
+                or generation <= previous_generation
+                or type(frame) is not int or type(fixed) is not int):
+            return False
+        previous = self._generation_bindings.get(previous_generation)
+        if (not isinstance(previous, dict) or not isinstance(scope, dict)
+                or any(previous.get(key) != scope.get(key)
+                       for key in ('process_instance', 'stage', 'identity'))):
+            return False
+        marker = (generation, session)
+        if marker in self._admitted_generation_advances:
+            return True
+        accepted_frame, accepted_fixed = self._accepted_clock
+        if type(accepted_frame) is not int or type(accepted_fixed) is not int:
+            return False
+        opens_zero = frame == 0 and fixed == 0 and accepted_frame == 0 and accepted_fixed == 0
+        if not ((frame, fixed) < (accepted_frame, accepted_fixed) or opens_zero):
+            return False
+        # A later reset supersedes an earlier un-ingested proposal.
+        self._admitted_generation_advances = {
+            item for item in self._admitted_generation_advances if item[1] != session}
+        if len(self._admitted_generation_advances) >= 64:
+            return False
+        self._admitted_generation_advances.add(marker)
+        return True
+
     def _verified_birth(self, sample, mark):
         birth, build = self.identity()
         if (mark['native_process_pid'] != birth[0] or mark['source_build'] != build
